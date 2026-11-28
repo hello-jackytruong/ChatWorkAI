@@ -17,7 +17,7 @@
       "recentActivity": "Hoạt động gần nhất",
       "loading": "Đang tải tài khoản…",
       "previous": "Trước",
-      "confirmDisable": "Tắt {count} tài khoản?",
+      "confirmDisable": "Tắt {count, plural, one {# tài khoản} other {# tài khoản}}?",
       "select": "Chọn {name}",
       "unknown": "{percent} thiếu dữ liệu",
       "outcomes": {

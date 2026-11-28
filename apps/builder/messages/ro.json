@@ -707,7 +707,6 @@
       "integration": "Furnizor compatibil cu OpenAI"
     },
     "actions": {
-      "emoji": "Emoji",
       "addContactNotes": "Adaugă note despre contact",
       "addContactTag": "Adaugă o etichetă contactului",
       "aiDeleteMessageHistory": "Șterge istoricul mesajelor",
