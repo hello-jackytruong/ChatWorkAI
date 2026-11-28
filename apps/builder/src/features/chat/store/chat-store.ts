@@ -1,5 +1,6 @@
 import type {
   ChannelType,
+  ContactKind,
   ConversationBotCategory,
   ConversationStatus,
 } from "@chatbotx.io/database/partials"
@@ -153,6 +154,7 @@ export type ConversationFilters = {
   botCategory?: ConversationBotCategory
   assignedId?: string
   channel?: ChannelType
+  zaloConversationKind?: ContactKind
   inboxIds?: string[]
   status?: ConversationStatus[]
   keyword?: string

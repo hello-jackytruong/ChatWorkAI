@@ -12,6 +12,7 @@ vi.mock("@/features/inboxes/provider/inbox-hook", () => ({
   useConfiguredInboxTypeOptions: () => [
     { label: "Messenger", value: "messenger" },
     { label: "Zalo OA", value: "zalo" },
+    { label: "Zalo Account", value: "zaloAccount" },
   ],
   useInboxList: () => [
     { id: "11", name: "Page A", channel: "messenger" },
@@ -40,7 +41,27 @@ vi.mock("@chatbotx.io/ui/components/ui/popover", () => ({
   PopoverContent: ({ children }: any) => children,
 }))
 vi.mock("@chatbotx.io/ui/components/form/select-field", () => ({
-  SelectField: () => null,
+  SelectField: ({ allowClear, clearLabel, name, options }: any) => {
+    const { setValue } = useFormContext()
+    return (
+      <div data-field={name}>
+        {allowClear && (
+          <button onClick={() => setValue(name, undefined)} type="button">
+            {clearLabel}
+          </button>
+        )}
+        {options.map(({ label, value }: { label: string; value: string }) => (
+          <button
+            key={value}
+            onClick={() => setValue(name, value)}
+            type="button"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    )
+  },
 }))
 vi.mock("@chatbotx.io/ui/components/form/combobox-field", () => ({
   ComboboxField: () => null,
@@ -119,4 +140,34 @@ test("keeps restricted contact fields hidden for members without email and phone
   expect(panel.props.excludeFields).toContain("email")
   expect(panel.props.excludeFields).toContain("phone")
   expect(panel.props.excludeFields).not.toContain("tags")
+})
+
+test("filters Zalo Account conversations by direct message or group and clears the selection on channel change", () => {
+  act(() => root.render(<Harness />))
+  const kindPicker = () =>
+    container.querySelector('[data-field="zaloConversationKind"]')
+  const choose = (field: Element | null, label: string) => {
+    const button = Array.from(field?.querySelectorAll("button") ?? []).find(
+      (candidate) => candidate.textContent === label,
+    )
+    expect(button).toBeDefined()
+    act(() => button?.click())
+  }
+
+  expect(kindPicker()).toBeNull()
+  const channel = container.querySelector('[data-field="channel"]')
+  choose(channel, "Zalo Account")
+  choose(kindPicker(), "fields.directMessage.label")
+  expect(form.getValues("zaloConversationKind")).toBe("person")
+  choose(kindPicker(), "zaloAccount.groupBadge")
+  expect(form.getValues("zaloConversationKind")).toBe("channelGroup")
+  choose(kindPicker(), "fields.botCategory.options.all")
+  expect(form.getValues("zaloConversationKind")).toBeUndefined()
+
+  choose(kindPicker(), "zaloAccount.groupBadge")
+  choose(channel, "Zalo OA")
+  expect(kindPicker()).toBeNull()
+  expect(form.getValues("zaloConversationKind")).toBeUndefined()
+  choose(channel, "Zalo Account")
+  expect(form.getValues("zaloConversationKind")).toBeUndefined()
 })

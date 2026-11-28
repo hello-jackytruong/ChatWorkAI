@@ -1,6 +1,5 @@
 "use client"
 
-import type { ZaloAccountSendContent } from "@chatbotx.io/sdk"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { Input } from "@chatbotx.io/ui/components/ui/input"
 import { Label } from "@chatbotx.io/ui/components/ui/label"
@@ -16,22 +15,22 @@ import {
   VideoIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useId, useState } from "react"
+import { lazy, Suspense, useId, useState } from "react"
 import { MediaLibraryTrigger } from "@/features/media-library/components/media-library-trigger"
 import type { ListFilesResponse } from "@/features/media-library/schema"
 import { getZaloComposerCapabilityAction } from "../actions/zalo-composer-capability.action"
-import {
-  trimZaloMentionRanges,
-  updateZaloMentionRanges,
-  type ZaloMentionRange,
-} from "../lib/zalo-mention-draft"
 import {
   ZALO_COMPOSER_MAX_DEVICE_FILE_BYTES,
   ZALO_COMPOSER_MAX_DEVICE_FILES,
   type ZaloComposerContent,
 } from "../schema/mutation"
+import type { ZaloComposerDraft } from "./zalo-rich-text-composer"
 import { ZaloStickerPicker } from "./zalo-sticker-picker"
 import { ZaloVoiceRecorder } from "./zalo-voice-recorder"
+
+const ZaloRichTextComposer = lazy(async () => ({
+  default: (await import("./zalo-rich-text-composer")).ZaloRichTextComposer,
+}))
 
 const modes = {
   media: { icon: PaperclipIcon, key: "pipelines.item.attachments" },
@@ -40,34 +39,24 @@ const modes = {
   link: { icon: LinkIcon, key: "fields.link.label" },
   contactCard: { icon: ContactRoundIcon, key: "fields.contact.label" },
   bankCard: { icon: LandmarkIcon, key: "zaloAccount.richMessage.bankDetails" },
-  text: { icon: TypeIcon, key: "miniApps.components.RichText" },
 } as const
 
 type Mode = keyof typeof modes
 type LibraryFile = ListFilesResponse["data"][number]
-type Style = NonNullable<
-  Extract<ZaloAccountSendContent, { kind: "text" }>["styles"]
->[number]["st"]
-const styles = {
-  b: "dynamicImages.editor.bold",
-  i: "dynamicImages.editor.italic",
-  u: "zaloAccount.composer.underline",
-  s: "miniApps.properties.strikethrough",
-} as const satisfies Partial<Record<Style, string>>
-
 type Props = {
   workspaceId: string
   conversationId: string
   inboxId: string
   userId?: string
-  mentionDraft?: { text: string; mentions: ZaloMentionRange[] }
-  onSend: (content: ZaloComposerContent) => boolean
+  draft: ZaloComposerDraft
+  onSend: (content: ZaloComposerContent, consumedDraft?: string) => boolean
 }
 
 export function ZaloComposer(props: Props) {
   const t = useTranslations()
   const { workspaceId, conversationId, inboxId, onSend, userId } = props
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState<"rich" | "more" | null>(null)
+  const [richDraft, setRichDraft] = useState<ZaloComposerDraft>()
   const [mode, setMode] = useState<Mode>("media")
   const id = useId()
   const capability = useQuery({
@@ -105,9 +94,25 @@ export function ZaloComposer(props: Props) {
           />
         )}
         <Button
-          aria-controls={open ? id : undefined}
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
+          aria-controls={richDraft ? `${id}-rich` : undefined}
+          aria-expanded={open === "rich"}
+          onClick={() => {
+            setRichDraft((current) => current ?? props.draft)
+            setOpen((current) => (current === "rich" ? null : "rich"))
+          }}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <TypeIcon aria-hidden />
+          {t("miniApps.components.RichText")}
+        </Button>
+        <Button
+          aria-controls={open === "more" ? id : undefined}
+          aria-expanded={open === "more"}
+          onClick={() =>
+            setOpen((current) => (current === "more" ? null : "more"))
+          }
           size="sm"
           type="button"
           variant="ghost"
@@ -116,7 +121,32 @@ export function ZaloComposer(props: Props) {
           {t("zaloAccount.composer.moreMessageTypes")}
         </Button>
       </div>
-      {open && (
+      {richDraft && (
+        <div
+          className="rounded-lg border bg-muted/30 p-2.5"
+          hidden={open !== "rich"}
+          id={`${id}-rich`}
+        >
+          <Suspense fallback={<p role="status">{t("actions.loading")}</p>}>
+            <ZaloRichTextComposer
+              draft={richDraft}
+              onCancel={() => {
+                setRichDraft(undefined)
+                setOpen(null)
+              }}
+              onSend={(content, consumedDraft) => {
+                const queued = onSend(content, consumedDraft)
+                if (queued) {
+                  setRichDraft(undefined)
+                  setOpen(null)
+                }
+                return queued
+              }}
+            />
+          </Suspense>
+        </div>
+      )}
+      {open === "more" && (
         <div
           className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-2.5"
           id={id}
@@ -141,13 +171,12 @@ export function ZaloComposer(props: Props) {
           </div>
           <ComposerFields
             key={mode}
-            mentionDraft={props.mentionDraft}
             mode={mode}
-            onCancel={() => setOpen(false)}
+            onCancel={() => setOpen(null)}
             onSend={(content) => {
               const queued = onSend(content)
               if (queued) {
-                setOpen(false)
+                setOpen(null)
               }
               return queued
             }}
@@ -161,7 +190,6 @@ export function ZaloComposer(props: Props) {
 
 function ComposerFields({
   mode,
-  mentionDraft,
   workspaceId,
   onCancel,
   onSend,
@@ -170,20 +198,15 @@ function ComposerFields({
   workspaceId: string
   onCancel: () => void
   onSend: Props["onSend"]
-  mentionDraft?: Props["mentionDraft"]
 }) {
   const t = useTranslations()
   const [media, setMedia] = useState<LibraryFile[]>([])
   const [deviceFiles, setDeviceFiles] = useState<File[]>([])
   const [poster, setPoster] = useState<LibraryFile>()
-  const [text, setText] = useState(() =>
-    mode === "text" && mentionDraft?.mentions.length ? mentionDraft.text : "",
-  )
+  const [text, setText] = useState("")
   const [primary, setPrimary] = useState("")
   const [secondary, setSecondary] = useState("")
   const [accountName, setAccountName] = useState("")
-  const [textStyles, setTextStyles] = useState<Style[]>([])
-  const [urgency, setUrgency] = useState<0 | 1 | 2>(0)
   const [invalid, setInvalid] = useState(false)
   const selectMedia = (files: LibraryFile[]) => {
     const mimeType = files[0]?.mimeType
@@ -257,34 +280,6 @@ function ComposerFields({
             ...(accountName.trim() && { accountName: accountName.trim() }),
           },
         })
-      case "text": {
-        const mentions = mentionDraft
-          ? trimZaloMentionRanges(
-              text,
-              updateZaloMentionRanges(
-                mentionDraft.text,
-                text,
-                mentionDraft.mentions,
-              ),
-            )
-          : []
-        return Boolean(
-          caption &&
-            onSend({
-              zaloAccountContent: {
-                kind: "text",
-                text: caption,
-                urgency,
-                ...(mentions.length > 0 && { mentions }),
-                styles: textStyles.map((st) => ({
-                  st,
-                  start: 0,
-                  len: caption.length,
-                })),
-              },
-            }),
-        )
-      }
       default:
         return false
     }
@@ -427,57 +422,12 @@ function ComposerFields({
           />
         </div>
       )}
-      {(hasCaption || mode === "text") && (
+      {hasCaption && (
         <ComposerInput
-          label={t(
-            hasCaption
-              ? "miniApps.components.TextCaption"
-              : "fields.text.label",
-          )}
+          label={t("miniApps.components.TextCaption")}
           onChange={setText}
           value={text}
         />
-      )}
-      {mode === "text" && (
-        <div className="flex flex-wrap items-center gap-2">
-          {(Object.keys(styles) as (keyof typeof styles)[]).map((style) => (
-            <Button
-              aria-pressed={textStyles.includes(style)}
-              key={style}
-              onClick={() =>
-                setTextStyles((active) =>
-                  active.includes(style)
-                    ? active.filter((item) => item !== style)
-                    : [...active, style],
-                )
-              }
-              size="sm"
-              type="button"
-              variant={textStyles.includes(style) ? "secondary" : "ghost"}
-            >
-              {t(styles[style])}
-            </Button>
-          ))}
-          <Label className="flex items-center gap-1.5">
-            {t("pipelines.item.priority")}
-            <select
-              className="rounded border bg-background px-1.5 py-1 text-sm"
-              onChange={(event) => {
-                const value = Number(event.currentTarget.value)
-                if (value === 0 || value === 1 || value === 2) {
-                  setUrgency(value)
-                }
-              }}
-              value={urgency}
-            >
-              <option value={0}>
-                {t("miniApps.options.fontWeight.normal")}
-              </option>
-              <option value={1}>{t("pipelines.priority.high")}</option>
-              <option value={2}>{t("zaloAccount.composer.urgent")}</option>
-            </select>
-          </Label>
-        </div>
       )}
       {invalid && (
         <p className="text-destructive text-xs" role="alert">

@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Kiinnitetyt viestit",
+      "partial": "Jotkin kiinnitetyt viestit eivät ehkä ole saatavilla."
+    },
+    "gallery": {
+      "close": "Sulje",
+      "wholeMessage": "Toiminnot koskevat kaikkia tämän viestin kuvia."
+    },
     "contacts": {
       "title": "Zalo-yhteystiedot",
       "disabled": "Yhteystietotoiminnot eivät ole käytettävissä tällä tilillä.",
@@ -86,7 +94,9 @@
       "complete": "Zalolla ei ole lisää historiaa tätä synkronointia varten",
       "failed": "Synkronointi keskeytyi ennen valmistumista",
       "counts": "Sivut: {pages} · Viestit: {messages} · Media jonossa: {media} · Ohitettu: {skipped}",
-      "issue": "Viimeisellä sivulla ilmeni ongelma."
+      "issue": "Viimeisellä sivulla ilmeni ongelma.",
+      "pageLimit": "Synkronointi saavutti käytettävissä olevan historian tai sivurajan.",
+      "repeatedPage": "Zalo palautti tässä synkronoinnissa jo käytetyn sivun tai kohdistimen."
     },
     "activity": {
       "delivered": "Toimitettu",

@@ -182,6 +182,37 @@ it("preserves confirmed part IDs and stops sending after a later provider timeou
   expect(sendMessage).toHaveBeenCalledTimes(2)
 })
 
+it("keeps the confirmed caption and first photo when the second photo ACK has an unsafe numeric ID", async () => {
+  stubFiles()
+  const sendMessage = vi
+    .fn()
+    .mockResolvedValueOnce(sendResult("caption"))
+    .mockResolvedValueOnce(sendResult(null, ["first-photo"]))
+    .mockResolvedValueOnce({
+      message: null,
+      attachment: [{ msgId: Number.MAX_SAFE_INTEGER + 1 }],
+    })
+    .mockResolvedValue(sendResult(null, ["later-photo"]))
+  const { client } = await start({ sendMessage })
+
+  await expect(
+    client.sendGroup("group", {
+      ...recipient,
+      content: {
+        kind: "media",
+        caption: "caption",
+        attachments: [photo, photo, photo, photo],
+      },
+    }),
+  ).resolves.toEqual({
+    delivery: "partial",
+    remainingUnknown: true,
+    messageIds: ["caption", "first-photo"],
+    sentCount: 2,
+  })
+  expect(sendMessage).toHaveBeenCalledTimes(3)
+})
+
 it("reports confirmed parts when group policy denies the next provider call", async () => {
   stubFiles()
   const sendMessage = vi

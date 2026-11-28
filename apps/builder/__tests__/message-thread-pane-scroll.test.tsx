@@ -31,6 +31,10 @@ vi.mock("@/features/conversations/conversation-list", () => ({
   default: () => <div data-testid="conversation-list" />,
 }))
 
+vi.mock("@/features/zalo-accounts/components/zalo-group-panel", () => ({
+  ZaloGroupPanel: () => <div data-testid="zalo-group-panel" />,
+}))
+
 vi.mock("@/features/messages/message-head", () => ({
   default: () => <div data-testid="head" />,
 }))

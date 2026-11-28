@@ -1,4 +1,8 @@
-import { integrationZaloAccountGroupRepository } from "@chatbotx.io/database/repositories"
+import {
+  createMessageRepository,
+  integrationZaloAccountGroupRepository,
+  zaloAccountMessageRecallRepository,
+} from "@chatbotx.io/database/repositories"
 import type { IntegrationZaloAccountGroupModel } from "@chatbotx.io/database/types"
 import {
   type ZaloAccountGroupAdministrationRead,
@@ -6,9 +10,13 @@ import {
   ZaloAccountPreDispatchError,
   zaloAccountGroupAdministrationReadSchema,
   zaloAccountGroupRosterQuerySchema,
+  zaloAccountGroupRosterSchema,
 } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
+import type { ConversationMemberScope } from "../conversation/member-scope"
 import { notFoundException } from "../errors"
+import { parseZaloAccountSourceId } from "./message-projection"
+import { hiddenZaloAccountMessageIds } from "./message-visibility"
 import { zaloAccountService } from "./service"
 import { zaloAccountCommandTransportService } from "./transport.service"
 
@@ -17,11 +25,18 @@ type Account = NonNullable<
   Awaited<ReturnType<typeof zaloAccountService.findById>>
 >
 type Group = IntegrationZaloAccountGroupModel
+type InboxScope = GroupScope & {
+  conversationId: string
+  memberScope?: ConversationMemberScope
+}
 
 const readsInProgress = new Map<
   string,
   Promise<ZaloAccountGroupAdministrationResult>
 >()
+const previewWhitespace = /\s+/g
+const previewUrl = /https?:\/\/\S+/gi
+const PIN_ID_LOOKUP_BATCH_SIZE = 4
 
 async function resolveGroup(input: GroupScope) {
   const { workspaceId, accountId, groupId } = input
@@ -40,6 +55,49 @@ async function resolveGroup(input: GroupScope) {
     throw notFoundException("Zalo Account group not found")
   }
   return { account, group }
+}
+
+async function resolveInboxGroup(input: InboxScope) {
+  const { workspaceId, accountId, groupId, memberScope } = input
+  const unavailable = () =>
+    notFoundException("Zalo group conversation not found")
+  if (memberScope?.chatScope === "none") {
+    throw unavailable()
+  }
+  const { account, group } = await resolveGroup(input)
+  if (
+    !(group.accessible && group.contactInboxId) ||
+    group.conversationId !== input.conversationId ||
+    !(await integrationZaloAccountGroupRepository.canAccessInbox({
+      workspaceId,
+      accountId,
+      id: groupId,
+      ...(memberScope?.chatScope === "assigned" && {
+        restrictToAssignedUserId: memberScope.userId,
+        restrictToTeamIds: memberScope.teamIds,
+      }),
+    }))
+  ) {
+    throw unavailable()
+  }
+  return { account, group }
+}
+
+async function assertCurrentInboxGroup(
+  input: InboxScope,
+  account: Account,
+  group: Group,
+) {
+  const current = await resolveInboxGroup(input)
+  if (
+    current.account.inboxId !== account.inboxId ||
+    current.account.groupPolicyEpoch !== account.groupPolicyEpoch ||
+    current.group.contactInboxId !== group.contactInboxId ||
+    current.group.policyEpoch !== group.policyEpoch ||
+    current.group.providerGroupId !== group.providerGroupId
+  ) {
+    throw notFoundException("Zalo group conversation not found")
+  }
 }
 
 async function readProviderGroup(
@@ -185,6 +243,120 @@ export const zaloAccountGroupReadService = {
       throw new Error("Zalo Account group roster unavailable")
     }
     return result
+  },
+
+  async inboxMembers(input: InboxScope & { cursor?: string; limit?: number }) {
+    const { cursor, limit } = zaloAccountGroupRosterQuerySchema.parse({
+      cursor: input.cursor,
+      limit: input.limit,
+    })
+    const { account, group } = await resolveInboxGroup(input)
+    const result = await readProviderGroup(account, group, {
+      kind: "members",
+      ...(cursor ? { cursor } : {}),
+      limit: limit ?? 20,
+    })
+    if (result.kind !== "members") {
+      throw new Error("Zalo Account group roster unavailable")
+    }
+    await assertCurrentInboxGroup(input, account, group)
+    const { visibility } = result
+    if (visibility !== "visible") {
+      return { members: [], complete: false, visibility }
+    }
+    return zaloAccountGroupRosterSchema.parse({
+      members: result.members,
+      complete: result.complete,
+      visibility,
+      ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+    })
+  },
+
+  async inboxPinnedMessages(input: InboxScope) {
+    const { account, group } = await resolveInboxGroup(input)
+    const result = await readProviderGroup(account, group, { kind: "pinned" })
+    if (result.kind !== "pinned") {
+      throw new Error("Zalo Account pinned messages unavailable")
+    }
+    const providerMessageIds = [...new Set(result.providerMessageIds)]
+    const refs: Array<{
+      id: string
+      createdAt: Date
+      providerMessageId: string
+    }> = []
+    for (
+      let offset = 0;
+      offset < providerMessageIds.length;
+      offset += PIN_ID_LOOKUP_BATCH_SIZE
+    ) {
+      const batch = providerMessageIds.slice(
+        offset,
+        offset + PIN_ID_LOOKUP_BATCH_SIZE,
+      )
+      const identities = await Promise.all(
+        batch.map(async (providerMessageId) => {
+          const identity =
+            await zaloAccountMessageRecallRepository.findGroupIdentity({
+              workspaceId: input.workspaceId,
+              accountId: input.accountId,
+              inboxId: account.inboxId,
+              groupId: group.id,
+              threadType: "group",
+              threadId: group.providerGroupId,
+              providerMessageId,
+            })
+          return identity && !(identity.discardedAt || identity.undoneAt)
+            ? {
+                id: identity.messageId,
+                createdAt: identity.messageCreatedAt,
+                providerMessageId,
+              }
+            : null
+        }),
+      )
+      refs.push(...identities.filter((identity) => identity !== null))
+    }
+    const repository = await createMessageRepository()
+    const rows = await repository.findManyForTranslation(
+      input.workspaceId,
+      refs,
+    )
+    const messages = refs.flatMap((ref) => {
+      const row = rows.find((item) => item.id === ref.id)
+      const source = parseZaloAccountSourceId(row?.sourceId)
+      return row &&
+        !row.deletedAt &&
+        row.createdAt.getTime() === ref.createdAt.getTime() &&
+        row.conversationId === input.conversationId &&
+        row.contactInboxId === group.contactInboxId &&
+        source?.accountId === input.accountId &&
+        source.threadType === "group" &&
+        source.threadId === group.providerGroupId &&
+        source.providerMessageId === ref.providerMessageId
+        ? [row]
+        : []
+    })
+    const hidden = await hiddenZaloAccountMessageIds(
+      input.workspaceId,
+      messages,
+    )
+    await assertCurrentInboxGroup(input, account, group)
+    const items = messages
+      .filter(({ id }) => !hidden.has(id))
+      .map((message) => ({
+        messageId: message.id,
+        messageCreatedAt: message.createdAt.toISOString(),
+        preview:
+          message.text
+            ?.replace(previewUrl, " ")
+            .replace(previewWhitespace, " ")
+            .trim()
+            .slice(0, 200) || null,
+      }))
+    return {
+      items,
+      partial: !result.complete || items.length !== providerMessageIds.length,
+    }
   },
 
   async related(input: GroupScope & { uid: string }) {

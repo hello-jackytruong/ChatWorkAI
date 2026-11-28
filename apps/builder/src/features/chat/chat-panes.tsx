@@ -209,7 +209,12 @@ export function ContactDetailPane({
       )}
       {activeConversation &&
         (groupAudience ? (
-          <ZaloGroupPanel audience={groupAudience} workspaceId={workspaceId} />
+          <ZaloGroupPanel
+            audience={groupAudience}
+            conversationId={activeConversation.id}
+            key={activeConversation.id}
+            workspaceId={workspaceId}
+          />
         ) : (
           <ContactInboxPanel
             activeConversationId={activeConversation.id}

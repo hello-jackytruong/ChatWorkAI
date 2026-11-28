@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "釘選訊息",
+      "partial": "部分釘選訊息可能無法查看。"
+    },
+    "gallery": {
+      "close": "關閉",
+      "wholeMessage": "操作會套用至這則訊息中的所有圖片。"
+    },
     "contacts": {
       "title": "Zalo 聯絡人",
       "disabled": "此帳號無法管理聯絡人。",
@@ -86,7 +94,9 @@
       "complete": "本次同步可取得的 Zalo 歷史記錄已用盡",
       "failed": "同步在完成前已停止",
       "counts": "頁數：{pages} · 訊息：{messages} · 排隊媒體：{media} · 已略過：{skipped}",
-      "issue": "上一頁回報了問題。"
+      "issue": "上一頁回報了問題。",
+      "pageLimit": "這次同步已達可用歷史範圍或頁數上限。",
+      "repeatedPage": "Zalo 傳回了這次同步已使用的頁面或游標。"
     },
     "activity": {
       "delivered": "已送達",

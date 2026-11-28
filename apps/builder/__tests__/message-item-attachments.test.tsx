@@ -148,6 +148,40 @@ const makeProxyAttachment = (
   }) as unknown as AttachmentResource
 
 describe("MessageItem attachment rendering — multiple images", () => {
+  test.each([
+    1, 3,
+  ])("places %i Zalo photos above their caption and timestamp in the same bubble", (count) => {
+    const element = renderComponent(
+      <MessageItem
+        message={makeMessage({
+          attachments: Array.from({ length: count }, (_, index) =>
+            makeImageAttachment(`photo-${index}`),
+          ),
+          text: "Caption under the photos",
+        })}
+        zaloAccount
+        zaloInboxPresentation={{ groupStart: true, groupEnd: true }}
+      />,
+    )
+
+    const surface = element.querySelector('[data-slot="zalo-photo-bubble"]')
+    expect(
+      surface?.querySelectorAll("button[data-attachment-id]"),
+    ).toHaveLength(count)
+    const caption = surface?.querySelector('[data-slot="zalo-photo-caption"]')
+    expect(caption?.textContent).toContain("Caption under the photos")
+    expect(
+      surface
+        ?.querySelectorAll(
+          'button[data-attachment-id], [data-slot="zalo-photo-caption"]',
+        )
+        .item(count),
+    ).toBe(caption)
+    expect(caption?.querySelector("time")?.dateTime).toBe(
+      "2024-01-01T00:00:00.000Z",
+    )
+  })
+
   test("an explicit null server URL renders the existing placeholder instead of rebuilding the origin path", () => {
     const attachment = {
       ...makeImageAttachment("failed-image"),

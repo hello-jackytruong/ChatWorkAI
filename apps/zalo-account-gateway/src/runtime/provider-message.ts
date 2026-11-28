@@ -255,15 +255,18 @@ const normalizeContent = (
   group: boolean,
 ) => {
   const rawContent = data?.content
-  const content = encodedMediaType.test(msgType)
-    ? parseObject(rawContent)
-    : asObject(rawContent)
+  const isGroupPoll = group && msgType.toLowerCase() === "group.poll"
+  const content =
+    isGroupPoll || encodedMediaType.test(msgType)
+      ? parseObject(rawContent)
+      : asObject(rawContent)
   const presentation = normalizeProviderRichContent({
     msgType,
     content: content ?? rawContent,
     propertyExt: data?.propertyExt,
     textProperties: data?.textProperties,
     isSelf,
+    group,
   })
   const presentationKind = presentation.richContent?.kind
   const card =
@@ -322,7 +325,7 @@ const normalizeContent = (
       ? asNonEmptyString(content.title ?? content.caption, 20_000)
       : undefined
   let text = presentation.text ?? photoCaption ?? caption
-  if (typeof rawContent === "string" && !content) {
+  if (typeof rawContent === "string" && !(content || isGroupPoll)) {
     text =
       group || presentation.richContent
         ? rawContent

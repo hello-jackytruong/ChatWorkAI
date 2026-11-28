@@ -1,7 +1,9 @@
 "use server"
 
+import { hasWorkspacePermission } from "@chatbotx.io/business/workspace-member/permissions"
 import {
   isZaloAccountRichSendEnabled,
+  zaloAccountGroupReadService,
   zaloAccountGroupService,
   zaloAccountGroupTagService,
   zaloAccountLabelService,
@@ -11,23 +13,43 @@ import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 import { workspaceIdAndIdRequestParams } from "@/features/common/schema"
 import { requireContactsAccess } from "@/lib/auth/require-workspace-permission"
+import { conversationScopeForCaller } from "@/lib/public-api/member-scope"
 import { workspaceActionClient } from "@/lib/safe-action"
+import { withZaloGroupResources } from "../lib/to-resource"
+import {
+  zaloAccountGroupInboxMembersInput,
+  zaloAccountGroupInboxPinnedMessagesInput,
+} from "../schema/group-members"
 import { zaloAccountGroupResource } from "../schema/resource"
 
 export const getZaloGroupInboxAction = workspaceActionClient
   .bindArgsSchemas(workspaceIdAndIdRequestParams)
   .inputSchema(z.object({ groupId: zodBigintAsString() }))
   .action(
-    async ({ bindArgsParsedInputs: [workspaceId, accountId], parsedInput }) => {
+    async ({
+      bindArgsParsedInputs: [workspaceId, accountId],
+      ctx,
+      parsedInput,
+    }) => {
       const scope = await requireContactsAccess(workspaceId)
-      const group = zaloAccountGroupResource.parse(
-        await zaloAccountGroupService.requireInboxAccess({
-          workspaceId,
-          accountId,
-          id: parsedInput.groupId,
-          ...scope,
+      const memberScope = await conversationScopeForCaller({
+        workspace: ctx.workspace,
+        member: ctx.workspaceMember,
+      })
+      const stored = await zaloAccountGroupService.requireInboxAccess({
+        workspaceId,
+        accountId,
+        id: parsedInput.groupId,
+        ...scope,
+        ...(memberScope?.chatScope === "assigned" && {
+          restrictToTeamIds: memberScope.teamIds,
         }),
-      )
+      })
+      const resource = zaloAccountGroupResource.parse(stored)
+      const [projected] = await withZaloGroupResources(workspaceId, [
+        resource,
+      ]).catch(() => [resource])
+      const group = projected ?? resource
       const account = await zaloAccountService.status({
         workspaceId,
         accountId,
@@ -39,6 +61,12 @@ export const getZaloGroupInboxAction = workspaceActionClient
       })
       return {
         group,
+        role: group.accessible ? stored.nativeDetails?.role : undefined,
+        rosterVersion: `${stored.policyEpoch}:${stored.providerVersion ?? ""}`,
+        canManage: hasWorkspacePermission(
+          ctx.workspaceMemberPermissions,
+          "superAdmin",
+        ),
         richSendEnabled: isZaloAccountRichSendEnabled(accountId),
         status: account.status,
         gatewayAvailable: account.gatewayAvailable,
@@ -56,6 +84,48 @@ export const getZaloGroupInboxAction = workspaceActionClient
         }),
       }
     },
+  )
+
+export const listZaloGroupInboxMembersAction = workspaceActionClient
+  .bindArgsSchemas(workspaceIdAndIdRequestParams)
+  .inputSchema(zaloAccountGroupInboxMembersInput)
+  .action(
+    async ({
+      bindArgsParsedInputs: [workspaceId, accountId],
+      ctx,
+      parsedInput,
+    }) =>
+      zaloAccountGroupReadService.inboxMembers({
+        ...parsedInput,
+        workspaceId,
+        accountId,
+        memberScope: await conversationScopeForCaller({
+          workspace: ctx.workspace,
+          member: ctx.workspaceMember,
+          user: ctx.user,
+        }),
+      }),
+  )
+
+export const listZaloGroupInboxPinnedMessagesAction = workspaceActionClient
+  .bindArgsSchemas(workspaceIdAndIdRequestParams)
+  .inputSchema(zaloAccountGroupInboxPinnedMessagesInput)
+  .action(
+    async ({
+      bindArgsParsedInputs: [workspaceId, accountId],
+      ctx,
+      parsedInput,
+    }) =>
+      zaloAccountGroupReadService.inboxPinnedMessages({
+        ...parsedInput,
+        workspaceId,
+        accountId,
+        memberScope: await conversationScopeForCaller({
+          workspace: ctx.workspace,
+          member: ctx.workspaceMember,
+          user: ctx.user,
+        }),
+      }),
   )
 
 export const updateZaloGroupTagAction = workspaceActionClient

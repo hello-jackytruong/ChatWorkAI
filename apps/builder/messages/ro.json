@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Mesaje fixate",
+      "partial": "Unele mesaje fixate pot fi indisponibile."
+    },
+    "gallery": {
+      "close": "Închide",
+      "wholeMessage": "Acțiunile se aplică tuturor imaginilor din acest mesaj."
+    },
     "contacts": {
       "title": "Contacte Zalo",
       "disabled": "Operațiunile cu contacte nu sunt disponibile pentru acest cont.",
@@ -86,7 +94,9 @@
       "complete": "Zalo nu mai are istoric pentru această sincronizare",
       "failed": "Sincronizarea s-a oprit înainte de finalizare",
       "counts": "Pagini: {pages} · Mesaje: {messages} · Fișiere media în așteptare: {media} · Omise: {skipped}",
-      "issue": "A fost raportată o problemă la ultima pagină."
+      "issue": "A fost raportată o problemă la ultima pagină.",
+      "pageLimit": "Sincronizarea a atins limita de pagini sau a istoricului disponibil.",
+      "repeatedPage": "Zalo a returnat o pagină sau un cursor folosit deja în această sincronizare."
     },
     "activity": {
       "delivered": "Livrat",

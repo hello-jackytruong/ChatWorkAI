@@ -6,6 +6,9 @@ import { beforeEach, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   findWorkspaceByTokenHash: vi.fn(),
   checkConversation: vi.fn(),
+  conversationScope: vi.fn(),
+  inboxRoster: vi.fn(),
+  inboxPinnedMessages: vi.fn(),
   listMembers: vi.fn(),
   overview: vi.fn(),
   roster: vi.fn(),
@@ -29,10 +32,13 @@ vi.mock("@chatbotx.io/business/zalo-account", () => ({
   zaloAccountGroupReadService: {
     overview: mocks.overview,
     members: mocks.roster,
+    inboxMembers: mocks.inboxRoster,
+    inboxPinnedMessages: mocks.inboxPinnedMessages,
   },
 }))
 vi.mock("@/lib/public-api/member-scope", () => ({
   assertConversationAccessForCaller: mocks.checkConversation,
+  conversationScopeForCaller: mocks.conversationScope,
 }))
 vi.mock("@/lib/log", () => ({ logger: { warn: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/rate-limit/api-rate-limit", () => ({
@@ -87,6 +93,33 @@ it("requires Inbox scope before accessing the selected group", async () => {
   expect(mocks.listMembers).not.toHaveBeenCalled()
 })
 
+it("uses the shared anchored roster projection with the Inbox token scope", async () => {
+  const roster = { members: [], complete: false, visibility: "restricted" }
+  mocks.inboxRoster.mockResolvedValue(roster)
+  const invokeRoster = () =>
+    call(
+      zaloAccountGroupMemberOperations.listGroupInboxMembers,
+      { ...input, cursor: "next-page" },
+      {
+        context: {
+          headers: new Headers({ Authorization: "Bearer cbx_ws_fixture" }),
+        },
+      },
+    )
+
+  await expect(invokeRoster()).resolves.toEqual(roster)
+  expect(mocks.inboxRoster).toHaveBeenCalledExactlyOnceWith({
+    ...input,
+    cursor: "next-page",
+    workspaceId: "w",
+  })
+  mocks.inboxRoster.mockClear()
+
+  mocks.findWorkspaceByTokenHash.mockResolvedValue(token(["channels"]))
+  await expect(invokeRoster()).rejects.toMatchObject({ code: "FORBIDDEN" })
+  expect(mocks.inboxRoster).not.toHaveBeenCalled()
+})
+
 it("reads a scoped administration roster without an Inbox conversation", async () => {
   mocks.findWorkspaceByTokenHash.mockResolvedValue(token(["channels"]))
   const roster = { members: [], complete: false, visibility: "restricted" }
@@ -115,6 +148,26 @@ it("reads a scoped administration roster without an Inbox conversation", async (
     limit: 15,
   })
   expect(mocks.checkConversation).not.toHaveBeenCalled()
+})
+
+it("uses Inbox scope and the shared anchored projection for group pinned messages", async () => {
+  const result = { items: [], partial: true }
+  mocks.inboxPinnedMessages.mockResolvedValue(result)
+  const invokePinned = () =>
+    call(zaloAccountGroupMemberOperations.listInboxGroupPinnedMessages, input, {
+      context: {
+        headers: new Headers({ Authorization: "Bearer cbx_ws_fixture" }),
+      },
+    })
+  await expect(invokePinned()).resolves.toEqual(result)
+  expect(mocks.inboxPinnedMessages).toHaveBeenCalledExactlyOnceWith({
+    ...input,
+    workspaceId: "w",
+  })
+  mocks.inboxPinnedMessages.mockClear()
+  mocks.findWorkspaceByTokenHash.mockResolvedValue(token(["channels"]))
+  await expect(invokePinned()).rejects.toMatchObject({ code: "FORBIDDEN" })
+  expect(mocks.inboxPinnedMessages).not.toHaveBeenCalled()
 })
 
 it("denies an Inbox-only token before reading management metadata", async () => {

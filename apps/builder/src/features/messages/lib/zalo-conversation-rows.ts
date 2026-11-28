@@ -1,5 +1,6 @@
 import { parseZaloAccountSourceId } from "@chatbotx.io/business/zalo-account/message-projection"
 import { zaloAccountAlbumSchema } from "@chatbotx.io/sdk"
+import { getZaloGroupMessage } from "@/features/zalo-accounts/lib/group-content"
 import type { MessageResourceWithRelations } from "../schema/resource"
 import { zaloMessageLabel } from "./zalo-message-label"
 import { getZaloAccountAttributes } from "./zalo-rich-message"
@@ -21,22 +22,32 @@ function albumItem(message: Message, zaloInboxes: ReadonlySet<string>) {
     return
   }
   const data = zaloAccountAlbumSchema.safeParse(attrs.album).data
+  const redacted = Boolean(message.deletedAt || zaloMessageLabel(message))
   const image =
     message.attachments?.length === 1 &&
     message.attachments[0]?.fileType === "image"
-  if (!(data && (image || zaloMessageLabel(message)))) {
+  if (!(data && (image || redacted))) {
     return
   }
+  const group = getZaloGroupMessage(message.contentAttributes)
+  const groupSenderRequired =
+    source.threadType === "group" && message.messageType === "incoming"
+  const senderId =
+    groupSenderRequired && group?.threadId === source.threadId && !group.isSelf
+      ? group.senderId
+      : undefined
   const key = JSON.stringify([
     message.workspaceId,
     message.conversationId,
+    message.contactInboxId,
     source.accountId,
     source.threadType,
     source.threadId,
+    message.messageType,
     data.layoutId,
     data.itemCount,
   ])
-  return { key, index: data.index }
+  return { key, index: data.index, groupSenderRequired, senderId, redacted }
 }
 
 export function buildZaloConversationRows(
@@ -45,22 +56,43 @@ export function buildZaloConversationRows(
 ): ZaloConversationRow[] {
   const rows: ZaloConversationRow[] = []
   const albums = new Map<string, NonNullable<ZaloConversationRow["album"]>>()
+  const candidates = new Map<string, Set<string>>()
+  const parsed = messages.map((message) => {
+    const album = albumItem(message, zaloInboxes)
+    if (album?.senderId) {
+      const senders = candidates.get(album.key) ?? new Set<string>()
+      senders.add(album.senderId)
+      candidates.set(album.key, senders)
+    }
+    return { message, album }
+  })
   const seen = new Set<string>()
-  for (const message of messages) {
+  for (const { message, album } of parsed) {
     if (seen.has(message.id)) {
       continue
     }
     seen.add(message.id)
-    const album = albumItem(message, zaloInboxes)
-    const row = album && albums.get(album.key)
-    if (!album || row?.some(({ index }) => index === album.index)) {
+    if (!album) {
+      rows.push({ id: message.id, items: [message] })
+      continue
+    }
+    const senders = candidates.get(album.key)
+    const soleSender = senders?.size === 1 ? Array.from(senders)[0] : undefined
+    const senderId = album.senderId ?? (album.redacted ? soleSender : undefined)
+    if (album.groupSenderRequired && !senderId) {
+      rows.push({ id: message.id, items: [message] })
+      continue
+    }
+    const scopedKey = JSON.stringify([album.key, senderId ?? null])
+    const row = albums.get(scopedKey)
+    if (row?.some(({ index }) => index === album.index)) {
       rows.push({ id: message.id, items: [message] })
     } else if (row) {
       row.push({ index: album.index, message })
     } else {
       const items = [{ index: album.index, message }]
-      albums.set(album.key, items)
-      rows.push({ id: album.key, items: [], album: items })
+      albums.set(scopedKey, items)
+      rows.push({ id: scopedKey, items: [], album: items })
     }
   }
   return rows.map((row) => {

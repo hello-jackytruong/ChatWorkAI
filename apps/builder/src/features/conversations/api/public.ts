@@ -42,6 +42,7 @@ import {
   threadControlPublicRequest,
   threadControlPublicResponse,
 } from "../schema/public"
+import { listConversationsRequest } from "../schema/query"
 import {
   listConversationsCompactResponse,
   listConversationsResponse,
@@ -84,6 +85,10 @@ const listConversationsQueryRequest = z.object({
   channel: channelTypes
     .optional()
     .describe("Restrict to conversations on this channel."),
+  zaloConversationKind:
+    listConversationsRequest.shape.zaloConversationKind.describe(
+      "With channel=zaloAccount, restrict to direct messages (`person`) or groups (`channelGroup`) on the same contact inbox. Omit to include both.",
+    ),
   inboxIds: jsonQueryParam(
     z
       .array(zodBigintAsString())

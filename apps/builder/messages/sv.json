@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Fästa meddelanden",
+      "partial": "Vissa fästa meddelanden kan vara otillgängliga."
+    },
+    "gallery": {
+      "close": "Stäng",
+      "wholeMessage": "Åtgärderna gäller alla bilder i det här meddelandet."
+    },
     "contacts": {
       "title": "Zalo-kontakter",
       "disabled": "Kontaktåtgärder är inte tillgängliga för det här kontot.",
@@ -86,7 +94,9 @@
       "complete": "Zalo har ingen mer historik för den här synkroniseringen",
       "failed": "Synkroniseringen stoppades innan den slutfördes",
       "counts": "Sidor: {pages} · Meddelanden: {messages} · Media i kö: {media} · Överhoppade: {skipped}",
-      "issue": "Ett problem rapporterades på den senaste sidan."
+      "issue": "Ett problem rapporterades på den senaste sidan.",
+      "pageLimit": "Synkroniseringen nådde sidgränsen eller den tillgängliga historiken.",
+      "repeatedPage": "Zalo returnerade en sida eller markör som redan använts i den här synkroniseringen."
     },
     "activity": {
       "delivered": "Levererat",

@@ -54,12 +54,16 @@ const NATIVE_QUOTE_TYPES = new Map([
 ])
 
 const providerIds = (items: { msgId: string | number }[]): string[] =>
-  items.flatMap(({ msgId }) =>
-    (typeof msgId === "number" && Number.isFinite(msgId)) ||
-    (typeof msgId === "string" && msgId.trim().length > 0)
-      ? [String(msgId)]
-      : [],
-  )
+  items.flatMap(({ msgId }) => {
+    if (
+      typeof msgId !== "string" &&
+      !(typeof msgId === "number" && Number.isSafeInteger(msgId) && msgId > 0)
+    ) {
+      return []
+    }
+    const value = String(msgId).trim()
+    return value && value !== "0" && value.length <= 200 ? [value] : []
+  })
 
 const messageIds = (response: SendMessageResponse): string[] =>
   providerIds([

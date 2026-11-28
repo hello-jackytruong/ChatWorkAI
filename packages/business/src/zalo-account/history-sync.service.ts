@@ -503,12 +503,12 @@ async function processPage(
   }
   const page = outcome.result.historyPage
   if (run.fingerprints.includes(page.fingerprint)) {
-    return {
-      ...run,
-      status: "partial" as const,
-      error: "repeated_page",
-      canResume: false,
-    }
+    return advanceZaloHistoryRun(run, {
+      ...page,
+      messages: 0,
+      mediaQueued: 0,
+      skipped: 0,
+    })
   }
   try {
     const stats = await persistPage(input, binding, page)

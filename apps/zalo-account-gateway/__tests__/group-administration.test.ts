@@ -12,7 +12,13 @@ function provider(overrides: Record<string, unknown> = {}, ownUid = "10") {
     adminIds: ["10", "20", "20"],
     memberIds: ["10", "20", "20"],
     memVerList: ["30_123", "40_456"],
-    currentMems: [{ id: "10", dName: "Own account" }],
+    currentMems: [
+      {
+        id: "10",
+        dName: "Own account",
+        avatar: "https://avatar.zadn.vn/own.png",
+      },
+    ],
     version: "8",
     totalMember: 6,
     hasMoreMember: 2,
@@ -24,6 +30,11 @@ function provider(overrides: Record<string, unknown> = {}, ownUid = "10") {
   }))
   const getGroupMembersInfo = vi.fn(async () => ({
     profiles: {
+      "10": {
+        id: "10",
+        displayName: "Alternate name",
+        avatar: "https://avatar.zadn.vn/own.png",
+      },
       "20": { id: "20", displayName: "Deputy" },
       "30": { id: "unrelated", displayName: "Ignore" },
       "99": { id: "99", displayName: "Unrequested" },
@@ -55,6 +66,65 @@ function provider(overrides: Record<string, unknown> = {}, ownUid = "10") {
 }
 
 describe("Zalo group administration provider reads", () => {
+  it("projects only lossless group pinned message identities for the requested group", async () => {
+    const { api } = provider()
+    const getListBoard = vi.fn().mockResolvedValue({
+      count: 5,
+      items: [
+        {
+          boardType: 2,
+          data: {
+            id: "different-board-id",
+            type: 2,
+            params: { global_msg_id: "90071992547409930", title: "private" },
+          },
+        },
+        { boardType: 3, data: { params: { global_msg_id: "12" } } },
+        { boardType: 2, data: { type: 0, params: { global_msg_id: "13" } } },
+        { boardType: 2, data: { params: { client_msg_id: "14" } } },
+        {
+          boardType: 2,
+          data: { params: { global_msg_id: 9_007_199_254_740_992 } },
+        },
+      ],
+    })
+    Object.assign(api, { getListBoard })
+
+    await expect(
+      readProviderGroupAdministration(
+        api,
+        "group-1",
+        { kind: "pinned" },
+        scope,
+      ),
+    ).resolves.toEqual({
+      kind: "pinned",
+      providerMessageIds: ["90071992547409930"],
+      complete: false,
+    })
+    expect(getListBoard).toHaveBeenCalledExactlyOnceWith(
+      { page: 1, count: 20 },
+      "group-1",
+    )
+  })
+
+  it("does not treat an absent board list as proof there are no pins", async () => {
+    const { api } = provider()
+    Object.assign(api, { getListBoard: vi.fn().mockResolvedValue(undefined) })
+    await expect(
+      readProviderGroupAdministration(
+        api,
+        "group-1",
+        { kind: "pinned" },
+        scope,
+      ),
+    ).resolves.toEqual({
+      kind: "pinned",
+      providerMessageIds: [],
+      complete: false,
+    })
+  })
+
   it("projects safe community metadata and computes role with only known flags", async () => {
     const { api, getGroupMembersInfo } = provider(
       {
@@ -100,6 +170,29 @@ describe("Zalo group administration provider reads", () => {
       expect(result.overview).not.toHaveProperty("settings")
       expect(result.overview).not.toHaveProperty("type")
     }
+  })
+
+  it("fills in a missing roster avatar without replacing the provider's inline name", async () => {
+    const { api, getGroupMembersInfo } = provider({
+      currentMems: [{ id: "10", dName: "Own account" }],
+    })
+    await expect(
+      readProviderGroupAdministration(
+        api,
+        "group-1",
+        { kind: "members", limit: 1 },
+        scope,
+      ),
+    ).resolves.toMatchObject({
+      members: [
+        {
+          uid: "10",
+          name: "Own account",
+          avatarUrl: "https://avatar.zadn.vn/own.png",
+        },
+      ],
+    })
+    expect(getGroupMembersInfo).toHaveBeenCalledExactlyOnceWith(["10"])
   })
 
   it("includes the account, dedupes roster IDs and only batches missing IDs on this page", async () => {

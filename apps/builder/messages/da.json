@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Fastgjorte beskeder",
+      "partial": "Nogle fastgjorte beskeder er muligvis ikke tilgængelige."
+    },
+    "gallery": {
+      "close": "Luk",
+      "wholeMessage": "Handlingerne gælder alle billeder i denne besked."
+    },
     "contacts": {
       "title": "Zalo-kontakter",
       "disabled": "Kontakthandlinger er ikke tilgængelige for denne konto.",
@@ -86,7 +94,9 @@
       "complete": "Zalo har ikke mere historik til denne synkronisering",
       "failed": "Synkroniseringen stoppede før afslutning",
       "counts": "Sider: {pages} · Beskeder: {messages} · Medier i kø: {media} · Sprunget over: {skipped}",
-      "issue": "Der opstod et problem på den seneste side."
+      "issue": "Der opstod et problem på den seneste side.",
+      "pageLimit": "Synkroniseringen nåede den tilgængelige historik eller sidegrænsen.",
+      "repeatedPage": "Zalo returnerede en side eller markør, som allerede er brugt i denne synkronisering."
     },
     "activity": {
       "delivered": "Leveret",

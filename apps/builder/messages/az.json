@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Bərkidilmiş mesajlar",
+      "partial": "Bəzi bərkidilmiş mesajlar əlçatan olmaya bilər."
+    },
+    "gallery": {
+      "close": "Bağla",
+      "wholeMessage": "Əməliyyatlar bu mesajdakı bütün şəkillərə tətbiq olunur."
+    },
     "contacts": {
       "title": "Zalo əlaqələri",
       "disabled": "Bu hesabda əlaqələri idarə etmək mümkün deyil.",
@@ -86,7 +94,9 @@
       "complete": "Bu sinxronizasiya üçün Zalo-da daha çox tarixçə yoxdur",
       "failed": "Sinxronizasiya tamamlanmadan dayandı",
       "counts": "Səhifələr: {pages} · Mesajlar: {messages} · Növbədəki media: {media} · Ötürülüb: {skipped}",
-      "issue": "Son səhifədə problem yarandı."
+      "issue": "Son səhifədə problem yarandı.",
+      "pageLimit": "Sinxronizasiya mövcud tarixçə pəncərəsinə və ya səhifə limitinə çatdı.",
+      "repeatedPage": "Zalo bu sinxronizasiyada artıq istifadə edilmiş səhifəni və ya kursoru qaytardı."
     },
     "activity": {
       "delivered": "Çatdırıldı",

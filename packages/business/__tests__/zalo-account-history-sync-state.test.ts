@@ -67,3 +67,23 @@ it("does not invent group pagination or claim complete coverage over skipped thr
     advanceZaloHistoryRun(run, { ...page, providerExhausted: true }),
   ).toMatchObject({ status: "complete", canResume: false })
 })
+
+it("keeps the terminal reason for bounded history windows", () => {
+  expect(advanceZaloHistoryRun({ ...run, pages: 9 }, page)).toMatchObject({
+    status: "partial",
+    error: "page_limit",
+    pages: 10,
+    canResume: false,
+  })
+  expect(
+    advanceZaloHistoryRun({ ...run, scope: { threadType: "group" } }, page),
+  ).toMatchObject({ error: "page_limit", canResume: false })
+  expect(
+    advanceZaloHistoryRun(run, { ...page, oldestProviderMessageId: undefined }),
+  ).toMatchObject({ error: "invalid_provider_page", canResume: false })
+})
+
+it("does not keep a resumable pointer for a repeated page", () => {
+  const first = advanceZaloHistoryRun(run, page)
+  expect(advanceZaloHistoryRun(first, page).cursor).toBeUndefined()
+})

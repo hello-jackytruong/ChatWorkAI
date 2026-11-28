@@ -43,7 +43,7 @@ function reactionContent(value: unknown): Record<string, unknown> {
   return {}
 }
 
-function reactionPeer(input: {
+function directEventPeer(input: {
   ownUid?: string
   actorId: string
   recipient: unknown
@@ -89,7 +89,7 @@ function normalizeReaction(
   const threadId =
     threadType === "group"
       ? sdkThreadId
-      : reactionPeer({ ownUid, actorId, recipient: data.idTo, sdkThreadId })
+      : directEventPeer({ ownUid, actorId, recipient: data.idTo, sdkThreadId })
   if (
     !threadId ||
     (threadType === "group" &&
@@ -159,10 +159,39 @@ export function normalizeProviderThreadEvent(
         : undefined
     events.push({ ...base, type: "typing", actorId, actorName, seconds: 5 })
   } else if (kind === "undo") {
+    const actorId =
+      data.uidFrom === "0" || data.uidFrom === 0 ? id(ownUid) : id(data.uidFrom)
+    if (packet.isSelf === true && ownUid && actorId && actorId !== ownUid) {
+      return []
+    }
+    let targetThreadId = threadId
+    if (threadType === "user") {
+      if (actorId && data.idTo !== undefined) {
+        const peer = directEventPeer({
+          ownUid,
+          actorId,
+          recipient: data.idTo,
+          sdkThreadId: threadId,
+        })
+        if (!peer) {
+          return []
+        }
+        targetThreadId = peer
+      } else if (
+        threadId === ownUid ||
+        (actorId && actorId !== threadId && actorId !== ownUid)
+      ) {
+        return []
+      }
+    } else if (data.idTo !== undefined && id(data.idTo) !== threadId) {
+      return []
+    }
     events.push({
       ...base,
+      threadId: targetThreadId,
       type: "undo",
       providerMessageId: id(record(data.content).globalMsgId),
+      ...(actorId ? { actorId } : {}),
     })
   } else {
     const members = (value: unknown) =>

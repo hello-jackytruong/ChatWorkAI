@@ -4364,6 +4364,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "GET",
+    "operationId": "zaloAccounts.listGroupInboxMembers",
+    "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-roster",
+  },
+  {
+    "method": "GET",
     "operationId": "zaloAccounts.listGroupMembers",
     "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/members",
   },
@@ -4376,6 +4381,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "method": "GET",
     "operationId": "zaloAccounts.listGroupTags",
     "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/tags",
+  },
+  {
+    "method": "GET",
+    "operationId": "zaloAccounts.listInboxGroupPinnedMessages",
+    "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/pinned-messages",
   },
   {
     "method": "GET",

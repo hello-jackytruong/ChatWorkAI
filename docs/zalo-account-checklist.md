@@ -83,6 +83,8 @@ Checklist lưu lại kết quả đối chiếu Zalo Account của ChatbotX vớ
 
 ## P0 · 3. Thu hồi, xóa và xem lại để tracking
 
+**Hoàn thiện Inbox · Pha 2:** Fixture thu hồi giữ actor từ payload khi xác định được và đối chiếu đúng DM/nhóm. ACK ID dạng số vượt độ chính xác được ghi nhận là chưa rõ, giữ các phần đã xác nhận. Mỗi ảnh gửi cùng caption vẫn cần ánh xạ ID riêng để thao tác trên từng ảnh.
+
 **Cập nhật triển khai 2026-11-23:** đã thêm ledger DM/nhóm, giữ original/attachment đã có, API + UI xem lại theo quyền, local hide riêng, native undo/delete-only-me/deleteChat, projection server/client và recovery hữu hạn. Xem [bằng chứng triển khai](../plans/261123-0500-zalo-account-recall-tracking-tdd/reports/implementation-api-ui.md) và [review](../plans/261123-0500-zalo-account-recall-tracking-tdd/reports/implementation-review.md). Giữ các mục hoàn thiện dưới đây chưa tick đến khi đủ final gate, migration và kiểm chứng disposable DM/group; không coi mock/unit test là live provider proof. Native mặc định tắt. File chưa ingest thuộc P0 · 2, không thể tải lại sau thu hồi. Receipt/reaction vẫn latest-state 90 ngày; không có lịch sử sự kiện vô hạn mới.
 
 - [x] Nhận sự kiện undo; Message được đánh dấu xóa mềm.
@@ -120,6 +122,8 @@ Checklist lưu lại kết quả đối chiếu Zalo Account của ChatbotX vớ
 - [ ] Hiển thị rõ lỗi nhận, lỗi lưu media và lỗi gửi; có thao tác phục hồi phù hợp.
 
 ## P1 · 5. Tin nhắn và các loại nội dung
+
+**Hoàn thiện Inbox · Pha 2:** Composer Văn bản định dạng hiển thị kiểu đã chọn ngay trên phần chữ bôi đen. Tin gửi chứa văn bản và các vùng định dạng native. Mention đã chọn giữ đúng vị trí khi chỉnh sửa, kể cả chuỗi có emoji.
 
 **Pha 1 · Kiểm thử cục bộ:** DM, nhóm và own-echo có metadata hiển thị riêng cho Zalo Account. Inbox đọc video/voice và ảnh thẻ từ luồng archive riêng tư. Tài nguyên độc lập vừa tải xong cần tải lại hội thoại để thấy trạng thái mới. TTL được lưu theo payload, phần tự biến mất chưa xác minh trên Zalo thật. Các dòng gộp nhận và gửi vẫn mở đến khi kiểm chứng phần gửi.
 
@@ -166,6 +170,8 @@ Checklist lưu lại kết quả đối chiếu Zalo Account của ChatbotX vớ
 
 ## P1 · 7. Album, attachment, reply và mention
 
+**Hoàn thiện Inbox · Pha 3:** Lưới theo số lượng, xem ảnh trong đoạn chat, avatar và tên người gửi, mốc ngày và thao tác nhanh cho Zalo Account. Ảnh, mô tả và giờ gửi nằm cùng một bubble. Mỗi thao tác theo đúng ID tin do Zalo xác nhận. Test album, avatar, attachment, danh sách tin, xem dữ liệu thu hồi và thành phần chung đã qua (111 test).
+
 **Pha 2 · Kiểm thử cục bộ:** chuẩn bị gửi nhiều ảnh/file và caption có thứ tự trong Inbox/API. Các dòng bên dưới tiếp tục theo dõi việc xác nhận batch trên Zalo thật và cách hiển thị album nhận ở pha 4.
 
 **Pha 4 · Kiểm thử cục bộ:** Inbox gom các ảnh có layout ID, giữ vị trí ảnh khi ảnh đến sai thứ tự hoặc bị thu hồi. Quote dùng provider ID kèm thời gian và mở được tin cũ trong cửa sổ chi tiết. Cho chọn thành viên để mention và kiểm tra lại quyền trước khi gửi vào nhóm. Thư viện tìm nội dung trong từng hội thoại bằng cursor. Còn xác nhận inbound album, mention bản thân và mention toàn nhóm trên Zalo thật. Hồ sơ thành viên chỉ có dữ liệu được phép từ hội thoại và roster, nên có thể thiếu avatar.
@@ -186,7 +192,7 @@ Checklist lưu lại kết quả đối chiếu Zalo Account của ChatbotX vớ
 
 ## P1 · 8. Delivered, seen, typing và reaction
 
-**Pha 1 · Kiểm thử cục bộ:** Inbox hiển thị trạng thái DM, đếm receipt nhóm, popup có giới hạn, typing tự hết hạn và reaction theo kênh. Gửi reaction, request lịch sử reaction và các receipt outbound đã nối qua API có kiểm tra quyền. Cấu hình mặc định tắt; thay đổi, gỡ reaction, hiệu lực receipt và dữ liệu lịch sử còn chờ Zalo staging.
+**Pha 1 · Kiểm thử cục bộ:** Inbox hiển thị trạng thái DM, đếm receipt nhóm, popup có giới hạn, typing tự hết hạn và reaction theo kênh. Gửi reaction, request lịch sử reaction và các receipt outbound đã nối qua API có kiểm tra quyền. Ba khả năng mặc định bật. Có thể tắt từng khả năng bằng cấu hình tương ứng hoặc giới hạn receipt theo danh sách tài khoản. Test tuần tự cho policy, service và gateway đã qua với fixture.
 
 Đã kiểm thử hồi quy reaction từ tài khoản kết nối và người đối thoại, kể cả
 payload lịch sử và reaction trỏ đến ID phụ của cùng tin nhắn. Cần đối chiếu
@@ -208,6 +214,8 @@ hiển thị trên tài khoản Zalo thật.
 
 ## P1 · 9. Đồng bộ lịch sử và bắt kịp sau offline
 
+**Hoàn thiện Inbox · Pha 4:** Test trạng thái phân trang giữ lý do giới hạn hoặc phản hồi provider thiếu cursor. Trang lặp kết thúc lượt và xóa cursor đã dùng. Tự bắt kịp nhóm sau reconnect vẫn chưa triển khai.
+
 **Pha 2 · Kiểm thử cục bộ:** đã có phân trang có giới hạn, checkpoint bền vững, đồng bộ thủ công cho các hội thoại đã có liên kết và đường nhập tin lịch sử độc lập. Inbox báo số tin đã xử lý, media đã đưa vào hàng đợi và trạng thái một phần. Lần chạy không khẳng định đã có toàn bộ lịch sử Zalo. Cần xác nhận cửa sổ nhóm, thứ tự cursor DM và receipt/reaction lịch sử trên Zalo thật.
 
 - [ ] DM history qua `requestOldMessages` và `old_messages`.
@@ -224,6 +232,8 @@ hiển thị trên tài khoản Zalo thật.
 - [x] Phân biệt “đã đọc hết dữ liệu provider trả” với “đã có toàn bộ lịch sử Zalo”.
 
 ## P1 · 10. Hồ sơ khách hàng và dữ liệu định danh
+
+**Hoàn thiện Inbox · Pha 5:** Hồ sơ thử URL avatar dự phòng nếu URL ảnh lớn của provider không hợp lệ. Test giữ provenance và kết quả theo đúng UID. Luồng duyệt liên kết khi bằng chứng trùng hoặc mâu thuẫn vẫn còn mở.
 
 **Pha 3 · Kiểm thử cục bộ:** hồ sơ Zalo đọc theo account và quyền hội thoại, giữ nguồn/thời điểm theo từng trường, mở theo nhu cầu và tách khỏi tên CRM. Nhân viên thiếu quyền điện thoại không thấy số công khai. Đã tạo migration và cần áp dụng theo quy trình triển khai. Còn kiểm chứng trường do provider trả, tình huống hồ sơ ẩn, avatar lớn và gợi ý liên kết khi dữ liệu xung đột.
 
@@ -265,6 +275,8 @@ hiển thị trên tài khoản Zalo thật.
 - [x] Lịch sử quan hệ và thao tác theo account; không xóa khách chỉ vì không còn trong friend snapshot.
 
 ## P1 · 12. Thông tin và quản trị nhóm
+
+**Hoàn thiện Inbox · Pha 6:** Sidebar có roster theo yêu cầu và quyền đọc hội thoại, giữ giá trị chưa biết khi Zalo không trả số thành viên. Bộ lọc Cá nhân/Nhóm giữ đúng inbox khi phân trang. Test scope, query, panel và hợp đồng OpenAPI đã qua.
 
 **Pha 1 · Kiểm thử cục bộ:** trang quản lý tải chi tiết và danh sách thành viên theo nhu cầu. Chi tiết tách vai trò và hạn chế Zalo khỏi thiết lập Inbox; roster có cursor theo phiên bản, tải tối đa 50 người và báo khi Zalo hạn chế hoặc trả thiếu. Luồng sự kiện có kiểm tra membership và chống trùng; nghiệm thu socket trên tài khoản thật vẫn để mở.
 
@@ -328,6 +340,8 @@ ba chế độ tự động hóa: Tắt mặc định, Chỉ khi được nhắc
 - [ ] Đồng bộ thay đổi từ thiết bị khác khi event/API cho phép.
 
 ## P2 · 15. Poll, note, board và reminder
+
+**Hoàn thiện Inbox · Pha 7:** Roster lấy avatar thiếu theo batch của trang hiện tại và giữ tên đã biết. Các fixture quản trị nhóm, thiết lập hội thoại và mẫu trả lời đã qua. Đã hiển thị câu hỏi, lựa chọn và trạng thái đóng khi payload poll xác nhận. Thanh ghim nhóm đọc một trang board theo quyền hội thoại, chỉ hiện preview của tin cục bộ còn xem được. Thao tác ghi poll, note, board, reminder và các lệnh ghi đang bị giới hạn vẫn còn mở.
 
 - [ ] Render poll: câu hỏi, lựa chọn, trạng thái khóa và kết quả.
 - [ ] Tạo/đọc poll qua `createPoll`, `getPollDetail`.
@@ -414,6 +428,8 @@ một ảnh hoặc xác nhận thay/gỡ ảnh. Ảnh hiển thị qua URL Zalo 
 - [ ] QR đăng nhập là dữ liệu ngắn hạn; không đưa vào kho media lưu vĩnh viễn.
 
 ## P0–P2 · 21. API, CLI/MCP, quyền và kiểm chứng
+
+**Hoàn thiện Inbox · Pha 8:** Lint và typecheck theo thứ tự đã qua. Lượt hồi quy tuần tự phát hiện thiếu phân loại action ghim trong manifest và mock của panel ngoài phạm vi test luồng cuộn. Đã sửa cả hai và chạy lại suite đích cùng gallery/composer; các ca mục tiêu đã qua. Kiểm tra provider dùng fixture. Gateway qua 286 test. Coverage đạt 76,62% dòng và 70,53% nhánh, dưới ngưỡng 80%.
 
 - [x] Public API cho các capability hiện có đã có nền tảng.
 - [ ] Mỗi capability mới có public API, CLI/MCP và UI dùng chung business service.

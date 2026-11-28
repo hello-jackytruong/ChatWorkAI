@@ -556,8 +556,9 @@ function GroupAdministrationPanel(target: GroupTarget) {
 
 export function ZaloGroupAdministrationSheet({
   name,
+  triggerLabel = name,
   ...target
-}: GroupTarget & { name: string }) {
+}: GroupTarget & { name: string; triggerLabel?: string }) {
   const t = useTranslations()
   const [open, setOpen] = useState(false)
 
@@ -571,7 +572,7 @@ export function ZaloGroupAdministrationSheet({
             type="button"
             variant="link"
           >
-            {name}
+            {triggerLabel}
           </Button>
         }
       />

@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Pesan tersemat",
+      "partial": "Beberapa pesan tersemat mungkin tidak tersedia."
+    },
+    "gallery": {
+      "close": "Tutup",
+      "wholeMessage": "Tindakan berlaku untuk semua gambar dalam pesan ini."
+    },
     "contacts": {
       "title": "Kontak Zalo",
       "disabled": "Operasi kontak tidak tersedia untuk akun ini.",
@@ -86,7 +94,9 @@
       "complete": "Zalo tidak memiliki riwayat tambahan untuk sinkronisasi ini",
       "failed": "Sinkronisasi berhenti sebelum selesai",
       "counts": "Halaman: {pages} · Pesan: {messages} · Media dalam antrean: {media} · Dilewati: {skipped}",
-      "issue": "Terjadi masalah pada halaman terakhir."
+      "issue": "Terjadi masalah pada halaman terakhir.",
+      "pageLimit": "Sinkronisasi mencapai batas halaman atau rentang riwayat yang tersedia.",
+      "repeatedPage": "Zalo mengembalikan halaman atau kursor yang sudah digunakan dalam sinkronisasi ini."
     },
     "activity": {
       "delivered": "Terkirim",

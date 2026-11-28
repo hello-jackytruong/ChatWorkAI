@@ -717,6 +717,12 @@ export const createOutgoing = async (props: {
         msgType,
         timestampMs,
       } = parsed.data
+      if (msgType === "group.poll") {
+        throw validationException(
+          "replyToMessageId",
+          "This Zalo Account message cannot quote a poll",
+        )
+      }
       groupQuote = {
         providerMessageId,
         ...(clientMessageId ? { clientMessageId } : {}),

@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "vitest"
 import { buildConversationWhere } from "@/features/conversations/queries/build-conversation-where"
+import { listConversationsRequest } from "@/features/conversations/schema/query"
 
 describe("buildConversationWhere — keyset cursor", () => {
   test("tie-breaker compares lastActivityAt with an explicit eq operator", () => {
@@ -33,5 +34,49 @@ describe("buildConversationWhere — keyset cursor", () => {
     expect(where.OR).toEqual([
       { lastActivityAt: { isNull: true }, id: { lt: "100" } },
     ])
+  })
+
+  test.each([
+    "person",
+    "channelGroup",
+  ] as const)("matches Zalo Account %s on the same inbox as the selected channel and inbox IDs", (zaloConversationKind) => {
+    const input = listConversationsRequest.parse({
+      workspaceId: "1",
+      channel: "zaloAccount",
+      inboxIds: ["22"],
+      tags: ["unread"],
+      zaloConversationKind,
+    })
+    const where = buildConversationWhere("1", input, {
+      lastActivityAt: null,
+      id: "100",
+    })
+
+    expect(where.contactInboxes).toEqual({
+      channel: "zaloAccount",
+      inboxId: { in: ["22"] },
+      contactKind: zaloConversationKind,
+    })
+    expect(where.OR).toEqual([
+      { lastActivityAt: { isNull: true }, id: { lt: "100" } },
+    ])
+    expect(where.AND).toHaveLength(1)
+  })
+
+  test.each([
+    "omnichannel",
+    "messenger",
+    "zalo",
+  ] as const)("ignores a stale Zalo Account conversation kind on %s", (channel) => {
+    const where = buildConversationWhere(
+      "1",
+      { channel, inboxIds: ["22"], zaloConversationKind: "channelGroup" },
+      null,
+    )
+
+    expect(where.contactInboxes).toEqual({
+      ...(channel === "omnichannel" ? {} : { channel }),
+      inboxId: { in: ["22"] },
+    })
   })
 })

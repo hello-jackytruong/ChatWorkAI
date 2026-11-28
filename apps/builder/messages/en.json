@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Pinned messages",
+      "partial": "Some pinned messages may be unavailable."
+    },
+    "gallery": {
+      "close": "Close",
+      "wholeMessage": "Actions apply to all images in this message."
+    },
     "contacts": {
       "title": "Zalo contacts",
       "disabled": "Contact operations are unavailable for this account.",
@@ -86,7 +94,9 @@
       "complete": "Zalo has no more history for this sync",
       "failed": "Sync stopped before finishing",
       "counts": "Pages: {pages} · Messages: {messages} · Media queued: {media} · Skipped: {skipped}",
-      "issue": "The last page reported an issue."
+      "issue": "The last page reported an issue.",
+      "pageLimit": "This sync reached the available history window or page limit.",
+      "repeatedPage": "Zalo returned a page or cursor already used in this sync."
     },
     "activity": {
       "delivered": "Delivered",

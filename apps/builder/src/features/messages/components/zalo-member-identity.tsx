@@ -17,12 +17,14 @@ const ZaloProfileDetails = lazy(async () => ({
 }))
 
 export function ZaloMemberIdentity({
+  ariaLabel,
   uid,
   name,
   children,
   profileTarget,
   crmName,
 }: {
+  ariaLabel?: string
   uid: string
   name?: string
   children?: ReactNode
@@ -36,6 +38,7 @@ export function ZaloMemberIdentity({
       <PopoverTrigger
         render={
           <button
+            aria-label={ariaLabel}
             className="inline cursor-pointer text-inherit underline decoration-dotted underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
             type="button"
           >

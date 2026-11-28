@@ -67,7 +67,7 @@ export const zaloAccountMessageActivityOperations = {
       path: `${prefix}/send-seen`,
       summary: "Send Zalo seen receipt",
       description:
-        "Requires explicit outbound receipt enrollment and provider fields from the original message. CRM read state does not send this receipt.",
+        "Requires outbound receipts to be available for the account and provider fields from the original message. CRM read state does not send this receipt.",
       tags: ["Zalo Accounts"],
       spec: mcpSpec({ hitlPolicy: "confirm_outbound" }),
     })
@@ -89,7 +89,7 @@ export const zaloAccountMessageActivityOperations = {
       path: `${prefix}/send-delivered`,
       summary: "Send Zalo delivery receipt",
       description:
-        "Requires explicit outbound receipt enrollment and provider fields from the original message. This sends only delivery.",
+        "Requires outbound receipts to be available for the account and provider fields from the original message. This sends only delivery.",
       tags: ["Zalo Accounts"],
       spec: mcpSpec({ hitlPolicy: "confirm_outbound" }),
     })

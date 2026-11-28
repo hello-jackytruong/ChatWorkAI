@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Messages épinglés",
+      "partial": "Certains messages épinglés peuvent être indisponibles."
+    },
+    "gallery": {
+      "close": "Fermer",
+      "wholeMessage": "Les actions s’appliquent à toutes les images de ce message."
+    },
     "contacts": {
       "title": "Contacts Zalo",
       "disabled": "Les opérations de contact sont indisponibles pour ce compte.",
@@ -86,7 +94,9 @@
       "complete": "Zalo ne fournit plus d’historique pour cette synchronisation",
       "failed": "La synchronisation s’est arrêtée avant la fin",
       "counts": "Pages : {pages} · Messages : {messages} · Médias en attente : {media} · Éléments ignorés : {skipped}",
-      "issue": "Un problème a été signalé sur la dernière page."
+      "issue": "Un problème a été signalé sur la dernière page.",
+      "pageLimit": "La synchronisation a atteint la limite de pages ou de l’historique disponible.",
+      "repeatedPage": "Zalo a renvoyé une page ou un curseur déjà utilisé pour cette synchronisation."
     },
     "activity": {
       "delivered": "Distribué",

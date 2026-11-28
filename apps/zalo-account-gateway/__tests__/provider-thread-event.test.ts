@@ -79,6 +79,56 @@ it("bounds typing and rejects unsafe numeric identities and malformed payloads",
   expect(normalizeProviderThreadEvent("reaction", {})).toEqual([])
 })
 
+it("preserves the explicit group undo actor alongside the nested target", () => {
+  expect(
+    normalizeProviderThreadEvent(
+      "undo",
+      {
+        isGroup: true,
+        threadId: "group",
+        data: {
+          uidFrom: "member",
+          idTo: "group",
+          msgId: "packet",
+          ts: "1800000000000",
+          content: { globalMsgId: "original" },
+        },
+      },
+      "own",
+    ),
+  ).toMatchObject([{ providerMessageId: "original", actorId: "member" }])
+})
+
+it("routes own direct undo by the verified recipient and preserves only evidenced actors", () => {
+  const undo = {
+    threadId: "own",
+    data: {
+      uidFrom: "own",
+      idTo: "peer",
+      content: { globalMsgId: "original" },
+    },
+  }
+  expect(normalizeProviderThreadEvent("undo", undo, "own")).toMatchObject([
+    { threadId: "peer", actorId: "own", providerMessageId: "original" },
+  ])
+  expect(
+    normalizeProviderThreadEvent(
+      "undo",
+      { ...undo, threadId: "peer", data: { content: undo.data.content } },
+      "own",
+    ),
+  ).toEqual([
+    {
+      threadId: "peer",
+      threadType: "user",
+      timestampMs: expect.any(Number),
+      timestampSource: "observed",
+      type: "undo",
+      providerMessageId: "original",
+    },
+  ])
+})
+
 it("keeps direct receipt and typing evidence inside the peer thread", () => {
   expect(
     normalizeProviderThreadEvent("delivered", {

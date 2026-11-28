@@ -77,6 +77,7 @@ export const zaloAccountGroupAdministrationReadSchema = z.discriminatedUnion(
   [
     z.strictObject({ kind: z.literal("overview") }),
     zaloAccountGroupRosterQuerySchema.extend({ kind: z.literal("members") }),
+    z.strictObject({ kind: z.literal("pinned") }),
     z.strictObject({ kind: z.literal("related"), uid }),
   ],
 )
@@ -89,6 +90,11 @@ export const zaloAccountGroupAdministrationResultSchema = z.discriminatedUnion(
       overview: zaloAccountGroupOverviewSchema,
     }),
     zaloAccountGroupRosterSchema.extend({ kind: z.literal("members") }),
+    z.strictObject({
+      kind: z.literal("pinned"),
+      providerMessageIds: z.array(uid).max(20),
+      complete: z.boolean(),
+    }),
     z.strictObject({
       kind: z.literal("related"),
       providerGroupIds: z.array(uid).max(100),
