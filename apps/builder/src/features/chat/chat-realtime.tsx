@@ -330,15 +330,22 @@ export function ChatRealtime() {
     },
     messageContentUpdated: (event) => {
       flushPendingCreatedMessages()
-      updateMessageContentAttributes(
-        event.data.messageId,
-        event.data.contentAttributes,
-      )
-      invalidateZaloRetention(
-        event.data.messageId,
-        event.data.contentAttributes,
-      )
-      if (event.data.contentAttributes?.zaloAccountStateUpdatedAt) {
+      const { messageId, contentAttributes } = event.data
+      const activityUpdated = contentAttributes?.zaloAccountStateUpdatedAt
+      const zaloAccount = contentAttributes?.zaloAccount as
+        | { lifecycle?: unknown; retainedQuote?: unknown }
+        | undefined
+      // Activity refreshes the receipt/reaction query. Its snapshot can predate
+      // media enrichment, so only apply content when it carries retention state.
+      if (
+        !activityUpdated ||
+        zaloAccount?.lifecycle ||
+        zaloAccount?.retainedQuote
+      ) {
+        updateMessageContentAttributes(messageId, contentAttributes)
+        invalidateZaloRetention(messageId, contentAttributes)
+      }
+      if (activityUpdated) {
         queryClient.invalidateQueries({
           queryKey: zaloMessageStateKey(workspaceId),
         })

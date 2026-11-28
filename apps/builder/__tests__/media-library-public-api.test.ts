@@ -9,7 +9,7 @@ type RouteConfig = {
 }
 
 type ProcedureArgs = {
-  context: { workspace: { id: string } }
+  context: { workspace: { id: string }; apiToken?: { scopes: string[] } }
   input?: Record<string, unknown>
 }
 
@@ -50,6 +50,10 @@ const { workspaceTokenAuthAPIForScope, capturedProcedures } = vi.hoisted(() => {
 })
 
 vi.mock("@/orpc", () => ({ workspaceTokenAuthAPIForScope }))
+vi.mock("@/lib/public-api/member-scope", () => ({
+  assertConversationAccessForCaller: vi.fn(),
+  conversationScopeForCaller: vi.fn(),
+}))
 
 const mediaLibraryService = {
   listFolders: vi.fn(),
@@ -58,6 +62,7 @@ const mediaLibraryService = {
   deleteFolder: vi.fn(),
   presignUpload: vi.fn(),
   createFile: vi.fn(),
+  saveZaloImages: vi.fn(),
   deleteFile: vi.fn(),
   findFile: vi.fn(),
   setFavourite: vi.fn(),
@@ -119,6 +124,7 @@ test("registers each media-library route", () => {
     ["GET", "/v1/media-library/files"],
     ["GET", "/v1/media-library/files/{fileId}"],
     ["POST", "/v1/media-library/files"],
+    ["POST", "/v1/media-library/files/from-zalo-inbox"],
     ["DELETE", "/v1/media-library/files/{fileId}"],
     ["PUT", "/v1/media-library/files/{fileId}/favourite"],
     ["POST", "/v1/media-library/files/{fileId}/access"],
@@ -371,5 +377,34 @@ describe("file routes", () => {
         input: { fileId: "missing" },
       }),
     ).rejects.toThrow("File not found")
+  })
+})
+
+test("checks the inbox scope before saving Zalo images with a media token", async () => {
+  const procedure = findProcedure(
+    "POST",
+    "/v1/media-library/files/from-zalo-inbox",
+  )
+  const images = [
+    { messageId: "10", createdAt: new Date(), attachmentId: "20" },
+  ]
+  const input = { accountId: "30", conversationId: "40", images }
+  await expect(
+    Promise.resolve().then(() =>
+      procedure.handler?.({
+        context: { ...workspaceContext, apiToken: { scopes: ["media"] } },
+        input,
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  expect(mediaLibraryService.saveZaloImages).not.toHaveBeenCalled()
+  await procedure.handler?.({
+    context: { ...workspaceContext, apiToken: { scopes: ["media", "inbox"] } },
+    input,
+  })
+  expect(mediaLibraryService.saveZaloImages).toHaveBeenCalledWith({
+    ...input,
+    workspaceId: "workspace-1",
+    scope: undefined,
   })
 })

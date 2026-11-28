@@ -9,9 +9,12 @@ import {
   eq,
   exists,
   getTableColumns,
+  gt,
+  ilike,
   inArray,
   isNull,
   lt,
+  ne,
   or,
   type SQL,
   sql,
@@ -452,6 +455,71 @@ export const contactInboxRepository = {
       .orderBy(sql`${contactInboxModel.lastMessageAt} DESC NULLS LAST`)
       .limit(1)
     return row ?? null
+  },
+
+  async listZaloCardContacts(input: {
+    workspaceId: string
+    inboxId: string
+    selfUid: string
+    query?: string
+    cursor?: string
+    uid?: string
+    limit: number
+    restrictToAssignedUserId?: string
+    restrictToTeamIds?: string[]
+  }) {
+    const assignment = [
+      input.restrictToAssignedUserId === undefined
+        ? undefined
+        : eq(conversationModel.assignedUserId, input.restrictToAssignedUserId),
+      input.restrictToTeamIds === undefined
+        ? undefined
+        : inArray(
+            conversationModel.assignedInboxTeamId,
+            input.restrictToTeamIds,
+          ),
+    ]
+    const restricted = assignment.some(Boolean)
+    const keyword = input.query?.replace(/[\\%_]/g, "\\$&")
+    return await db
+      .select({
+        id: contactInboxModel.id,
+        uid: contactInboxModel.sourceId,
+        name: contactModel.fullName,
+        avatarUrl: contactModel.avatar,
+      })
+      .from(contactInboxModel)
+      .innerJoin(contactModel, eq(contactModel.id, contactInboxModel.contactId))
+      .where(
+        and(
+          eq(contactInboxModel.inboxId, input.inboxId),
+          eq(contactInboxModel.channel, "zaloAccount"),
+          eq(contactInboxModel.contactKind, "person"),
+          eq(contactModel.workspaceId, input.workspaceId),
+          sql`${contactInboxModel.sourceId} ~ '^[0-9]{1,100}$'`,
+          ne(contactInboxModel.sourceId, input.selfUid),
+          ne(contactInboxModel.sourceId, "0"),
+          input.cursor ? gt(contactInboxModel.id, input.cursor) : undefined,
+          input.uid ? eq(contactInboxModel.sourceId, input.uid) : undefined,
+          keyword ? ilike(contactModel.fullName, `%${keyword}%`) : undefined,
+          restricted
+            ? exists(
+                db
+                  .select({ id: conversationModel.id })
+                  .from(conversationModel)
+                  .where(
+                    and(
+                      eq(conversationModel.workspaceId, input.workspaceId),
+                      eq(conversationModel.contactId, contactModel.id),
+                      or(...assignment),
+                    ),
+                  ),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(contactInboxModel.id)
+      .limit(input.limit)
   },
 
   /**

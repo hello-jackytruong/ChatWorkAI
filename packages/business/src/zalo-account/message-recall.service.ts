@@ -1,3 +1,4 @@
+import type { DatabaseClient } from "@chatbotx.io/database/client"
 import {
   isMessageStorageError,
   ZaloAccountMessageIdentityRangeUnavailableError,
@@ -74,17 +75,21 @@ const unavailable = () => notFoundException("Zalo Account message not found")
 async function pointerRecall(
   workspaceId: string,
   message: MessageWithAttachments,
+  tx?: DatabaseClient,
 ) {
-  const rows = await recalls.findForMessages({
-    workspaceId,
-    messages: [
-      {
-        id: message.id,
-        createdAt: message.createdAt,
-        conversationId: message.conversationId,
-      },
-    ],
-  })
+  const rows = await recalls.findForMessages(
+    {
+      workspaceId,
+      messages: [
+        {
+          id: message.id,
+          createdAt: message.createdAt,
+          conversationId: message.conversationId,
+        },
+      ],
+    },
+    tx,
+  )
   return (
     rows.find((row) => row.recallReceivedAt || row.localHiddenAt) ?? rows[0]
   )
@@ -267,14 +272,20 @@ export const zaloAccountMessageRecallService = {
     if (!target) {
       return true
     }
+    return await this.isResolvedMessageOrdinarilyVisible(message, {
+      ...target,
+      workspaceId: input.workspaceId,
+    })
+  },
+  async isResolvedMessageOrdinarilyVisible(
+    message: MessageWithAttachments,
+    target: Omit<Target, "inboxId">,
+    tx?: DatabaseClient,
+  ) {
     const recall =
-      (await pointerRecall(input.workspaceId, message)) ??
-      (await recalls.findTarget({
-        ...target,
-        workspaceId: input.workspaceId,
-      }))
-    const projected = projectZaloAccountRetainedMessage(message, recall)
-    return projected === message
+      (await pointerRecall(target.workspaceId, message, tx)) ??
+      (await recalls.findTarget(target, tx))
+    return projectZaloAccountRetainedMessage(message, recall) === message
   },
   async getSavedContent(input: ZaloAccountSavedMessageInput) {
     const { message, target } = await this.resolveTarget(input)

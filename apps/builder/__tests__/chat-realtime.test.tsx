@@ -15,6 +15,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
   useQueryClient: () => ({
     invalidateQueries: invalidateQueriesMock,
     setQueriesData: vi.fn(),
+    cancelQueries: vi.fn(),
   }),
 }))
 
@@ -273,6 +274,36 @@ describe("ChatRealtime — chat event parity", () => {
     expect(chatStoreState.updateMessageContentAttributes).toHaveBeenCalledWith(
       "m1",
       { foo: "bar" },
+    )
+  })
+
+  test("Zalo reaction invalidation does not replace the displayed media metadata", async () => {
+    await render()
+    act(() =>
+      emit("messageContentUpdated", {
+        messageId: "m1",
+        contentAttributes: {
+          zaloAccount: { providerMessageId: "provider-image" },
+          zaloAccountStateUpdatedAt: "2026-11-29T00:00:00.000Z",
+        },
+      }),
+    )
+    expect(chatStoreState.updateMessageContentAttributes).not.toHaveBeenCalled()
+    expect(invalidateQueriesMock).toHaveBeenCalled()
+  })
+
+  test("a late Zalo activity event still applies a recall marker", async () => {
+    await render()
+    const contentAttributes = {
+      zaloAccount: { lifecycle: { version: 1, recalled: true } },
+      zaloAccountStateUpdatedAt: "2026-11-29T00:00:00.000Z",
+    }
+    act(() =>
+      emit("messageContentUpdated", { messageId: "m1", contentAttributes }),
+    )
+    expect(chatStoreState.updateMessageContentAttributes).toHaveBeenCalledWith(
+      "m1",
+      contentAttributes,
     )
   })
 

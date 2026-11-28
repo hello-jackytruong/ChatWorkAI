@@ -34,6 +34,7 @@ import {
   memberOperations,
 } from "../lib/group-management-ui"
 import { useInvalidateZaloAccountOperations } from "../queries/use-account-operations"
+import { ZaloGroupContactScan } from "./zalo-group-contact-scan"
 import { ZaloGroupManagementControls } from "./zalo-group-management-controls"
 
 type GroupTarget = {
@@ -527,7 +528,18 @@ function GroupAdministrationPanel(target: GroupTarget) {
           />
         )}
       </TabsContent>
-      <TabsContent className="overflow-y-auto pb-4" keepMounted value="manage">
+      <TabsContent
+        className="space-y-3 overflow-y-auto pb-4"
+        keepMounted
+        value="manage"
+      >
+        {managementOpened && tab === "manage" && (
+          <ZaloGroupContactScan
+            accountId={accountId}
+            groupId={groupId}
+            workspaceId={workspaceId}
+          />
+        )}
         {managementOpened && (
           <ZaloGroupManagementControls
             accountId={accountId}

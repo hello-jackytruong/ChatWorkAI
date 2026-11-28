@@ -1,3 +1,4 @@
+import { zaloAccountGroupContactScanService } from "@chatbotx.io/business/zalo-account/group-contact-scan"
 import {
   DefaultJobAction,
   type DefaultJobData,
@@ -204,6 +205,25 @@ function startDefaultWorker() {
           const { type, data } = job.data
           await runGuardedJob(data, { source: `default:${type}` }, () =>
             deleteWelcomeMessageFlows(data),
+          )
+          return
+        }
+        case DefaultJobAction.scanZaloAccountGroupContacts: {
+          const { type, data } = job.data
+          await runGuardedJob(
+            data,
+            { source: `default:${type}` },
+            async () => {
+              try {
+                await zaloAccountGroupContactScanService.process(data)
+              } catch (err) {
+                if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
+                  await zaloAccountGroupContactScanService.fail(data)
+                }
+                throw err
+              }
+            },
+            () => zaloAccountGroupContactScanService.fail(data),
           )
           return
         }

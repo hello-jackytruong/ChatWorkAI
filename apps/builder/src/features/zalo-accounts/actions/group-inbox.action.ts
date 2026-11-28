@@ -19,6 +19,7 @@ import { withZaloGroupResources } from "../lib/to-resource"
 import {
   zaloAccountGroupInboxMembersInput,
   zaloAccountGroupInboxPinnedMessagesInput,
+  zaloAccountGroupSenderIdentitiesInput,
 } from "../schema/group-members"
 import { zaloAccountGroupResource } from "../schema/resource"
 
@@ -96,6 +97,27 @@ export const listZaloGroupInboxMembersAction = workspaceActionClient
       parsedInput,
     }) =>
       zaloAccountGroupReadService.inboxMembers({
+        ...parsedInput,
+        workspaceId,
+        accountId,
+        memberScope: await conversationScopeForCaller({
+          workspace: ctx.workspace,
+          member: ctx.workspaceMember,
+          user: ctx.user,
+        }),
+      }),
+  )
+
+export const listZaloGroupSenderIdentitiesAction = workspaceActionClient
+  .bindArgsSchemas(workspaceIdAndIdRequestParams)
+  .inputSchema(zaloAccountGroupSenderIdentitiesInput)
+  .action(
+    async ({
+      bindArgsParsedInputs: [workspaceId, accountId],
+      ctx,
+      parsedInput,
+    }) =>
+      zaloAccountGroupReadService.senderIdentities({
         ...parsedInput,
         workspaceId,
         accountId,

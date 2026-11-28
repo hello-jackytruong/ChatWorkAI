@@ -1,3 +1,4 @@
+import { UNSCOPED } from "@chatbotx.io/business"
 import { notFoundException } from "@chatbotx.io/business/errors"
 import { hasWorkspacePermission } from "@chatbotx.io/business/workspace-member/permissions"
 import { zaloAccountContactOperationsService } from "@chatbotx.io/business/zalo-account"
@@ -15,9 +16,15 @@ import {
 } from "@/lib/orpc/orpc-error-helper"
 import {
   assertConversationAccessForCaller,
+  contactScopeForCaller,
   type MemberScopeContext,
 } from "@/lib/public-api/member-scope"
 import { workspaceTokenAuthAPIForScope } from "@/orpc"
+
+import {
+  zaloAccountCardContactsInput,
+  zaloAccountCardContactsOutput,
+} from "../schema/contact-cards"
 
 const api = workspaceTokenAuthAPIForScope("channels")
 const path = "/v1/zalo-accounts/{accountId}/contacts"
@@ -85,6 +92,27 @@ function accountWorkspace(context: MemberScopeContext) {
 }
 
 export const zaloAccountContactOperations = {
+  listContactCards: api
+    .route({
+      method: "GET",
+      path: `${path}/cards`,
+      summary: "List contacts available for Zalo contact cards",
+      description:
+        "Search contacts already known to the selected Zalo account. Continue with nextCursor and use the returned UID when sending a contact card.",
+      tags: ["Zalo Accounts"],
+    })
+    .input(account.extend(zaloAccountCardContactsInput.shape))
+    .output(zaloAccountCardContactsOutput)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(async ({ context, input }) => {
+      const contactScope = await contactScopeForCaller(context)
+      return await zaloAccountContactOperationsService.listCardContacts({
+        ...input,
+        workspaceId: context.workspace.id,
+        ...(contactScope !== UNSCOPED && { contactScope }),
+      })
+    }),
+
   lookupContacts: api
     .route({
       method: "POST",

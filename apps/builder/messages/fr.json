@@ -1,5 +1,38 @@
 {
   "zaloAccount": {
+    "dashboard": {
+      "saveProxy": "Save proxy",
+      "resumeFriends": "Continue sync",
+      "proxyUrl": "HTTP(S) proxy URL",
+      "proxyAppliesOnLogin": "Proxy changes apply the next time this account logs in.",
+      "clearProxy": "Clear proxy",
+      "proxySaved": "Proxy settings saved.",
+      "proxyError": "Could not save proxy settings. Verify the public HTTP(S) proxy address.",
+      "reconnect": "Reconnect selected",
+      "syncFriends": "Sync selected contacts",
+      "disable": "Disable selected",
+      "bulkError": "Could not run the bulk operation.",
+      "usage": "ChatbotX bulk actions: {burstUsed}/{burstLimit} per minute · {dailyUsed}/{dailyLimit} per day",
+      "uptime": "Observed socket uptime",
+      "recentActivity": "Latest activity",
+      "loading": "Loading accounts…",
+      "previous": "Previous",
+      "confirmDisable": "Disable {count, plural, one {# account} other {# accounts}}?",
+      "select": "Select {name}",
+      "unknown": "{percent} unobserved",
+      "outcomes": {
+        "notFound": "Account unavailable",
+        "rateLimited": "Limit reached",
+        "alreadySubmitted": "Already submitted",
+        "failed": "Failed",
+        "queued": "Reconnect queued",
+        "incomplete": "Page synced. More contacts are available.",
+        "synced": "Contacts synced",
+        "disabled": "Disabled",
+        "stopUnconfirmed": "Gateway stop could not be confirmed.",
+        "requiresReauthorization": "Reconnect with QR first"
+      }
+    },
     "pinnedMessages": {
       "title": "Messages épinglés",
       "partial": "Certains messages épinglés peuvent être indisponibles."
@@ -96,7 +129,8 @@
       "counts": "Pages : {pages} · Messages : {messages} · Médias en attente : {media} · Éléments ignorés : {skipped}",
       "issue": "Un problème a été signalé sur la dernière page.",
       "pageLimit": "La synchronisation a atteint la limite de pages ou de l’historique disponible.",
-      "repeatedPage": "Zalo a renvoyé une page ou un curseur déjà utilisé pour cette synchronisation."
+      "repeatedPage": "Zalo a renvoyé une page ou un curseur déjà utilisé pour cette synchronisation.",
+      "groupCatchup": "Automatic group catch-up"
     },
     "activity": {
       "delivered": "Distribué",
@@ -353,7 +387,9 @@
         "leave": "Leave group",
         "disperse": "Disband group",
         "settings": "Edit group settings",
-        "upgrade": "Upgrade to community"
+        "upgrade": "Upgrade to community",
+        "createPoll": "Create poll",
+        "listPolls": "Group polls"
       },
       "outcome": {
         "confirmed": "Zalo confirmed the operation.",
@@ -393,7 +429,25 @@
         "blocked": "No blocked members.",
         "pending": "No pending requests.",
         "invites": "No group invitations."
-      }
+      },
+      "scanTitle": "Group contact scan",
+      "scanStart": "Scan this group",
+      "scanStatus": "{status} · {count} contacts",
+      "scanStates": {
+        "running": "Running",
+        "complete": "Complete",
+        "partial": "Partial",
+        "cancelled": "Cancelled",
+        "failed": "Failed"
+      },
+      "pollLockEffect": "Members will no longer be able to vote in this poll.",
+      "pollShareEffect": "Zalo will share the selected poll in this group.",
+      "pollQuestion": "Poll question",
+      "pollOptions": "Options, one per line",
+      "pollOptionCount": "{label} ({count})",
+      "pollShare": "Share poll",
+      "pollLock": "Close poll",
+      "pollEmpty": "No polls in the available group board."
     },
     "groupAdministration": {
       "related": {
@@ -599,6 +653,7 @@
     }
   },
   "actions": {
+    "emoji": "Émojis",
     "scrollToBottom": "Défiler vers le bas",
     "retry": "Réessayer",
     "copy": "Copier",
@@ -10274,6 +10329,12 @@
     }
   },
   "mediaLibrary": {
+    "selectPhotos": "Sélectionner les photos",
+    "saveSelectedPhotos": "Enregistrer les photos sélectionnées",
+    "saveAllPhotos": "Enregistrer toutes les photos",
+    "savePhoto": "Enregistrer dans la médiathèque",
+    "retryFailedPhotos": "Réessayer les photos en échec",
+    "savedPhotosCount": "{saved} photos enregistrées sur {total}",
     "title": "Bibliothèque multimédia",
     "searchPlaceholder": "Rechercher des fichiers...",
     "newFolder": "Nouveau dossier",

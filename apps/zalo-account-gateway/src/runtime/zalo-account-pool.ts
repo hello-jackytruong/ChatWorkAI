@@ -18,6 +18,7 @@ import type {
 import { ZaloAccountPreDispatchError } from "@chatbotx.io/sdk"
 import type {
   AccountLeasePort,
+  AccountRuntimeScope,
   AccountSecretPort,
   ProviderSendResult,
   RuntimeCommand,
@@ -26,6 +27,7 @@ import type {
   RuntimeOwnershipHooks,
   RuntimeSendResult,
   ZcaClientFactory,
+  ZcaClientPort,
 } from "./ports"
 import { LocalAuthCapacityError } from "./ports"
 import { ZaloAccountRuntime } from "./zalo-account-runtime"
@@ -38,6 +40,7 @@ type PoolOptions = RuntimeOwnershipHooks & {
     accountId: string
   }) => Promise<void>
   clientFactory: ZcaClientFactory
+  loadProxy?: (scope: AccountRuntimeScope) => Promise<string | undefined>
   eventSink: RuntimeEventSink
   lease: AccountLeasePort
   leaseRenewMs: number
@@ -783,8 +786,12 @@ export class ZaloAccountPool {
       hold: this.options.hold,
       clientFactory: {
         create: () => {
-          const client = this.options.clientFactory.create()
-          const admit = async <T>(operation: () => Promise<T>): Promise<T> => {
+          const { clientFactory, loadProxy } = this.options
+          const lifetime = new AbortController()
+          let client: ZcaClientPort | undefined
+          const admit = async <T>(
+            operation: (client: ZcaClientPort) => Promise<T>,
+          ): Promise<T> => {
             if (this.authStarts >= 2) {
               throw new LocalAuthCapacityError(
                 "Zalo Account auth capacity is busy",
@@ -792,15 +799,26 @@ export class ZaloAccountPool {
             }
             this.authStarts += 1
             try {
-              return await operation()
+              const proxyUrl = await loadProxy?.({
+                workspaceId: command.workspaceId,
+                runtime: command.runtime,
+              })
+              lifetime.signal.throwIfAborted()
+              client = proxyUrl
+                ? clientFactory.create(proxyUrl)
+                : clientFactory.create()
+              return await operation(client)
             } finally {
               this.authStarts -= 1
             }
           }
           return {
-            login: (auth) => admit(() => client.login(auth)),
-            loginQr: (callback) => admit(() => client.loginQr(callback)),
-            cancel: () => client.cancel?.() ?? Promise.resolve(),
+            login: (auth) => admit((active) => active.login(auth)),
+            loginQr: (callback) => admit((active) => active.loginQr(callback)),
+            cancel: async () => {
+              lifetime.abort()
+              await client?.cancel?.()
+            },
           }
         },
       },

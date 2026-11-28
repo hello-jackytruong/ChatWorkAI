@@ -18,6 +18,7 @@
     "@chatbotx.io/redis": "workspace:*",
     "@chatbotx.io/sdk": "workspace:*",
     "@t3-oss/env-core": "catalog:",
+    "undici": "8.12.3",
     "zca-js": "2.1.2",
     "zod": "catalog:"
   },

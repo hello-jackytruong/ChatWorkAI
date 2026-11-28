@@ -27,4 +27,5 @@ export const IDEMPOTENCY_EXEMPT_READ_PATHS: ReadonlySet<string> = new Set([
   "/v1/templates/locked-resources",
   // The group invitation URL stays in the request body and is never replayed.
   "/v1/zalo-accounts/{accountId}/group-management/inspect-link",
+  "/v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-senders",
 ])

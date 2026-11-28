@@ -1,4 +1,5 @@
 export * from "./friend-import-repository"
+export * from "./group-contact-scan-repository"
 export * from "./group-inbox-repository"
 export * from "./group-lifecycle-repository"
 export * from "./group-repository"

@@ -2,11 +2,23 @@ import { beforeEach, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   workspaceScopes: vi.fn(),
+  libraryFiles: vi.fn(),
+  listObjects: vi.fn(),
+  deleteObject: vi.fn(),
   drainConfirmed: vi.fn(),
   workspaceRemaining: vi.fn(),
   close: vi.fn(),
   releaseOwners: vi.fn(),
   add: vi.fn(),
+}))
+vi.mock("@chatbotx.io/database/repositories", () => ({
+  mediaLibraryFileRepository: { hasPathPrefix: mocks.libraryFiles },
+}))
+vi.mock("@chatbotx.io/filesystem", () => ({
+  uploader: {
+    listObjects: mocks.listObjects,
+    deleteObject: mocks.deleteObject,
+  },
 }))
 vi.mock("../src/zalo-account-media/service", () => ({
   zaloAccountMediaService: mocks,
@@ -28,6 +40,7 @@ import { purgeZaloAccountMediaForWorkspace } from "../src/zalo-account-media/pur
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.workspaceScopes.mockResolvedValue([])
+  mocks.libraryFiles.mockResolvedValue(false)
   mocks.workspaceRemaining.mockResolvedValue(false)
   mocks.drainConfirmed.mockResolvedValue(0)
 })
@@ -80,4 +93,20 @@ it("never interprets a DB outage as no archived media", async () => {
   await expect(
     purgeZaloAccountMediaForWorkspace("w", { deadlineAt: Date.now() + 10_000 }),
   ).rejects.toThrow("database offline")
+})
+
+it("drains the independently saved library objects before deleting the workspace", async () => {
+  const prefix = "public/space/w/media-library/zalo-inbox/"
+  mocks.libraryFiles.mockResolvedValue(true)
+  mocks.listObjects.mockResolvedValue({
+    Contents: [{ Key: `${prefix}one` }, { Key: "public/space/other/file" }],
+    IsTruncated: true,
+  })
+  await expect(
+    purgeZaloAccountMediaForWorkspace("w", { deadlineAt: Date.now() + 10_000 }),
+  ).rejects.toThrow("Incomplete ZaloLibraryImages")
+  expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(
+    `${prefix}one`,
+    expect.anything(),
+  )
 })

@@ -1,6 +1,8 @@
 import type { ZaloAccountRichContent } from "@chatbotx.io/sdk"
 import { Fragment, type ReactNode } from "react"
 import { splitZaloMentions } from "@/features/zalo-accounts/lib/group-content"
+import { findZaloEmoji } from "../lib/zalo-emoji"
+import { ZaloEmojiArtwork } from "./zalo-emoji-text"
 import { ZaloMemberIdentity } from "./zalo-member-identity"
 
 type StyleSpan = Extract<
@@ -31,7 +33,7 @@ const validRange = (text: string, offset: number, end: number) =>
 
 const isList = (style: string) => style === "lst_1" || style === "lst_2"
 
-function styledRun(text: string, styles: string[], uid?: string): ReactNode {
+function styledRun(text: ReactNode, styles: string[], uid?: string): ReactNode {
   const color = styles.findLast((style) => style.startsWith("c_"))
   const size = styles.findLast((style) => style.startsWith("f_"))
   let content: ReactNode = text
@@ -90,6 +92,8 @@ export function ZaloStyledText({
       validRange(text, offset, offset + length),
     ),
   ).filter(({ uid }) => uid)
+  const emoji = findZaloEmoji(text, mentions)
+  const emojiByStart = new Map(emoji.map((match) => [match.index, match]))
   const renderRange = (start: number, end: number) => {
     const boundaries = new Set([start, end])
     for (const range of ranges) {
@@ -109,6 +113,19 @@ export function ZaloStyledText({
         boundaries.add(mentionEnd)
       }
     }
+    for (const match of emoji) {
+      const matchEnd = match.index + match.raw.length
+      if (match.index < start || matchEnd > end) {
+        continue
+      }
+      for (const boundary of boundaries) {
+        if (boundary > match.index && boundary < matchEnd) {
+          boundaries.delete(boundary)
+        }
+      }
+      boundaries.add(match.index)
+      boundaries.add(matchEnd)
+    }
     const points = [...boundaries].sort((a, b) => a - b)
     return points.slice(0, -1).map((offset, index) => {
       const styles = ranges
@@ -118,10 +135,15 @@ export function ZaloStyledText({
         (part) =>
           part.offset <= offset && offset < part.offset + part.text.length,
       )
+      const match = emojiByStart.get(offset)
       return (
         <Fragment key={offset}>
           {styledRun(
-            text.slice(offset, points[index + 1]),
+            match && offset + match.raw.length === points[index + 1] ? (
+              <ZaloEmojiArtwork alias={match.alias} raw={match.raw} />
+            ) : (
+              text.slice(offset, points[index + 1])
+            ),
             styles,
             mention?.uid,
           )}

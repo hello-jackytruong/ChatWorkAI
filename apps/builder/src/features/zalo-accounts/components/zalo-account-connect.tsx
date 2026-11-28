@@ -22,6 +22,7 @@ import type { ConnectSessionResource } from "@/features/connections/schema/resou
 import { useInvalidateInboxes } from "@/features/inboxes/provider/inbox-hook"
 import { orpc } from "@/lib/orpc/query"
 import { startFirstZaloAccountConnectAction } from "../actions/start-first-connect.action"
+import { zaloAccountDashboardKey } from "../queries/dashboard-key"
 
 const POLL_INTERVAL_MS = 1500
 const POLLING_STATUSES = new Set([
@@ -177,6 +178,9 @@ export function ZaloAccountConnect({
     setOpen(false)
     toast.success(t("zaloAccount.connectSuccess"))
     Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: zaloAccountDashboardKey(resolvedWorkspaceId),
+      }),
       queryClient.invalidateQueries({
         queryKey: ["zalo-account-status", resolvedWorkspaceId],
       }),

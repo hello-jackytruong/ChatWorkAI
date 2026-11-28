@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   managementAttempt: vi.fn(),
 }))
 
+vi.mock("@/features/zalo-accounts/actions/group-contact-scan.action", () => ({
+  getGroupContactScanAction: vi.fn(async () => ({ data: { scan: null } })),
+  startGroupContactScanAction: vi.fn(),
+  controlGroupContactScanAction: vi.fn(),
+}))
+
 vi.mock(
   "../src/features/zalo-accounts/actions/group-administration.action",
   () => ({

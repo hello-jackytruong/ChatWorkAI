@@ -32,6 +32,12 @@ type Provider = Pick<
   Awaited<ReturnType<Zalo["login"]>>,
   | "getOwnId"
   | "getGroupInfo"
+  | "getListBoard"
+  | "getPollDetail"
+  | "createPoll"
+  | "votePoll"
+  | "lockPoll"
+  | "sharePoll"
   | "createGroup"
   | "changeGroupName"
   | "changeGroupAvatar"
@@ -527,6 +533,29 @@ async function verifyBlocked(
   )
 }
 
+function publicPoll(poll: Awaited<ReturnType<Provider["getPollDetail"]>>) {
+  return {
+    id: poll.poll_id,
+    question: poll.question.slice(0, 200),
+    closed: poll.closed,
+    options: poll.options.slice(0, 20).map((option) => ({
+      id: option.option_id,
+      label: option.content.slice(0, 200),
+      votes: option.votes,
+      selected: option.voted,
+    })),
+  }
+}
+
+async function readBoardPolls(api: Provider, groupId: string) {
+  const board = await api.getListBoard({ page: 1, count: 20 }, groupId)
+  return board.items
+    .slice(0, 20)
+    .flatMap((entry) =>
+      entry.boardType === 3 && "poll_id" in entry.data ? [entry.data] : [],
+    )
+}
+
 async function manageGroup(
   api: Provider,
   groupId: string,
@@ -538,6 +567,84 @@ async function manageGroup(
   let group = await readGroup(api, groupId)
   ensureAuthority(operation, groupAuthority(group, ownUid), ownUid)
   switch (kind) {
+    case "createPoll":
+      return await write(async () => {
+        const poll = await api.createPoll(
+          {
+            question: operation.question,
+            options: operation.options,
+            allowMultiChoices: operation.multiple,
+            isAnonymous: operation.anonymous,
+          },
+          groupId,
+        )
+        return poll?.poll_id
+          ? { ...confirmed, poll: publicPoll(poll) }
+          : noEvidence
+      })
+    case "listPolls":
+      return {
+        kind,
+        ...confirmed,
+        polls: (await readBoardPolls(api, groupId)).map(publicPoll),
+      }
+    case "getPollDetail":
+    case "votePoll":
+    case "lockPoll":
+    case "sharePoll": {
+      const { pollId } = operation
+      const listed = (await readBoardPolls(api, groupId)).some(
+        (poll) => poll.poll_id === pollId,
+      )
+      if (!listed) {
+        return { kind, ...unavailable }
+      }
+      const poll = await api.getPollDetail(pollId)
+      if (poll.poll_id !== pollId) {
+        return { kind, ...unavailable }
+      }
+      if (kind === "getPollDetail") {
+        return { kind, ...confirmed, poll: publicPoll(poll) }
+      }
+      if (kind === "votePoll") {
+        const available = new Set(
+          poll.options.map((option) => option.option_id),
+        )
+        if (
+          poll.closed ||
+          (poll.expired_time > 0 && poll.expired_time <= Date.now()) ||
+          (!poll.allow_multi_choices && operation.optionIds.length > 1) ||
+          operation.optionIds.some((id) => !available.has(id))
+        ) {
+          return { kind, outcome: "rejected", reason: "provider_rejected" }
+        }
+        return await write(async () => {
+          const updated = await api.votePoll(pollId, operation.optionIds)
+          return updated?.options
+            ? {
+                ...confirmed,
+                poll: publicPoll({ ...poll, options: updated.options }),
+              }
+            : noEvidence
+        })
+      }
+      if (kind === "lockPoll") {
+        if (poll.closed) {
+          return { kind, ...confirmed, poll: publicPoll(poll) }
+        }
+        return await write(async () => {
+          await api.lockPoll(pollId)
+          const updated = await api.getPollDetail(pollId)
+          return updated.poll_id === pollId && updated.closed
+            ? { ...confirmed, poll: publicPoll(updated) }
+            : noEvidence
+        })
+      }
+      return await write(async () => {
+        await api.sharePoll(pollId)
+        return confirmed
+      })
+    }
     case "changeGroupName":
       return await write(async () => {
         await api.changeGroupName(operation.name, groupId)

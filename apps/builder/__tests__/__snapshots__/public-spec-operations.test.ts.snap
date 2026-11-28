@@ -2428,6 +2428,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "path": "/v1/media-library/folders/{folderId}",
   },
   {
+    "method": "POST",
+    "operationId": "mediaLibrary.saveZaloImages",
+    "path": "/v1/media-library/files/from-zalo-inbox",
+  },
+  {
     "method": "PUT",
     "operationId": "mediaLibrary.setFavourite",
     "path": "/v1/media-library/files/{fileId}/favourite",
@@ -4209,6 +4214,21 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "POST",
+    "operationId": "zaloAccounts.bulkOperations",
+    "path": "/v1/zalo-accounts/bulk-operations",
+  },
+  {
+    "method": "POST",
+    "operationId": "zaloAccounts.controlGroupContactScan",
+    "path": "/v1/zalo-accounts/{accountId}/group-contact-scan/control",
+  },
+  {
+    "method": "GET",
+    "operationId": "zaloAccounts.dashboard",
+    "path": "/v1/zalo-accounts/dashboard",
+  },
+  {
+    "method": "POST",
     "operationId": "zaloAccounts.deleteChatOnZalo",
     "path": "/v1/zalo-accounts/{accountId}/conversations/{conversationId}/delete-on-zalo",
   },
@@ -4251,6 +4271,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "method": "GET",
     "operationId": "zaloAccounts.getGroupAdministration",
     "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/administration",
+  },
+  {
+    "method": "GET",
+    "operationId": "zaloAccounts.getGroupContactScan",
+    "path": "/v1/zalo-accounts/{accountId}/group-contact-scan",
   },
   {
     "method": "GET",
@@ -4319,6 +4344,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "GET",
+    "operationId": "zaloAccounts.getProxy",
+    "path": "/v1/zalo-accounts/{accountId}/proxy",
+  },
+  {
+    "method": "GET",
     "operationId": "zaloAccounts.getSavedMessageAttachment",
     "path": "/v1/zalo-accounts/{accountId}/conversations/{conversationId}/messages/{messageId}/saved-content/attachments/{attachmentId}",
   },
@@ -4351,6 +4381,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "method": "GET",
     "operationId": "zaloAccounts.list",
     "path": "/v1/zalo-accounts",
+  },
+  {
+    "method": "GET",
+    "operationId": "zaloAccounts.listContactCards",
+    "path": "/v1/zalo-accounts/{accountId}/contacts/cards",
   },
   {
     "method": "GET",
@@ -4469,6 +4504,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "POST",
+    "operationId": "zaloAccounts.resolveGroupSenderIdentities",
+    "path": "/v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-senders",
+  },
+  {
+    "method": "POST",
     "operationId": "zaloAccounts.resumeConversationHistorySync",
     "path": "/v1/zalo-accounts/{accountId}/conversations/{conversationId}/history-sync/{runId}/resume",
   },
@@ -4529,6 +4569,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "POST",
+    "operationId": "zaloAccounts.startGroupContactScan",
+    "path": "/v1/zalo-accounts/{accountId}/group-contact-scan",
+  },
+  {
+    "method": "POST",
     "operationId": "zaloAccounts.startHistorySync",
     "path": "/v1/zalo-accounts/{accountId}/history-sync",
   },
@@ -4571,6 +4616,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "method": "PATCH",
     "operationId": "zaloAccounts.updateNativeReplies",
     "path": "/v1/zalo-accounts/{accountId}/native-replies",
+  },
+  {
+    "method": "PUT",
+    "operationId": "zaloAccounts.updateProxy",
+    "path": "/v1/zalo-accounts/{accountId}/proxy",
   },
   {
     "method": "PATCH",

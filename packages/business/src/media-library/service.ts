@@ -3,6 +3,7 @@ import { fileContextTypes } from "@chatbotx.io/database/partials"
 import {
   mediaLibraryFileRepository,
   mediaLibraryFolderRepository,
+  zaloAccountMessageRecallRepository,
 } from "@chatbotx.io/database/repositories"
 import type {
   MediaLibraryFileModel,
@@ -10,6 +11,7 @@ import type {
 } from "@chatbotx.io/database/types"
 import { uploader } from "@chatbotx.io/filesystem"
 import { createId } from "@chatbotx.io/utils"
+import { sha256Hex } from "@chatbotx.io/utils/crypto"
 import { BaseService } from "../base.service"
 import {
   ChatbotXException,
@@ -20,6 +22,13 @@ import { fileService } from "../file/service"
 import { logger } from "../logger"
 import { resolveTenantSettings } from "../platform/settings"
 import { getPublicFileUrl } from "../utils"
+import { zaloAccountMessageRecallService } from "../zalo-account/message-recall.service"
+import {
+  resolveZaloLibraryImage,
+  type ZaloLibraryImageScope,
+  type ZaloLibraryImageTarget,
+} from "./zalo-image-source"
+import { zaloLibraryImagePrefix } from "./zalo-library-image-prefix"
 
 type CreateFileInput = {
   workspaceId: string
@@ -29,6 +38,12 @@ type CreateFileInput = {
   mimeType: string
   size: number
 }
+
+type ZaloImageResult = ZaloLibraryImageTarget &
+  (
+    | { status: "saved" | "alreadySaved"; fileId: string }
+    | { status: "unavailable" | "failed"; fileId?: never }
+  )
 
 type FolderWithFileCount = MediaLibraryFolderModel & { fileCount: number }
 
@@ -157,7 +172,10 @@ class MediaLibraryService extends BaseService {
     const isWorkspaceScopedPath =
       input.path.startsWith(`workspaces/${input.workspaceId}/`) ||
       input.path.startsWith(`public/space/${input.workspaceId}/`)
-    if (!isWorkspaceScopedPath) {
+    if (
+      !isWorkspaceScopedPath ||
+      input.path.startsWith(zaloLibraryImagePrefix(input.workspaceId))
+    ) {
       throw new ChatbotXException("Invalid file path", "invalidPath", 400)
     }
 
@@ -176,6 +194,93 @@ class MediaLibraryService extends BaseService {
     })
 
     return { ...file, url: getPublicFileUrl(file.path, storageUrl) }
+  }
+
+  async saveZaloImages(
+    input: ZaloLibraryImageScope & {
+      images: ZaloLibraryImageTarget[]
+    },
+  ): Promise<ZaloImageResult[]> {
+    const results: ZaloImageResult[] = []
+    const workspaceId = input.workspaceId
+    const seen = new Set<string>()
+    for (const target of input.images) {
+      const key = JSON.stringify([
+        target.messageId,
+        target.createdAt,
+        target.attachmentId,
+      ])
+      if (seen.has(key)) {
+        continue
+      }
+      seen.add(key)
+      try {
+        const photo = await resolveZaloLibraryImage(input, target)
+        if (!photo) {
+          results.push({ ...target, status: "unavailable" })
+          continue
+        }
+        const path =
+          zaloLibraryImagePrefix(workspaceId) +
+          (await sha256Hex(
+            JSON.stringify([input.accountId, input.conversationId, key]),
+          ))
+        const result = await zaloAccountMessageRecallRepository.withTargetLock(
+          photo.providerTarget,
+          async (tx) => {
+            if (
+              !(await zaloAccountMessageRecallService.isResolvedMessageOrdinarilyVisible(
+                photo.message,
+                photo.providerTarget,
+                tx,
+              ))
+            ) {
+              return { status: "unavailable" as const }
+            }
+            await mediaLibraryFileRepository.lockPath(path, tx)
+            const existing = await mediaLibraryFileRepository.findByPath(
+              { workspaceId, path },
+              tx,
+            )
+            if (existing) {
+              return { status: "alreadySaved" as const, fileId: existing.id }
+            }
+            // The archive has signed reads and a separate retention lifecycle.
+            // The library owns this copy after an authorized member saves it.
+            await uploader.copyObject(photo.path, path, {
+              abortSignal: AbortSignal.timeout(5000),
+            })
+            const file = await mediaLibraryFileRepository.create(
+              {
+                id: createId(),
+                workspaceId,
+                path,
+                name: photo.name,
+                mimeType: photo.mimeType,
+                size: photo.size,
+              },
+              tx,
+            )
+            return { status: "saved" as const, fileId: file.id }
+          },
+        )
+        results.push({ ...target, ...result })
+      } catch (error) {
+        if (
+          error instanceof ChatbotXException &&
+          error.httpStatusCode === 404
+        ) {
+          results.push({ ...target, status: "unavailable" })
+          continue
+        }
+        logger.warn(
+          { err: error, workspaceId, attachmentId: target.attachmentId },
+          "Zalo Inbox image could not be saved",
+        )
+        results.push({ ...target, status: "failed" })
+      }
+    }
+    return results
   }
 
   /**

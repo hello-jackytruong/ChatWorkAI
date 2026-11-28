@@ -53,13 +53,15 @@ export const getZaloHistorySyncStatusAction = scopedAccount
         },
         parsedInput.conversationId,
       )
+      const scope = { workspaceId, accountId, ...parsedInput }
       return {
         enabled: isZaloAccountHistorySyncEnabled(),
-        run: await zaloAccountHistorySyncService.status({
-          workspaceId,
-          accountId,
-          ...parsedInput,
-        }),
+        ...(scope.conversationId
+          ? {
+              run: await zaloAccountHistorySyncService.status(scope),
+              groupCatchup: null,
+            }
+          : await zaloAccountHistorySyncService.accountStatus(scope)),
       }
     },
   )

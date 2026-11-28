@@ -1,16 +1,21 @@
 "use server"
 
-import { conversationService } from "@chatbotx.io/business"
+import { conversationService, UNSCOPED } from "@chatbotx.io/business"
 import { notFoundException } from "@chatbotx.io/business/errors"
 import {
   isZaloAccountRichSendEnabled,
+  zaloAccountContactOperationsService,
   zaloAccountService,
   zaloAccountStickerCatalogService,
 } from "@chatbotx.io/business/zalo-account"
 import { zaloAccountStickerCatalogQuerySchema } from "@chatbotx.io/sdk"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
-import { assertConversationAccessForCaller } from "@/lib/public-api/member-scope"
+import { zaloAccountCardContactsInput } from "@/features/zalo-accounts/schema/contact-cards"
+import {
+  assertConversationAccessForCaller,
+  contactScopeForCaller,
+} from "@/lib/public-api/member-scope"
 import { workspaceActionClient } from "@/lib/safe-action"
 
 const composerInboxInput = z.object({ inboxId: zodBigintAsString() })
@@ -92,6 +97,40 @@ export const listZaloComposerStickersAction = workspaceActionClient
         workspaceId,
         accountId: account.id,
         query: parsedInput.query,
+      })
+    },
+  )
+
+export const listZaloComposerContactCardsAction = workspaceActionClient
+  .bindArgsSchemas([zodBigintAsString(), zodBigintAsString()])
+  .inputSchema(composerInboxInput.extend(zaloAccountCardContactsInput.shape))
+  .action(
+    async ({
+      bindArgsParsedInputs: [workspaceId, conversationId],
+      ctx,
+      parsedInput,
+    }) => {
+      const scope = {
+        workspace: ctx.workspace,
+        member: ctx.workspaceMember,
+        user: ctx.user,
+      }
+      const { inboxId, ...query } = parsedInput
+      const account = await resolveZaloComposerAccount({
+        workspaceId,
+        conversationId,
+        inboxId,
+        scope,
+      })
+      if (!account) {
+        throw notFoundException("Zalo card directory unavailable")
+      }
+      const contactScope = await contactScopeForCaller(scope)
+      return await zaloAccountContactOperationsService.listCardContacts({
+        ...query,
+        workspaceId,
+        accountId: account.id,
+        ...(contactScope !== UNSCOPED && { contactScope }),
       })
     },
   )

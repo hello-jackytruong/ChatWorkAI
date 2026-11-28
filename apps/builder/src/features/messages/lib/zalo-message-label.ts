@@ -2,7 +2,7 @@ import { parseZaloAccountSourceId } from "@chatbotx.io/business/zalo-account/mes
 export function zaloMessageLabel(message: {
   sourceId?: string | null
   contentAttributes?: unknown
-}) {
+}): "recalled" | "hiddenLocally" | null {
   if (!parseZaloAccountSourceId(message.sourceId)) {
     return null
   }

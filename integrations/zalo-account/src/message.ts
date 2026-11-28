@@ -171,6 +171,7 @@ export const receiveMessage: MessageHandlers<ZaloAccountAuthValue>["receiveMessa
             clientMessageId: payload.clientMessageId,
             threadId: payload.threadId,
             senderId: payload.senderId,
+            ...(payload.senderName ? { senderName: payload.senderName } : {}),
             msgType: payload.msgType,
             ...(payload.receiptReferences
               ? { receiptReferences: payload.receiptReferences }

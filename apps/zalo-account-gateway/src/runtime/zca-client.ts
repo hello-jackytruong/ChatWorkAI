@@ -18,6 +18,7 @@ import {
   Zalo,
 } from "zca-js"
 import { runProviderAccountProfile } from "./account-profile"
+import { createAccountProxyTransport } from "./account-proxy-transport"
 import { runProviderConversationSettings } from "./conversation-settings"
 import { readProviderGroupAdministration } from "./group-administration"
 import { runProviderGroupManagement } from "./group-management"
@@ -188,7 +189,10 @@ const safeCloseReason = (code: number) => {
   return "unknown"
 }
 
-const adaptApi = (api: Awaited<ReturnType<Zalo["login"]>>): ZcaApiPort => {
+const adaptApi = (
+  api: Awaited<ReturnType<Zalo["login"]>>,
+  closeTransport?: () => Promise<void>,
+): ZcaApiPort => {
   let socketStarted = false
   let socketClosed = false
   let closePromise: Promise<void> | undefined
@@ -265,7 +269,7 @@ const adaptApi = (api: Awaited<ReturnType<Zalo["login"]>>): ZcaApiPort => {
     closeConnection: () => {
       if (!socketStarted || socketClosed) {
         api.listener.removeListener("closed", onClosed)
-        return Promise.resolve()
+        return closeTransport?.() ?? Promise.resolve()
       }
       if (closePromise) {
         return closePromise
@@ -282,7 +286,7 @@ const adaptApi = (api: Awaited<ReturnType<Zalo["login"]>>): ZcaApiPort => {
           resolve()
         }
         api.listener.stop()
-      })
+      }).then(closeTransport)
       return closePromise
     },
     getAuthorization: (previous) =>
@@ -623,12 +627,18 @@ export class ZcaClient implements ZcaClientPort {
   private settlement: Promise<unknown> = Promise.resolve()
   private abortQr: (() => void) | undefined
   private qrAborted = false
+  private readonly transport?: ReturnType<typeof createAccountProxyTransport>
 
-  constructor(fetcher: typeof fetch = globalThis.fetch) {
+  constructor(fetcher: typeof fetch = globalThis.fetch, proxyUrl?: string) {
+    this.transport = proxyUrl
+      ? createAccountProxyTransport(proxyUrl)
+      : undefined
+    const providerFetch = this.transport?.fetch ?? fetcher
     this.zalo = new Zalo({
       logging: false,
       selfListen: true,
       checkUpdate: false,
+      ...(this.transport ? { agent: this.transport.agent } : {}),
       polyfill: async (input, init) => {
         if (!this.loginPending) {
           // zca-js probes the uploaded clip URL before sending voice or video.
@@ -636,7 +646,7 @@ export class ZcaClient implements ZcaClientPort {
             await assertOutboundUrl(
               input instanceof Request ? input.url : String(input),
             )
-            const response = await fetcher(input, {
+            const response = await providerFetch(input, {
               ...init,
               redirect: "error",
               signal: AbortSignal.timeout(10_000),
@@ -646,7 +656,7 @@ export class ZcaClient implements ZcaClientPort {
             }
             return response
           }
-          return fetcher(input, init)
+          return providerFetch(input, init)
         }
         const signals = [this.controller.signal]
         if (init?.signal) {
@@ -657,7 +667,7 @@ export class ZcaClient implements ZcaClientPort {
         }
         const signal = AbortSignal.any(signals)
         signal.throwIfAborted()
-        return fetcher(input, { ...init, signal })
+        return providerFetch(input, { ...init, signal })
       },
     })
   }
@@ -710,7 +720,11 @@ export class ZcaClient implements ZcaClientPort {
 
   private track(login: ReturnType<Zalo["login"]>): Promise<ZcaApiPort> {
     const result = login
-      .then((api) => adaptApi(api))
+      .then((api) => adaptApi(api, this.transport?.close))
+      .catch(async (error) => {
+        await this.transport?.close()
+        throw error
+      })
       .finally(() => {
         this.loginPending = false
         this.abortQr = undefined
@@ -721,5 +735,5 @@ export class ZcaClient implements ZcaClientPort {
 }
 
 export const zcaClientFactory: ZcaClientFactory = {
-  create: () => new ZcaClient(),
+  create: (proxyUrl) => new ZcaClient(undefined, proxyUrl),
 }

@@ -1115,6 +1115,7 @@ chatbotx media-library files                           # List (GET) / register u
                                                      # list: [--fileType image] to return images only
 chatbotx media-library find-by-files <fileId>          # Get (GET) / delete (DELETE) file, collide, see note
 chatbotx media-library files-favourite <fileId> --isFavourite <isFavourite>
+chatbotx media-library files-from-zalo-inbox --accountId <accountId> --conversationId <conversationId> --images '<JSON array of attachment pointers>'
 chatbotx media-library files-access <fileId>           # Record file access
 chatbotx media-library files-move --fileIds <fileIds>  # [--folderId]
 ```
@@ -1668,6 +1669,10 @@ sync, canonical messaging and lifecycle aggregates. Connection lifecycle uses th
 
 ```bash
 chatbotx zalo-accounts list
+chatbotx zalo-accounts dashboard
+chatbotx zalo-accounts bulk-operations --operation reconnect --accountIds '["<accountId>"]' --commandId <stable-id>
+chatbotx zalo-accounts proxy list <accountId>
+chatbotx zalo-accounts proxy update <accountId> --proxyUrl <url>
 chatbotx zalo-accounts stickers list <accountId> --search <keyword>
 chatbotx zalo-accounts stickers list <accountId> --categoryId <categoryId>
 chatbotx zalo-accounts members list <accountId> <groupId> --conversationId <conversationId>

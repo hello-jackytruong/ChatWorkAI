@@ -90,7 +90,7 @@ import { getZaloRichMessage } from "../lib/zalo-rich-message"
 import type { MessageResourceWithRelations } from "../schema/resource"
 import { InboundOrderBubble } from "./inbound-order-bubble"
 import { MessageActions, MessageActionsEditor } from "./message-actions"
-import { MessageBubble } from "./message-bubble"
+import { MessageBubble, zaloBubbleDetailsClass } from "./message-bubble"
 import { MessageErrorBadge } from "./message-error-badge"
 import { ProductMessageBubble } from "./product-message-bubble"
 import { ReferredProductContext } from "./referred-product-context"
@@ -101,8 +101,10 @@ import { WhatsappFlowResponseCard } from "./whatsapp-flow-response-card"
 import { WhatsappPaymentConfirmation } from "./whatsapp-payment-confirmation"
 import { WhatsappPaymentRequestCard } from "./whatsapp-payment-request-card"
 import { ZaloGroupMessageContext } from "./zalo-group-message-context"
-import { ZaloGroupText } from "./zalo-group-text"
-import { ZaloImageGallery } from "./zalo-image-gallery"
+import {
+  type SaveZaloGalleryImages,
+  ZaloImageGallery,
+} from "./zalo-image-gallery"
 import type { ZaloMessageActivity } from "./zalo-message-activity"
 import {
   canResendZaloMessage,
@@ -165,7 +167,9 @@ type MessageItemProps = {
    * chat store, which the guest webchat view does not have.
    */
   renderZaloActions?: (message: MessageItemProps["message"]) => ReactNode
+  saveZaloImages?: SaveZaloGalleryImages
   zaloQuoteAuthor?: ZaloQuoteAuthor
+  zaloQuoteUnavailable?: "recalled" | "hiddenLocally"
   onOpenZaloQuote?: () => void
   renderResend?: (message: MessageItemProps["message"]) => ReactNode
   /** Inbox only: omitted means the bubble renders exactly as before. */
@@ -199,7 +203,8 @@ export const MessageItem = (props: MessageItemProps) => {
   } = props
   const message = projectZaloAccountRetainedMessage(rawMessage)
   const retentionLabel = zaloMessageLabel(message)
-  const retainedQuoteLabel = zaloRetainedQuoteLabel(message)
+  const retainedQuoteLabel =
+    zaloRetainedQuoteLabel(message) ?? props.zaloQuoteUnavailable
   const t = useTranslations("messages")
   const tRouting = useTranslations("conversationRouting")
   const tZalo = useTranslations("zaloAccount")
@@ -340,14 +345,30 @@ export const MessageItem = (props: MessageItemProps) => {
       !(isDeleted || isComment || whatsappCall || flowResponse) &&
       displayAttachments?.some(({ fileType }) => fileType === "image"),
   )
-  const groupedTimestamp = presentation?.groupEnd && variant !== "full" && (
+  const groupedTimestamp = presentation?.timestamp && variant !== "full" && (
     <time
-      className="text-muted-foreground text-xs"
+      className={cn("text-muted-foreground text-xs", zaloBubbleDetailsClass)}
       dateTime={createdAt.toISOString()}
       suppressHydrationWarning
     >
-      {format(createdAt, "HH:mm")}
+      {presentation.timestamp}
     </time>
+  )
+  const quotePreview = !isDeleted && (
+    <>
+      {retainedQuoteLabel && (
+        <blockquote className="border-s-2 ps-2 text-muted-foreground text-xs">
+          {tZalo(retainedQuoteLabel)}
+        </blockquote>
+      )}
+      {zaloQuote && (
+        <ZaloQuotePreview
+          author={props.zaloQuoteAuthor}
+          onOpen={props.onOpenZaloQuote}
+          quote={zaloQuote}
+        />
+      )}
+    </>
   )
   const messageText = (isDeleted || Boolean(displayText?.length)) &&
     !suppressRawText && (
@@ -374,9 +395,10 @@ export const MessageItem = (props: MessageItemProps) => {
               </span>
             ) : (
               (translation?.mainText ??
-              (props.zaloGroup && zaloGroupMessage ? (
-                <ZaloGroupText
-                  mentions={zaloGroupMessage.mentions}
+              (props.zaloAccount && !zaloGroupEventLabel && message.text ? (
+                <ZaloStyledText
+                  mentions={zaloGroupMessage?.mentions}
+                  spans={[]}
                   text={message.text ?? ""}
                 />
               ) : (
@@ -413,25 +435,13 @@ export const MessageItem = (props: MessageItemProps) => {
           variant === "full" && "mx-auto",
         )}
       >
-        {presentation?.groupStart && presentation.sender && (
+        {presentation?.sender && (
           <ZaloSenderName
             profileScope={props.zaloGroupProfileScope}
             sender={presentation.sender}
           />
         )}
         {storyReply && <StoryReplyContext story={storyReply.story} />}
-        {!isDeleted && retainedQuoteLabel && (
-          <blockquote className="border-s-2 ps-2 text-muted-foreground text-xs">
-            {tZalo(retainedQuoteLabel)}
-          </blockquote>
-        )}
-        {zaloQuote && (
-          <ZaloQuotePreview
-            author={props.zaloQuoteAuthor}
-            onOpen={props.onOpenZaloQuote}
-            quote={zaloQuote}
-          />
-        )}
         {props.zaloGroup && !isDeleted && (
           <ZaloGroupMessageContext
             attributes={message.contentAttributes}
@@ -489,17 +499,19 @@ export const MessageItem = (props: MessageItemProps) => {
           </div>
         ) : (
           <>
-            {!zaloPhotoSurface && messageText && (
-              <div
-                className={cn(
-                  "text-sm",
-                  isPartnerEcho ? variants.left : variants[variant],
-                  isDeleted && "opacity-50",
-                )}
-              >
-                {messageText}
-              </div>
-            )}
+            {!zaloPhotoSurface &&
+              (messageText || zaloQuote || retainedQuoteLabel) && (
+                <div
+                  className={cn(
+                    "flex flex-col gap-1 text-sm",
+                    isPartnerEcho ? variants.left : variants[variant],
+                    isDeleted && "opacity-50",
+                  )}
+                >
+                  {quotePreview}
+                  {messageText}
+                </div>
+              )}
             {zaloCard && (
               <ZaloRichCard
                 content={zaloCard}
@@ -523,7 +535,18 @@ export const MessageItem = (props: MessageItemProps) => {
                   message={{ ...message, attachments: displayAttachments }}
                   zaloGallery={
                     zaloPhotoSurface
-                      ? { caption: messageText, timestamp: groupedTimestamp }
+                      ? {
+                          caption: (
+                            <>
+                              {quotePreview}
+                              {messageText}
+                            </>
+                          ),
+                          timestamp: groupedTimestamp,
+                          saveImages: guestDisplay
+                            ? undefined
+                            : props.saveZaloImages,
+                        }
                       : undefined
                   }
                 />
@@ -546,6 +569,7 @@ export const MessageItem = (props: MessageItemProps) => {
                   ? undefined
                   : message
               }
+              showDelivery={presentation?.showDelivery}
             />
           )}
         {RenderContentAttributes({ ...props, message }, paymentRequests)}
@@ -584,8 +608,12 @@ export const MessageItem = (props: MessageItemProps) => {
       </div>
 
       <div className="flex">
-        {!guestDisplay && props.renderZaloActions?.(message)}
-        {!(outgoingTranslationStatus || zaloEvidence) &&
+        {!guestDisplay && props.renderZaloActions && (
+          <div className={cn("flex", presentation && zaloBubbleDetailsClass)}>
+            {props.renderZaloActions(message)}
+          </div>
+        )}
+        {!outgoingTranslationStatus &&
           message.sendError &&
           (message.messageType === "outgoing" ||
             (guestDisplay && message.messageType === "incoming")) && (
@@ -746,7 +774,11 @@ const ZALO_IMAGE_FILE_NAME = /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i
 
 const RenderAttachments = (props: {
   message: MessageResourceWithRelations
-  zaloGallery?: { caption?: ReactNode; timestamp?: ReactNode }
+  zaloGallery?: {
+    caption?: ReactNode
+    timestamp?: ReactNode
+    saveImages?: SaveZaloGalleryImages
+  }
 }) => {
   const { message, zaloGallery } = props
   const attachments = message.attachments ?? []

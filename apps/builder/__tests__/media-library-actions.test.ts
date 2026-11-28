@@ -25,6 +25,7 @@ vi.mock("@chatbotx.io/business", () => ({
     renameFolder: vi.fn(),
     deleteFolder: vi.fn(),
     createFile: vi.fn(),
+    saveZaloImages: vi.fn(),
     deleteFile: vi.fn(),
     moveFiles: vi.fn(),
     toggleFavourite: vi.fn(),
@@ -41,9 +42,8 @@ const { renameMediaLibraryFolderAction } = await import(
 const { deleteMediaLibraryFolderAction } = await import(
   "../src/features/media-library/actions/delete-folder.action"
 )
-const { createMediaLibraryFileAction } = await import(
-  "../src/features/media-library/actions/create-file.action"
-)
+const { createMediaLibraryFileAction, saveZaloImagesToMediaLibraryAction } =
+  await import("../src/features/media-library/actions/create-file.action")
 const { deleteMediaLibraryFileAction } = await import(
   "../src/features/media-library/actions/delete-file.action"
 )
@@ -58,6 +58,13 @@ const { recordMediaLibraryFileAccessAction } = await import(
 )
 
 const WS = "workspace-1"
+
+vi.mock("@/lib/public-api/member-scope", () => ({
+  assertConversationAccessForCaller: vi.fn(),
+  conversationScopeForCaller: vi
+    .fn()
+    .mockResolvedValue({ chatScope: "assigned" }),
+}))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -223,5 +230,45 @@ describe("recordMediaLibraryFileAccessAction", () => {
       workspaceId: WS,
       fileId: "file-1",
     })
+  })
+})
+
+test("saving Zalo images uses the workspace and member's conversation scope, not a source URL", async () => {
+  const images = [
+    {
+      messageId: "10",
+      createdAt: new Date("2026-04-17T10:30:00Z"),
+      attachmentId: "20",
+    },
+  ]
+  await (
+    saveZaloImagesToMediaLibraryAction as unknown as (input: {
+      bindArgsParsedInputs: [string]
+      parsedInput: {
+        accountId: string
+        conversationId: string
+        images: typeof images
+      }
+      ctx: {
+        workspace: { id: string }
+        workspaceMember: { userId: string; permissions: object }
+        user: { id: string }
+      }
+    }) => Promise<unknown>
+  )({
+    bindArgsParsedInputs: [WS],
+    parsedInput: { accountId: "30", conversationId: "40", images },
+    ctx: {
+      workspace: { id: WS },
+      workspaceMember: { userId: "50", permissions: {} },
+      user: { id: "50" },
+    },
+  })
+  expect(mediaLibraryService.saveZaloImages).toHaveBeenCalledWith({
+    workspaceId: WS,
+    accountId: "30",
+    conversationId: "40",
+    images,
+    scope: { chatScope: "assigned" },
   })
 })

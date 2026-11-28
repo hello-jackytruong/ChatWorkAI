@@ -16,6 +16,9 @@ const messageBubbleVariant = cva("flex gap-2", {
   },
 })
 
+export const zaloBubbleDetailsClass =
+  "transition-opacity motion-reduce:transition-none pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100"
+
 export type MessageProps = useRender.ComponentProps<"div"> &
   VariantProps<typeof messageBubbleVariant>
 

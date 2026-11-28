@@ -49,6 +49,7 @@ export const DefaultJobAction = {
   processInboundWebhookRequest: "processInboundWebhookRequest",
   retryRealtimeMemberRevoke: "retryRealtimeMemberRevoke",
   processPipelineStageBulk: "processPipelineStageBulk",
+  scanZaloAccountGroupContacts: "scanZaloAccountGroupContacts",
 } as const
 
 export const syncExternalCalendarEventJobId = (
@@ -442,7 +443,35 @@ export type JobProcessPipelineStageBulk = {
   }
 }
 
+export type ZaloAccountGroupContactScanJob = {
+  type: typeof DefaultJobAction.scanZaloAccountGroupContacts
+  data: {
+    workspaceId: string
+    accountId: string
+    runId: string
+    generation: number
+    offset: number
+  }
+}
+
+export async function enqueueZaloAccountGroupContactScan(
+  data: ZaloAccountGroupContactScanJob["data"],
+) {
+  const type = DefaultJobAction.scanZaloAccountGroupContacts
+  await defaultQueue.add(
+    type,
+    { type, data },
+    {
+      jobId: `zalo-account-group-contact-scan-${data.workspaceId}-${data.accountId}-${data.runId}-${data.generation}-${data.offset}`,
+      attempts: 3,
+      backoff: { type: "exponential", delay: 2000 },
+      removeOnComplete: { age: 24 * 60 * 60, count: 1000 },
+    },
+  )
+}
+
 export type DefaultJobData =
+  | ZaloAccountGroupContactScanJob
   | JobProcessPipelineStageBulk
   | JobRetryRealtimeMemberRevoke
   | JobProcessInboundWebhookRequest

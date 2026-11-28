@@ -160,7 +160,12 @@ describe("MessageItem attachment rendering — multiple images", () => {
           text: "Caption under the photos",
         })}
         zaloAccount
-        zaloInboxPresentation={{ groupStart: true, groupEnd: true }}
+        zaloInboxPresentation={{
+          groupStart: true,
+          groupEnd: true,
+          showDelivery: false,
+          timestamp: "Jan 1, 2024, 12:00 AM",
+        }}
       />,
     )
 

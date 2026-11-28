@@ -45,6 +45,91 @@ async function readOperation(
   return response.data
 }
 
+export function PollList({
+  scope,
+  canWrite,
+  submit,
+}: {
+  scope: GroupManagementTarget
+  canWrite: boolean
+  submit: Submit
+}) {
+  const t = useTranslations("zaloAccount.groupManagement")
+  const actions = useTranslations("actions")
+  const query = useQuery({
+    queryKey: [...scopeKey(scope), "polls"],
+    queryFn: () => readOperation(scope, { kind: "listPolls" }),
+  })
+  if (query.isPending) {
+    return <p role="status">{actions("loading")}</p>
+  }
+  if (query.isError) {
+    return <Button onClick={() => query.refetch()}>{actions("retry")}</Button>
+  }
+  return (
+    <div className="space-y-3">
+      {query.data.polls?.length ? (
+        query.data.polls.map((poll) => (
+          <section className="space-y-2 rounded-md border p-3" key={poll.id}>
+            <p className="font-medium">{poll.question}</p>
+            <ul className="space-y-1">
+              {poll.options.map((option) => (
+                <li key={option.id}>
+                  <Button
+                    aria-pressed={option.selected}
+                    disabled={!canWrite || poll.closed}
+                    onClick={() =>
+                      submit({
+                        kind: "votePoll",
+                        pollId: poll.id,
+                        optionIds: option.selected ? [] : [option.id],
+                      })
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("pollOptionCount", {
+                      label: option.label,
+                      count: option.votes,
+                    })}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {canWrite && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  onClick={() => submit({ kind: "sharePoll", pollId: poll.id })}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {t("pollShare")}
+                </Button>
+                {scope.group?.role !== "member" && !poll.closed && (
+                  <Button
+                    onClick={() =>
+                      submit({ kind: "lockPoll", pollId: poll.id })
+                    }
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    {t("pollLock")}
+                  </Button>
+                )}
+              </div>
+            )}
+          </section>
+        ))
+      ) : (
+        <p role="status">{t("pollEmpty")}</p>
+      )}
+    </div>
+  )
+}
+
 export function ResultMessage({
   result,
   providerPending = false,

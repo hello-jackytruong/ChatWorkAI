@@ -1,5 +1,38 @@
 {
   "zaloAccount": {
+    "dashboard": {
+      "saveProxy": "Lưu proxy",
+      "resumeFriends": "Tiếp tục đồng bộ",
+      "proxyUrl": "URL proxy HTTP(S)",
+      "proxyAppliesOnLogin": "Thay đổi proxy có hiệu lực vào lần đăng nhập tiếp theo của tài khoản.",
+      "clearProxy": "Xóa proxy",
+      "proxySaved": "Đã lưu cài đặt proxy.",
+      "proxyError": "Không thể lưu cài đặt proxy. Kiểm tra địa chỉ proxy HTTP(S) công khai.",
+      "reconnect": "Kết nối lại mục đã chọn",
+      "syncFriends": "Đồng bộ danh bạ đã chọn",
+      "disable": "Tắt mục đã chọn",
+      "bulkError": "Không thể chạy thao tác hàng loạt.",
+      "usage": "Thao tác hàng loạt ChatbotX: {burstUsed}/{burstLimit} mỗi phút · {dailyUsed}/{dailyLimit} mỗi ngày",
+      "uptime": "Thời gian socket mở theo mẫu",
+      "recentActivity": "Hoạt động gần nhất",
+      "loading": "Đang tải tài khoản…",
+      "previous": "Trước",
+      "confirmDisable": "Tắt {count, plural, one {# tài khoản} other {# tài khoản}}?",
+      "select": "Chọn {name}",
+      "unknown": "{percent} thiếu dữ liệu",
+      "outcomes": {
+        "notFound": "Tài khoản không khả dụng",
+        "rateLimited": "Đã đạt hạn mức",
+        "alreadySubmitted": "Đã gửi yêu cầu",
+        "failed": "Thất bại",
+        "queued": "Đã xếp hàng kết nối lại",
+        "incomplete": "Đã đồng bộ một trang. Vẫn còn danh bạ.",
+        "synced": "Đã đồng bộ danh bạ",
+        "disabled": "Đã tắt",
+        "stopUnconfirmed": "Chưa xác nhận gateway đã dừng.",
+        "requiresReauthorization": "Cần kết nối lại bằng mã QR"
+      }
+    },
     "pinnedMessages": {
       "title": "Tin nhắn đã ghim",
       "partial": "Một số tin nhắn ghim có thể không xem được."
@@ -77,6 +110,7 @@
       "refresh": "Làm mới hồ sơ Zalo"
     },
     "historySync": {
+      "groupCatchup": "Tự động đồng bộ tin nhắn nhóm",
       "title": "Đồng bộ lịch sử",
       "accountScope": "Đồng bộ lịch sử có sẵn của tài khoản này.",
       "conversationScope": "Đồng bộ lịch sử có sẵn của hội thoại này.",
@@ -336,7 +370,27 @@
       "nextOperation": "Thực hiện thao tác khác",
       "writesUnavailable": "Chưa thể thay đổi nhóm bằng tài khoản này.",
       "verificationRequired": "Cần xác minh thêm với Zalo trước khi thực hiện thay đổi này.",
+      "scanTitle": "Quét liên hệ trong nhóm",
+      "scanStart": "Quét nhóm này",
+      "scanStatus": "{status} · {count} liên hệ",
+      "scanStates": {
+        "running": "Đang quét",
+        "complete": "Đã hoàn tất",
+        "partial": "Kết quả một phần",
+        "cancelled": "Đã hủy",
+        "failed": "Thất bại"
+      },
+      "pollLockEffect": "Thành viên sẽ không thể tiếp tục bỏ phiếu.",
+      "pollShareEffect": "Zalo sẽ chia sẻ bình chọn này trong nhóm.",
+      "pollQuestion": "Câu hỏi bình chọn",
+      "pollOptions": "Mỗi lựa chọn một dòng",
+      "pollOptionCount": "{label} ({count})",
+      "pollShare": "Chia sẻ bình chọn",
+      "pollLock": "Đóng bình chọn",
+      "pollEmpty": "Bảng tin nhóm hiện không có bình chọn.",
       "operations": {
+        "createPoll": "Tạo bình chọn",
+        "listPolls": "Bình chọn trong nhóm",
         "create": "Tạo nhóm",
         "previewLink": "Xem trước liên kết mời",
         "invitations": "Lời mời vào nhóm",
@@ -599,6 +653,7 @@
     }
   },
   "actions": {
+    "emoji": "Biểu tượng cảm xúc",
     "scrollToBottom": "Cuộn xuống cuối",
     "retry": "Thử lại",
     "copy": "Sao chép",
@@ -10332,6 +10387,12 @@
     }
   },
   "mediaLibrary": {
+    "selectPhotos": "Chọn ảnh",
+    "saveSelectedPhotos": "Lưu ảnh đã chọn",
+    "saveAllPhotos": "Lưu tất cả ảnh",
+    "savePhoto": "Lưu vào kho phương tiện",
+    "retryFailedPhotos": "Thử lưu lại ảnh bị lỗi",
+    "savedPhotosCount": "Đã lưu {saved}/{total} ảnh",
     "title": "Thư viện Media",
     "searchPlaceholder": "Tìm kiếm tệp...",
     "newFolder": "Thư mục mới",

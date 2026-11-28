@@ -7,6 +7,7 @@ import {
 import type { ZaloAccountUserProfileModel } from "@chatbotx.io/database/types"
 import { distributedLock, isLockAcquisitionError } from "@chatbotx.io/redis"
 import {
+  toZaloAccountWebUrl,
   type ZaloAccountProfileField,
   zaloAccountProfileSchema,
 } from "@chatbotx.io/sdk"
@@ -218,7 +219,114 @@ async function refreshProfile(
   }
 }
 
+type GroupProfiles = {
+  workspaceId: string
+  accountId: string
+  inboxId: string
+  groupId: string
+  uids: string[]
+}
+
+type GroupIdentity = { uid: string; name?: string; avatarUrl?: string }
+const groupRefreshes = new Map<string, Promise<ZaloAccountUserProfileModel[]>>()
+
+async function refreshGroupProfiles(input: GroupProfiles) {
+  const key = JSON.stringify([
+    input.workspaceId,
+    input.accountId,
+    input.groupId,
+    input.uids,
+  ])
+  const active = groupRefreshes.get(key)
+  if (active) {
+    return await active
+  }
+  const pending = (async () => {
+    const response =
+      await zaloAccountCommandTransportService.readProfilesAndWait({
+        workspaceId: input.workspaceId,
+        accountId: input.accountId,
+        inboxId: input.inboxId,
+        commandId: createId(),
+        profileQuery: { uids: input.uids },
+        ttlMs: 10_000,
+        waitTimeoutMs: 5000,
+      })
+    const allowed = new Set(input.uids)
+    const profiles = response.flatMap((record) => {
+      const parsed = zaloAccountProfileSchema.safeParse(record)
+      return parsed.success && allowed.has(parsed.data.uid) ? [parsed.data] : []
+    })
+    return await zaloAccountUserProfileRepository.observe({
+      ...input,
+      profiles,
+      detail: true,
+      observedAt: new Date(),
+    })
+  })()
+  groupRefreshes.set(key, pending)
+  try {
+    return await pending
+  } finally {
+    groupRefreshes.delete(key)
+  }
+}
+
+function projectGroupIdentity(row: ZaloAccountUserProfileModel): GroupIdentity {
+  const displayName = row.visibleFields.includes("displayName")
+    ? row.fields.displayName?.value
+    : undefined
+  const zaloName = row.visibleFields.includes("zaloName")
+    ? row.fields.zaloName?.value
+    : undefined
+  const name = displayName ?? zaloName
+  const image = row.visibleFields.includes("avatarUrl")
+    ? row.fields.avatarUrl?.value
+    : undefined
+  const avatarUrl =
+    typeof image === "string"
+      ? toZaloAccountWebUrl(image, true)?.href
+      : undefined
+  return {
+    uid: row.providerUid,
+    ...(typeof name === "string" && name && { name }),
+    ...(avatarUrl && { avatarUrl }),
+  }
+}
+
 export const zaloAccountProfileService = {
+  // The caller supplies only UIDs proved by authorized group messages or roster rows.
+  async groupIdentities(input: GroupProfiles): Promise<GroupIdentity[]> {
+    const uids = [...new Set(input.uids)]
+      .filter(
+        (uid) =>
+          uid !== "0" &&
+          zaloAccountProfileSchema.shape.uid.safeParse(uid).success,
+      )
+      .sort()
+    if (uids.length === 0) {
+      return []
+    }
+    const saved = await zaloAccountUserProfileRepository.findMany({
+      ...input,
+      uids,
+    })
+    const rows = new Map(saved.map((profile) => [profile.providerUid, profile]))
+    const missing = uids.filter(
+      (uid) => !isFresh(rows.get(uid)?.detailObservedAt),
+    )
+    for (let offset = 0; offset < missing.length; offset += 20) {
+      const refreshed = await refreshGroupProfiles({
+        ...input,
+        uids: missing.slice(offset, offset + 20),
+      }).catch(() => [])
+      for (const row of refreshed) {
+        rows.set(row.providerUid, row)
+      }
+    }
+    return [...rows.values()].map(projectGroupIdentity)
+  },
+
   async get(input: ProfileInput) {
     const account = await zaloAccountService.findById({
       workspaceId: input.workspaceId,

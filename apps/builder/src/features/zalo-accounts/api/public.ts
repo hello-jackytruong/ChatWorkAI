@@ -30,7 +30,9 @@ import {
 } from "../schema/resource"
 import { zaloForwardInput } from "../schema/send-attempt"
 import { zaloAccountContactOperations } from "./contact-operations"
+import { zaloAccountDashboardOperations } from "./dashboard"
 import { zaloAccountGroupAdministrationOperations } from "./group-administration"
+import { zaloAccountGroupContactScanOperations } from "./group-contact-scan"
 import { zaloAccountGroupManagementOperations } from "./group-management"
 import { zaloAccountGroupMemberOperations } from "./group-members"
 import { zaloAccountHistorySyncOperations } from "./history-sync"
@@ -43,6 +45,7 @@ import { zaloAccountNativeLabelOperations } from "./native-labels"
 import { zaloAccountNativeReplyProcedures } from "./native-replies"
 import { zaloAccountOperations } from "./operations"
 import { zaloAccountProfileOperations } from "./profile"
+import { zaloAccountProxyOperations } from "./proxy"
 import { zaloAccountTimelineOperations } from "./timeline"
 
 const workspaceTokenAuthAPI = workspaceTokenAuthAPIForScope("channels")
@@ -71,8 +74,10 @@ const writeErrors = {
 
 export const zaloAccountsPublicRouter = {
   ...zaloAccountContactOperations,
+  ...zaloAccountDashboardOperations,
   ...zaloAccountGroupAdministrationOperations,
   ...zaloAccountGroupManagementOperations,
+  ...zaloAccountGroupContactScanOperations,
   ...zaloAccountGroupMemberOperations,
   ...zaloAccountHistorySyncOperations,
   ...zaloAccountNativeLabelOperations,
@@ -81,6 +86,7 @@ export const zaloAccountsPublicRouter = {
   ...zaloAccountNativeReplyProcedures,
   ...zaloAccountOperations,
   ...zaloAccountProfileOperations,
+  ...zaloAccountProxyOperations,
   ...zaloAccountTimelineOperations,
   ...zaloAccountMediaOperations,
   ...zaloAccountMessageActivityOperations,

@@ -1,12 +1,40 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query"
 import { NextIntlClientProvider } from "next-intl"
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import messages from "../messages/en.json"
 
+const dashboard = {
+  data: [
+    {
+      id: "a",
+      inboxId: "i",
+      connectionId: "c",
+      name: "Personal Zalo",
+      status: "connected",
+      groupMessagingEnabled: true,
+      gatewayAvailable: true,
+      socketOpen: true,
+      recentActivityAt: null,
+      uptime: [],
+    },
+  ],
+  through: "2026-11-28T12:00:00.000Z",
+  usage: {
+    source: "chatbotx_bulk_admission" as const,
+    burst: { used: 0, limit: 10, windowMs: 60_000 },
+    daily: { used: 0, limit: 50, windowMs: 86_400_000 },
+  },
+}
+
 const mocks = vi.hoisted(() => ({
   operations: vi.fn(),
+  dashboard: vi.fn(),
   status: vi.fn(),
   disconnect: vi.fn(),
   refresh: vi.fn(),
@@ -24,6 +52,16 @@ const mocks = vi.hoisted(() => ({
   nativeAccountMutate: vi.fn(),
   nativeAccountAttempt: vi.fn(),
   push: vi.fn(),
+}))
+vi.mock("../src/features/zalo-accounts/actions/proxy.action", () => ({
+  getZaloAccountProxyAction: vi
+    .fn()
+    .mockResolvedValue({ data: { configured: false } }),
+  updateZaloAccountProxyAction: vi.fn(),
+}))
+vi.mock("../src/features/zalo-accounts/actions/dashboard.action", () => ({
+  getZaloDashboardAction: mocks.dashboard,
+  runZaloBulkOperationsAction: vi.fn(),
 }))
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: mocks.refresh, push: mocks.push }),
@@ -139,6 +177,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   mocks.operations.mockResolvedValue({ data })
+  mocks.dashboard.mockImplementation(() => new Promise(() => undefined))
   mocks.status.mockResolvedValue({ data: data.status })
   mocks.historyStatus.mockResolvedValue({ data: { enabled: false, run: null } })
   mocks.contactCapability.mockResolvedValue({ data: { enabled: false } })
@@ -184,16 +223,8 @@ it("keeps details in configuration and discards an in-flight connected result af
   client.setQueryData(zaloAccountStatusKey("w", "a"), data.status)
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )
@@ -255,6 +286,43 @@ it("keeps details in configuration and discards an in-flight connected result af
   expect(host.textContent).not.toContain(messages.zaloAccount.active)
   expect(mocks.invalidateInboxes).toHaveBeenCalled()
 })
+it("polls one dashboard page only while the tab is focused and does not poll account rows", async () => {
+  vi.useFakeTimers()
+  try {
+    focusManager.setFocused(false)
+    mocks.dashboard.mockResolvedValue({ data: dashboard })
+    render(
+      <ZaloAccountManage
+        canCreate
+        initialDashboard={{
+          ...dashboard,
+          data: [
+            ...dashboard.data,
+            ...["b", "c"].map((id) => ({ ...dashboard.data[0], id })),
+          ],
+        }}
+        workspaceId="w"
+      />,
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(mocks.dashboard).not.toHaveBeenCalled()
+    expect(mocks.status).not.toHaveBeenCalled()
+    expect(mocks.operations).not.toHaveBeenCalled()
+    await act(async () => {
+      focusManager.setFocused(true)
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(mocks.dashboard).toHaveBeenCalledTimes(1)
+    expect(mocks.status).not.toHaveBeenCalled()
+    expect(mocks.operations).not.toHaveBeenCalled()
+  } finally {
+    focusManager.setFocused(undefined)
+    vi.useRealTimers()
+  }
+})
+
 it.each([
   ["connected", true, false, messages.zaloAccount.active],
   ["connected", false, false, messages.zaloAccount.degraded],
@@ -296,16 +364,8 @@ it("shows the latest checkpoint in account configuration and resumes only on req
   })
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )
@@ -381,16 +441,8 @@ it("opens a verified Zalo conversation only after deliberate lookup and result s
   })
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )
@@ -465,16 +517,8 @@ it("loads native labels only in their panel and applies an explicit label edit",
   })
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )
@@ -536,16 +580,8 @@ it("blocks a second native label write until an unknown result has been reconcil
   mocks.labelSync.mockResolvedValue({ data: { state: "queued" } })
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )
@@ -592,16 +628,8 @@ it("blocks a second native label write until an unknown result has been reconcil
 function renderProfileTools() {
   render(
     <ZaloAccountManage
-      accounts={[
-        {
-          id: "a",
-          name: "Personal Zalo",
-          inboxId: "i",
-          groups: [],
-          connection: { id: "c", status: "connected" },
-        } as never,
-      ]}
       canCreate
+      initialDashboard={dashboard}
       workspaceId="w"
     />,
   )

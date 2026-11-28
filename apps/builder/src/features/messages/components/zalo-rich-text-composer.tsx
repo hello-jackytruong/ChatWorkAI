@@ -3,18 +3,33 @@
 import { zaloAccountSendContentSchema } from "@chatbotx.io/sdk"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { Label } from "@chatbotx.io/ui/components/ui/label"
-import { EditorContent, Mark, useEditor, useEditorState } from "@tiptap/react"
+import { Plugin } from "@tiptap/pm/state"
+import { Decoration, DecorationSet } from "@tiptap/pm/view"
+import {
+  EditorContent,
+  Extension,
+  Mark,
+  useEditor,
+  useEditorState,
+} from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import {
   BoldIcon,
   ItalicIcon,
   ListIcon,
   ListOrderedIcon,
+  Redo2Icon,
   StrikethroughIcon,
   UnderlineIcon,
+  Undo2Icon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useRef, useState } from "react"
+import {
+  findZaloEmoji,
+  insertZaloEmojiAlias,
+  zaloEmojiPosition,
+} from "../lib/zalo-emoji"
 import {
   trimZaloMentionRanges,
   updateZaloMentionRanges,
@@ -28,6 +43,7 @@ import {
   zaloRichTextSizes,
 } from "../lib/zalo-rich-text-draft"
 import type { ZaloComposerContent } from "../schema/mutation"
+import EmojiPicker from "./emoji-picker"
 
 const marks = [
   { name: "bold", label: "dynamicImages.editor.bold", Icon: BoldIcon },
@@ -96,9 +112,44 @@ const extensions = [
     zaloRichTextSizes,
     (style) => `font-size: ${style.slice(2)}px`,
   ),
+  Extension.create({
+    name: "zaloEmojiArtwork",
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          props: {
+            decorations: ({ doc }) => {
+              const artwork: Decoration[] = []
+              doc.descendants((node, position) => {
+                if (!node.isTextblock) {
+                  return true
+                }
+                const text = node.textBetween(0, node.content.size, "\n", "\n")
+                for (const { alias, index, raw } of findZaloEmoji(text)) {
+                  const start = position + index + 1
+                  artwork.push(
+                    Decoration.inline(start, start + raw.length, {
+                      class: "zalo-chat-emoji",
+                      style: `--zalo-emoji-position:${zaloEmojiPosition(alias)}`,
+                    }),
+                  )
+                }
+                return false
+              })
+              return DecorationSet.create(doc, artwork)
+            },
+          },
+        }),
+      ]
+    },
+  }),
 ]
 
-export type ZaloComposerDraft = { text: string; mentions: ZaloMentionRange[] }
+export type ZaloComposerDraft = {
+  text: string
+  mentions: ZaloMentionRange[]
+  selection?: { start: number; end: number }
+}
 
 export function ZaloRichTextComposer({
   draft,
@@ -106,7 +157,7 @@ export function ZaloRichTextComposer({
   onSend,
 }: {
   draft: ZaloComposerDraft
-  onCancel: () => void
+  onCancel: (draft: ZaloComposerDraft) => void
   onSend: (content: ZaloComposerContent, consumedDraft: string) => boolean
 }) {
   const t = useTranslations()
@@ -125,6 +176,17 @@ export function ZaloRichTextComposer({
           "min-h-24 max-h-48 overflow-y-auto rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring whitespace-pre-wrap wrap-break-word [&_ol]:list-decimal [&_ul]:list-disc [&_ol]:ps-5 [&_ul]:ps-5",
         role: "textbox",
       },
+    },
+    onCreate: ({ editor: current }) => {
+      const position = (offset: number) =>
+        offset + draft.text.slice(0, offset).split("\n").length
+      if (draft.selection) {
+        current.commands.setTextSelection({
+          from: position(draft.selection.start),
+          to: position(draft.selection.end),
+        })
+      }
+      current.view.focus()
     },
     onUpdate: ({ editor: current }) => {
       const { text } = readZaloRichTextDocument(current.getJSON())
@@ -152,6 +214,8 @@ export function ZaloRichTextComposer({
         .map(({ name }) => name),
       activeColor: current?.getAttributes("zaloColor").style,
       activeSize: current?.getAttributes("zaloSize").style,
+      canUndo: current?.can().undo(),
+      canRedo: current?.can().redo(),
     }),
   })
 
@@ -185,6 +249,43 @@ export function ZaloRichTextComposer({
         aria-label={t("miniApps.components.RichText")}
         className="flex min-w-0 flex-wrap items-center gap-1"
       >
+        <EmojiPicker
+          onSelectEmoji={(alias) => {
+            if (!editor) {
+              return
+            }
+            const { $from, $to } = editor.state.selection
+            const text = insertZaloEmojiAlias(
+              alias,
+              $from.parent.textBetween(0, $from.parentOffset),
+              $to.parent.textBetween($to.parentOffset, $to.parent.content.size),
+            )
+            editor.chain().focus().insertContent({ type: "text", text }).run()
+          }}
+          zaloAccount
+        />
+        <Button
+          aria-label={t("actions.undo")}
+          disabled={!formatting?.canUndo}
+          onClick={() => editor?.chain().focus().undo().run()}
+          onMouseDown={(event) => event.preventDefault()}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          <Undo2Icon aria-hidden />
+        </Button>
+        <Button
+          aria-label={t("actions.redo")}
+          disabled={!formatting?.canRedo}
+          onClick={() => editor?.chain().focus().redo().run()}
+          onMouseDown={(event) => event.preventDefault()}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          <Redo2Icon aria-hidden />
+        </Button>
         {marks.map(({ name, label, Icon }) => (
           <Button
             aria-label={t(label)}
@@ -301,7 +402,12 @@ export function ZaloRichTextComposer({
             <option value={2}>{t("zaloAccount.composer.urgent")}</option>
           </select>
         </Label>
-        <Button onClick={onCancel} size="sm" type="button" variant="ghost">
+        <Button
+          onClick={() => onCancel(draftRef.current)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
           {t("actions.cancel")}
         </Button>
         <Button disabled={!editor} onClick={submit} size="sm" type="button">

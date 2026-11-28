@@ -177,6 +177,15 @@ export const zaloAccountUserProfileRepository = {
       )
       .limit(input.limit)
   },
+  async findMany(input: Scope & { uids: string[] }) {
+    if (input.uids.length === 0) {
+      return []
+    }
+    return await db
+      .select()
+      .from(profile)
+      .where(and(scoped(input), inArray(profile.providerUid, input.uids)))
+  },
   async find(input: Scope & { providerUid: string }) {
     return (
       (

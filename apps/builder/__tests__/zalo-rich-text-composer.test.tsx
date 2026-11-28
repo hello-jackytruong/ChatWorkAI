@@ -19,6 +19,9 @@ vi.mock("@/features/media-library/components/media-library-trigger", () => ({
 vi.mock("@/features/messages/components/zalo-sticker-picker", () => ({
   ZaloStickerPicker: () => null,
 }))
+vi.mock("@/features/messages/components/zalo-contact-card-picker", () => ({
+  ZaloContactCardPicker: () => null,
+}))
 vi.mock("@/features/messages/components/zalo-voice-recorder", () => ({
   ZaloVoiceRecorder: () => null,
 }))
@@ -36,6 +39,11 @@ let client: QueryClient
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () => document.body.getClientRects()
+    Range.prototype.getBoundingClientRect = () =>
+      document.body.getBoundingClientRect()
+  }
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -55,29 +63,38 @@ const button = (label: string) =>
       candidate.getAttribute("aria-label") === label,
   )
 
-test("opens a Zalo rich draft and sends only the selected UTF-16 range while preserving mentions", async () => {
+test("formats the selected UTF-16 range in the main editor and preserves mentions through undo, redo and send", async () => {
   const send = vi.fn(() => true)
-  await act(async () =>
-    root.render(
+  const editorSlot = document.createElement("div")
+  host.append(editorSlot)
+  const composerActions = document.createElement("div")
+  host.append(composerActions)
+  const actionRoot = createRoot(composerActions)
+  await act(() => {
+    actionRoot.render(
       <QueryClientProvider client={client}>
         <ZaloComposer
           conversationId="2"
           draft={initialDraft}
+          editorSlot={editorSlot}
+          getSelection={() => ({ start: 5, end: 7 })}
           inboxId="3"
           onSend={send}
           workspaceId="1"
         />
       </QueryClientProvider>,
-    ),
-  )
+    )
+  })
   const richTextLabel = "miniApps.components.RichText"
   await vi.waitFor(() => expect(button(richTextLabel)).toBeDefined())
+  expect(host.querySelector('[contenteditable="true"]')).toBeNull()
   await act(async () => button(richTextLabel)?.click())
 
   await vi.waitFor(() => {
     expect(host.querySelector('[contenteditable="true"]')).not.toBeNull()
   })
   const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')
+  expect(editorSlot.contains(editor)).toBe(true)
   const textNode = editor?.querySelector("p")?.firstChild
   expect(textNode?.textContent).toBe(initialDraft.text)
   if (!(editor && textNode)) {
@@ -97,6 +114,10 @@ test("opens a Zalo rich draft and sends only the selected UTF-16 range while pre
   await vi.waitFor(() => expect(button(bold)?.disabled).toBe(false))
   await act(async () => button(bold)?.click())
   expect(editor.querySelector("strong")?.textContent).toBe("🙂")
+  await act(async () => button("actions.undo")?.click())
+  expect(editor.querySelector("strong")).toBeNull()
+  await act(async () => button("actions.redo")?.click())
+  expect(editor.querySelector("strong")?.textContent).toBe("🙂")
 
   await act(async () => button("actions.send")?.click())
   expect(send).toHaveBeenCalledWith(
@@ -111,6 +132,7 @@ test("opens a Zalo rich draft and sends only the selected UTF-16 range while pre
     },
     initialDraft.text,
   )
+  act(() => actionRoot.unmount())
 })
 
 test("keeps overlapping styles and native list lines in plain-text order", () => {

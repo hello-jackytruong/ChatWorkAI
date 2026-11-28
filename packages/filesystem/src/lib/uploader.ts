@@ -203,14 +203,18 @@ export class Uploader {
     }
   }
 
-  async copyObject(sourcePath: string, destinationPath: string) {
+  async copyObject(
+    sourcePath: string,
+    destinationPath: string,
+    requestOptions?: { abortSignal?: AbortSignal },
+  ) {
     const command = new CopyObjectCommand({
       Bucket: env.S3_BUCKET,
       Key: destinationPath,
       CopySource: buildCopySource(sourcePath, env.S3_BUCKET, env.S3_ENDPOINT),
     })
 
-    return await this.#client.send(command)
+    return await this.#client.send(command, requestOptions)
   }
 
   async deleteObject(

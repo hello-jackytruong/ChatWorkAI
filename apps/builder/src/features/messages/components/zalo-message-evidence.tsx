@@ -47,9 +47,11 @@ export function ZaloMessageEvidence({
   attributes,
   message,
   activity,
+  showDelivery = true,
 }: {
   attributes: unknown
   activity?: ZaloMessageActivity
+  showDelivery?: boolean
   message?: {
     id: string
     workspaceId: string
@@ -97,8 +99,11 @@ export function ZaloMessageEvidence({
     label = "acceptedWithoutId"
   }
   const direct =
-    activity?.threadType === "user" && activity.outgoing ? activity : null
-  let statusLabel = label ? t(label) : null
+    showDelivery && activity?.threadType === "user" && activity.outgoing
+      ? activity
+      : null
+  let statusLabel =
+    label && (showDelivery || label !== "applied") ? t(label) : null
   if (direct?.receipt?.seen) {
     statusLabel = tActivity("seen")
   } else if (direct?.receipt?.delivered) {
@@ -113,7 +118,13 @@ export function ZaloMessageEvidence({
       )}
       {statusLabel && <span role="status">{statusLabel}</span>}
       {attempt?.errorInfo && <span>{t("safeFailure")}</span>}
-      {activity && <ZaloMessageActivityControls activity={activity} />}
+      {activity && (
+        <ZaloMessageActivityControls
+          activity={
+            showDelivery ? activity : { ...activity, receipt: undefined }
+          }
+        />
+      )}
     </div>
   )
 }

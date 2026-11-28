@@ -26,6 +26,7 @@ import {
   useZaloGroupInbox,
 } from "../queries/use-group-inbox"
 import { ZaloGroupAdministrationSheet } from "./zalo-group-administration-sheet"
+import { ZaloGroupAvatar } from "./zalo-group-avatar"
 import { ZaloGroupInboxRoster } from "./zalo-group-inbox-roster"
 import { ZaloTagOrigin } from "./zalo-tag-origin"
 
@@ -75,12 +76,19 @@ export function ZaloGroupPanel({
   return (
     <section className="flex flex-col gap-3 p-4">
       <div className="flex min-w-0 items-center gap-3">
-        <Avatar className="size-10">
-          {group?.avatarUrl && <AvatarImage alt="" src={group.avatarUrl} />}
-          <AvatarFallback>
-            <UsersRoundIcon aria-hidden="true" className="size-5" />
-          </AvatarFallback>
-        </Avatar>
+        {group?.accessible && query.data?.rosterVersion && !group.avatarUrl ? (
+          <ZaloGroupAvatar
+            group={{ ...audience, conversationId }}
+            workspaceId={workspaceId}
+          />
+        ) : (
+          <Avatar className="size-10">
+            {group?.avatarUrl && <AvatarImage alt="" src={group.avatarUrl} />}
+            <AvatarFallback>
+              <UsersRoundIcon aria-hidden="true" className="size-5" />
+            </AvatarFallback>
+          </Avatar>
+        )}
         <div className="min-w-0">
           <h3 className="wrap-break-word font-medium">{name}</h3>
           {count !== undefined && (

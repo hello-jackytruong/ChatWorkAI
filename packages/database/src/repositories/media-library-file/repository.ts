@@ -20,8 +20,31 @@ export type MediaLibraryFileFolderCount = {
 }
 
 export const mediaLibraryFileRepository = {
-  async findByPath(input: { workspaceId: string; path: string }) {
-    const [file] = await db
+  async hasPathPrefix(workspaceId: string, prefix: string) {
+    const [row] = await db
+      .select({ id: mediaLibraryFileModel.id })
+      .from(mediaLibraryFileModel)
+      .where(
+        and(
+          eq(mediaLibraryFileModel.workspaceId, workspaceId),
+          sql`${mediaLibraryFileModel.path} like ${`${prefix}%`}`,
+        ),
+      )
+      .limit(1)
+    return Boolean(row)
+  },
+
+  async lockPath(path: string, tx: DatabaseClient) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`media-library:${path}`}, 0))`,
+    )
+  },
+
+  async findByPath(
+    input: { workspaceId: string; path: string },
+    tx: DatabaseClient = db,
+  ) {
+    const [file] = await tx
       .select()
       .from(mediaLibraryFileModel)
       .where(

@@ -63,12 +63,15 @@ export function ConversationFilter({
   const specificInboxOptions = useMemo(
     () =>
       inboxOptions.flatMap((channel) => {
+        if (isZaloAccount && channel.value !== "zaloAccount") {
+          return []
+        }
         const options = inboxes
           .filter((inbox) => inbox.channel === channel.value)
           .map((inbox) => ({ label: inbox.name, value: inbox.id }))
         return options.length > 0 ? [{ heading: channel.label, options }] : []
       }),
-    [inboxes, inboxOptions],
+    [inboxes, inboxOptions, isZaloAccount],
   )
   const contactFilter =
     useWatch({ control, name: "contactFilter" }) ?? EMPTY_CONTACT_FILTER
@@ -144,6 +147,24 @@ export function ConversationFilter({
         option.value === conversationStatuses.enum.slaBreached
       ) || slaTagVisible(option.value),
   )
+  const assigneeFilter = (
+    <ComboboxField
+      emptyText={t("actions.noRecordFound")}
+      label={t("fields.assignedId.label")}
+      name="assignedId"
+      options={contactAssigneeOptions}
+      placeholder={t("actions.pleaseSelect")}
+      required
+    />
+  )
+  const contactFilters = (
+    <ContactListFilterPanel
+      excludeFields={excludedFilterFields}
+      filter={contactFilter}
+      inboxChannel={watchedChannel}
+      onFilterChange={(next) => setValue("contactFilter", next)}
+    />
+  )
 
   return (
     <Popover onOpenChange={setOpen} open={open}>
@@ -165,8 +186,18 @@ export function ConversationFilter({
           </Button>
         }
       />
-      <PopoverContent className="max-h-[min(80dvh,48rem)] w-[min(calc(100vw-2rem),36rem)] overflow-y-auto">
-        <div className="flex flex-col gap-4">
+      <PopoverContent
+        className={
+          isZaloAccount
+            ? "max-h-[80dvh] w-[min(calc(100vw-2rem),24rem)] overflow-y-auto"
+            : "max-h-[min(80dvh,48rem)] w-[min(calc(100vw-2rem),36rem)] overflow-y-auto"
+        }
+      >
+        <div
+          className={
+            isZaloAccount ? "flex flex-col gap-3" : "flex flex-col gap-4"
+          }
+        >
           <SelectField
             label={t("fields.channel.label")}
             name="channel"
@@ -195,15 +226,7 @@ export function ConversationFilter({
             placeholder={t("actions.pleaseSelect")}
           />
 
-          <ComboboxField
-            emptyText={t("actions.noRecordFound")}
-            label={t("fields.assignedId.label")}
-            name="assignedId"
-            options={contactAssigneeOptions}
-            placeholder={t("actions.pleaseSelect")}
-            required
-          />
-
+          {!isZaloAccount && assigneeFilter}
           <MultiSelectField
             label={t("fields.status.label")}
             name="tags"
@@ -212,12 +235,37 @@ export function ConversationFilter({
             required
           />
 
-          <ContactListFilterPanel
-            excludeFields={excludedFilterFields}
-            filter={contactFilter}
-            inboxChannel={watchedChannel}
-            onFilterChange={(next) => setValue("contactFilter", next)}
-          />
+          {isZaloAccount ? (
+            <>
+              <details className="rounded-md border px-2.5 py-2">
+                <summary className="cursor-pointer font-medium text-sm">
+                  {t("actions.more")}
+                </summary>
+                <div className="mt-3 flex flex-col gap-3">
+                  {assigneeFilter}
+                  {contactFilters}
+                </div>
+              </details>
+              <Button
+                className="self-end"
+                onClick={() => {
+                  setValue("channel", "omnichannel")
+                  setValue("zaloConversationKind", undefined)
+                  setValue("assignedId", "all")
+                  setValue("inboxIds", [])
+                  setValue("tags", [])
+                  setValue("contactFilter", EMPTY_CONTACT_FILTER)
+                }}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {t("actions.clear")}
+              </Button>
+            </>
+          ) : (
+            contactFilters
+          )}
         </div>
       </PopoverContent>
     </Popover>

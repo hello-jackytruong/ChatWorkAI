@@ -38,6 +38,23 @@ const groupAvatar = z.strictObject({
     .max(10 * 1024 * 1024)
     .optional(),
 })
+const pollId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+const pollLabel = z.string().trim().min(1).max(200)
+const pollResult = z.strictObject({
+  id: pollId,
+  question: pollLabel,
+  closed: z.boolean(),
+  options: z
+    .array(
+      z.strictObject({
+        id: pollId,
+        label: pollLabel,
+        votes: z.number().int().nonnegative(),
+        selected: z.boolean(),
+      }),
+    )
+    .max(20),
+})
 const providerInvite = { invitedGroupId: providerGroupId }
 
 export const zaloAccountGroupManagementOperationSchema = z.discriminatedUnion(
@@ -70,6 +87,29 @@ export const zaloAccountGroupManagementOperationSchema = z.discriminatedUnion(
       ...providerInvite,
       blockFutureInvite: z.boolean().optional(),
     }),
+    z.strictObject({
+      kind: z.literal("createPoll"),
+      question: pollLabel,
+      options: z
+        .array(pollLabel)
+        .min(2)
+        .max(20)
+        .refine((items) => new Set(items).size === items.length),
+      multiple: z.boolean().optional(),
+      anonymous: z.boolean().optional(),
+    }),
+    z.strictObject({ kind: z.literal("listPolls") }),
+    z.strictObject({ kind: z.literal("getPollDetail"), pollId }),
+    z.strictObject({
+      kind: z.literal("votePoll"),
+      pollId,
+      optionIds: z
+        .array(pollId)
+        .max(20)
+        .refine((items) => new Set(items).size === items.length),
+    }),
+    z.strictObject({ kind: z.literal("lockPoll"), pollId }),
+    z.strictObject({ kind: z.literal("sharePoll"), pollId }),
     z.strictObject({ kind: z.literal("changeGroupName"), name }),
     z.strictObject({
       kind: z.literal("changeGroupAvatar"),
@@ -119,6 +159,8 @@ type GroupOperationKind = ZaloAccountGroupManagementOperation["kind"]
 type OperationKind = Pick<ZaloAccountGroupManagementOperation, "kind">
 
 const readKinds = new Set<GroupOperationKind>([
+  "listPolls",
+  "getPollDetail",
   "getGroupLinkInfo",
   "getGroupInviteBoxList",
   "getGroupInviteBoxInfo",
@@ -143,6 +185,8 @@ const ownerKinds = new Set<GroupOperationKind>([
   "upgradeGroupToCommunity",
 ])
 const confirmKinds = new Set<GroupOperationKind>([
+  "lockPoll",
+  "sharePoll",
   "changeGroupOwner",
   "leaveGroup",
   "disperseGroup",
@@ -164,7 +208,15 @@ export function groupManagementRequiredRole(
   if (!isZaloAccountGroupManagementScoped(operation)) {
     return "account"
   }
-  if (operation.kind === "leaveGroup") {
+  if (
+    [
+      "leaveGroup",
+      "listPolls",
+      "getPollDetail",
+      "votePoll",
+      "sharePoll",
+    ].includes(operation.kind)
+  ) {
     return "member"
   }
   return ownerKinds.has(operation.kind) ? "owner" : "deputy"
@@ -240,6 +292,8 @@ export const zaloAccountGroupManagementResultSchema = z.strictObject({
   nextPage: z.number().int().min(1).max(1000).optional(),
   nextOffset: z.number().int().min(1).max(5000).optional(),
   complete: z.boolean().optional(),
+  poll: pollResult.optional(),
+  polls: z.array(pollResult).max(20).optional(),
   link: zaloAccountGroupInviteLinkSchema.optional(),
   linkEnabled: z.boolean().optional(),
   expiresAt: z.iso.datetime().optional(),

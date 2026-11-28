@@ -6,9 +6,8 @@ import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { Skeleton } from "@chatbotx.io/ui/components/ui/skeleton"
 import { cn } from "@chatbotx.io/ui/lib/utils"
 import { createId } from "@chatbotx.io/utils"
-import { format, isSameDay } from "date-fns"
 import { ArrowDownIcon, ReplyIcon } from "lucide-react"
-import { useLocale, useTranslations } from "next-intl"
+import { useLocale, useTimeZone, useTranslations } from "next-intl"
 import { useAction } from "next-safe-action/hooks"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -19,6 +18,8 @@ import {
 } from "react-virtuoso"
 import { toast } from "sonner"
 import { contactDisplayName } from "@/features/contacts/lib/contact-display-name"
+import { saveZaloImagesToMediaLibraryAction } from "@/features/media-library/actions/create-file.action"
+import { ZALO_LIBRARY_SAVE_BATCH_SIZE } from "@/features/media-library/schema/zalo-images"
 import { TranslatedMessage } from "@/features/translation/components/translated-message"
 import { useRequestTranslations } from "@/features/translation/hooks/use-request-translations"
 import { useZaloInspectPermission } from "@/features/zalo-accounts/components/zalo-inspect-permission"
@@ -40,6 +41,7 @@ import {
   getZaloMessageActivityThread,
   providerMessageIdForZaloActivity,
 } from "../zalo-accounts/lib/message-activity"
+import { useZaloGroupIdentities } from "../zalo-accounts/queries/use-group-identities"
 import { useZaloMessageState } from "../zalo-accounts/queries/use-group-message-state"
 import { changeMessageAttributesAction } from "./actions/change-message-attributes.action"
 import { deleteMessageAction } from "./actions/delete-message.action"
@@ -50,6 +52,7 @@ import { ZaloAccountMessageActions } from "./components/zalo-account-message-act
 import { ZaloAccountSavedContentDialog } from "./components/zalo-account-saved-content-dialog"
 import { ZaloAlbumBubble } from "./components/zalo-album-bubble"
 import { ZaloForwardDialog } from "./components/zalo-forward-dialog"
+import type { SaveZaloGalleryImages } from "./components/zalo-image-gallery"
 import {
   ReactionPicker,
   type ZaloMessageActivity,
@@ -78,9 +81,19 @@ export function MessageList({
   const workspaceId = useWorkspaceId()
   const t = useTranslations()
   const locale = useLocale()
+  const timeZone = useTimeZone()
   const dateFormatter = useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
-    [locale],
+    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone }),
+    [locale, timeZone],
+  )
+  const timestampFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone,
+      }),
+    [locale, timeZone],
   )
 
   const {
@@ -125,6 +138,29 @@ export function MessageList({
   const rows = useMemo(
     () => buildZaloConversationRows(messages, zaloInboxes),
     [messages, zaloInboxes],
+  )
+  // The initial page starts at the latest message. Additional pages prepend
+  // history, and a delayed provider event can append with an older timestamp.
+  const latestOutgoing = useMemo(
+    () =>
+      messages.reduce<MessageResourceWithRelations | undefined>(
+        (latest, message) => {
+          if (
+            message.conversationId !== activeConversationId ||
+            !zaloInboxes.has(message.contactInboxId) ||
+            message.messageType !== "outgoing" ||
+            message.type !== "message"
+          ) {
+            return latest
+          }
+          return !latest ||
+            new Date(message.createdAt) >= new Date(latest.createdAt)
+            ? message
+            : latest
+        },
+        undefined,
+      ),
+    [activeConversationId, messages, zaloInboxes],
   )
   const rowIndexByMessage = useMemo(
     () =>
@@ -213,6 +249,38 @@ export function MessageList({
     providerMessageIdForZaloActivity(message, activityThread)
       ? groupProfileScope
       : undefined
+  const saveGalleryImagesFor = (
+    message: MessageResourceWithRelations,
+  ): SaveZaloGalleryImages | undefined => {
+    const account = parseZaloAccountSourceId(message.sourceId)
+    if (!(account && zaloInboxes.has(message.contactInboxId))) {
+      return
+    }
+    return async (images) => {
+      const results: Awaited<ReturnType<SaveZaloGalleryImages>> = []
+      for (
+        let offset = 0;
+        offset < images.length;
+        offset += ZALO_LIBRARY_SAVE_BATCH_SIZE
+      ) {
+        const batch = images.slice(
+          offset,
+          offset + ZALO_LIBRARY_SAVE_BATCH_SIZE,
+        )
+        try {
+          const saved = await saveZaloImagesToMediaLibraryAction(workspaceId, {
+            accountId: account.accountId,
+            conversationId: message.conversationId,
+            images: batch,
+          })
+          results.push(...(saved?.data ?? []))
+        } catch {
+          // Earlier batches stay successful; the gallery can retry this batch's images.
+        }
+      }
+      return results
+    }
+  }
   const activeZaloAccountId =
     activeInbox?.channel === "zaloAccount"
       ? (groupAudience?.accountId ??
@@ -236,6 +304,39 @@ export function MessageList({
       ? (visibleProviderIds?.ids ?? [])
       : [],
   )
+  const visibleMessages =
+    visibleProviderIds?.conversationId === activeConversationId
+      ? new Set(visibleProviderIds?.ids)
+      : new Set<string>()
+  const senderIdentities = useZaloGroupIdentities(
+    workspaceId,
+    groupAudience && groupProfileScope
+      ? { ...groupAudience, conversationId: groupProfileScope.conversationId }
+      : undefined,
+    groupAudience && groupProfileScope
+      ? messages.flatMap((message) => {
+          const providerId = providerMessageIdForZaloActivity(
+            message,
+            activityThread,
+          )
+          const sender = getZaloGroupMessage(message.contentAttributes)
+          return providerId &&
+            visibleMessages.has(providerId) &&
+            !message.deletedAt &&
+            sender &&
+            !sender.isSelf &&
+            sender.threadId === groupAudience.providerGroupId
+            ? [
+                {
+                  uid: sender.senderId,
+                  messageId: message.id,
+                  createdAt: new Date(message.createdAt).toISOString(),
+                },
+              ]
+            : []
+        })
+      : [],
+  )
   const actorNames = new Map<string, string>()
   if (activityThread?.group) {
     for (const message of messages) {
@@ -243,10 +344,14 @@ export function MessageList({
       if (
         message.conversationId === activeConversationId &&
         message.contactInboxId === activityThread.contactInboxId &&
-        sender?.threadId === activityThread.group.providerGroupId &&
-        sender.senderName?.trim()
+        sender?.threadId === activityThread.group.providerGroupId
       ) {
-        actorNames.set(sender.senderId, sender.senderName.trim())
+        const name =
+          senderIdentities.get(sender.senderId)?.name ??
+          sender.senderName?.trim()
+        if (name) {
+          actorNames.set(sender.senderId, name)
+        }
       }
     }
   } else if (activityThread?.directProviderUid) {
@@ -256,10 +361,41 @@ export function MessageList({
     }
   }
   const senderFor = (message: MessageResourceWithRelations | undefined) => {
-    if (
-      !(message && zaloInboxes.has(message.contactInboxId)) ||
-      message.messageType !== "incoming"
-    ) {
+    if (!(message && zaloInboxes.has(message.contactInboxId))) {
+      return
+    }
+    const unknown = t("zaloAccount.activity.unknownActor")
+    const provider = getZaloAccountAttributes(message.contentAttributes)
+    const directName =
+      provider &&
+      typeof provider === "object" &&
+      "senderName" in provider &&
+      typeof provider.senderName === "string"
+        ? provider.senderName.trim()
+        : undefined
+    if (message.messageType === "outgoing") {
+      const groupSender = getZaloGroupMessage(message.contentAttributes)
+      const providerName = groupSender?.senderName?.trim() || directName
+      return {
+        uid:
+          [
+            message.user?.id,
+            message.senderId,
+            groupSender?.senderId,
+            message.senderType,
+          ].find((value): value is string => typeof value === "string") ??
+          message.id,
+        name:
+          message.user?.name?.trim() ||
+          (message.senderType === "bot" &&
+            t("fields.botCategory.options.bot")) ||
+          providerName ||
+          unknown,
+        avatar: message.user?.image,
+        isGroup: false,
+      }
+    }
+    if (message.messageType !== "incoming") {
       return
     }
     if (groupAudience) {
@@ -269,18 +405,23 @@ export function MessageList({
         sender.isSelf ||
         sender.threadId !== groupAudience.providerGroupId
       ) {
-        return
+        return { uid: message.id, name: unknown, isGroup: false }
       }
       return {
         uid: sender.senderId,
-        name: sender.senderName || actorNames.get(sender.senderId),
+        name:
+          senderIdentities.get(sender.senderId)?.name ||
+          sender.senderName?.trim() ||
+          actorNames.get(sender.senderId) ||
+          unknown,
+        avatar: senderIdentities.get(sender.senderId)?.avatarUrl,
         isGroup: true,
       }
     }
     const contact = message.contact ?? currentConversation?.contact
     return {
       uid: activityThread?.directProviderUid ?? message.contactInboxId,
-      name: contactDisplayName(contact) || undefined,
+      name: directName || contactDisplayName(contact) || unknown,
       avatar: contact?.avatar,
       isGroup: false,
     }
@@ -695,35 +836,30 @@ export function MessageList({
       candidate?.conversationId === message.conversationId
         ? candidate
         : undefined
-    const author =
-      original && !zaloMessageLabel(original)
-        ? {
-            name:
-              getZaloGroupMessage(original.contentAttributes)?.senderName ||
-              original.user?.name ||
-              contactDisplayName(original.contact) ||
-              undefined,
-            avatar:
-              original.user?.image ||
-              (source.threadType === "user"
-                ? original.contact?.avatar
-                : undefined) ||
-              undefined,
-          }
-        : undefined
+    const unavailable =
+      original && (zaloMessageLabel(original) || original.deletedAt)
+    const sender = unavailable ? undefined : senderFor(original)
     return {
-      zaloQuoteAuthor: author,
-      onOpenZaloQuote: () => {
-        if (original && highlightMessage(original)) {
-          return
-        }
-        setQuoteDialog({
-          accountId: source.accountId,
-          contactInboxId: message.contactInboxId,
-          conversationId: message.conversationId,
-          quote,
-        })
+      zaloQuoteAuthor: sender && {
+        name: sender.name,
+        avatar: sender.avatar ?? undefined,
       },
+      zaloQuoteUnavailable: unavailable
+        ? zaloMessageLabel(original) || ("recalled" as const)
+        : undefined,
+      onOpenZaloQuote: unavailable
+        ? undefined
+        : () => {
+            if (original && highlightMessage(original)) {
+              return
+            }
+            setQuoteDialog({
+              accountId: source.accountId,
+              contactInboxId: message.contactInboxId,
+              conversationId: message.conversationId,
+              quote,
+            })
+          },
     }
   }
 
@@ -734,7 +870,7 @@ export function MessageList({
     <div
       className={cn(
         "relative flex min-h-0 flex-1 flex-col px-3",
-        activeChannel === "zaloAccount" && "border-y bg-muted/40",
+        activeChannel === "zaloAccount" && "border-y bg-muted dark:bg-muted/45",
       )}
     >
       {timelineSlot &&
@@ -807,12 +943,16 @@ export function MessageList({
           const rowIndex = rowIndexByMessage.get(message.id) ?? 0
           const previous = rows[rowIndex - 1]?.items[0]
           const next = rows[rowIndex + 1]?.items[0]
-          const createdAt = isZalo ? new Date(message.createdAt) : undefined
+          const instant = isZalo ? new Date(message.createdAt) : undefined
+          const createdAt =
+            instant && !Number.isNaN(instant.getTime()) ? instant : undefined
+          const day = createdAt && dateFormatter.format(createdAt)
           const sameDay = (other?: MessageResourceWithRelations) =>
             Boolean(
-              createdAt &&
+              day &&
                 other &&
-                isSameDay(createdAt, new Date(other.createdAt)),
+                !Number.isNaN(new Date(other.createdAt).getTime()) &&
+                dateFormatter.format(new Date(other.createdAt)) === day,
             )
           const sender = row.items.map(senderFor).find(Boolean)
           const sameSender = (other?: MessageResourceWithRelations) =>
@@ -820,14 +960,28 @@ export function MessageList({
               other &&
                 message.contactInboxId === other.contactInboxId &&
                 message.messageType === other.messageType &&
-                (message.messageType === "outgoing" ||
-                  (sender && senderFor(other)?.uid === sender.uid)),
+                sender &&
+                senderFor(other)?.uid === sender.uid,
             )
+          const lastAt = row.album
+            ? new Date(
+                Math.max(
+                  ...row.items.map((item) =>
+                    new Date(item.createdAt).getTime(),
+                  ),
+                ),
+              )
+            : createdAt
           const presentation: ZaloInboxPresentation | undefined = isZalo
             ? {
                 sender,
                 groupStart: !(sameDay(previous) && sameSender(previous)),
                 groupEnd: !(sameDay(next) && sameSender(next)),
+                showDelivery: latestOutgoing === message,
+                timestamp:
+                  lastAt && !Number.isNaN(lastAt.getTime())
+                    ? timestampFormatter.format(lastAt)
+                    : undefined,
               }
             : undefined
           const renderEvidence = (item: MessageResourceWithRelations) => {
@@ -839,23 +993,22 @@ export function MessageList({
                 }
                 attributes={item.contentAttributes}
                 message={item}
+                showDelivery={latestOutgoing === item}
               />
             )
           }
           const activity = activityFor(message)
           return (
             <>
-              {createdAt &&
-                !Number.isNaN(createdAt.getTime()) &&
-                !sameDay(previous) && (
-                  <time
-                    className="mx-auto my-2 block w-fit rounded-full border bg-background px-2 py-0.5 text-muted-foreground text-xs"
-                    dateTime={format(createdAt, "yyyy-MM-dd")}
-                    suppressHydrationWarning
-                  >
-                    {dateFormatter.format(createdAt)}
-                  </time>
-                )}
+              {createdAt && !sameDay(previous) && (
+                <time
+                  className="mx-auto my-2 block w-fit rounded-full border bg-background px-2 py-0.5 text-muted-foreground text-xs"
+                  dateTime={createdAt.toISOString()}
+                  suppressHydrationWarning
+                >
+                  {day}
+                </time>
+              )}
               {row.album ? (
                 <div className={presentation?.groupEnd ? "pb-2.5" : "pb-1"}>
                   <ZaloAlbumBubble
@@ -866,6 +1019,7 @@ export function MessageList({
                     profileScope={groupProfileFor(message)}
                     renderActions={renderZaloActions}
                     renderEvidence={renderEvidence}
+                    saveImages={saveGalleryImagesFor(message)}
                   />
                 </div>
               ) : (
@@ -909,6 +1063,7 @@ export function MessageList({
                           <ResendMessageButton message={failed} />
                         )}
                         renderZaloActions={renderZaloActions}
+                        saveZaloImages={saveGalleryImagesFor(message)}
                         translation={translation}
                         zaloAccount={isZalo}
                         {...quoteProps(message)}

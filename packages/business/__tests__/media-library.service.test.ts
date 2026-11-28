@@ -7,6 +7,13 @@ const mocks = vi.hoisted(() => ({
   deleteFolderById: vi.fn(),
   createFile: vi.fn(),
   findById: vi.fn(),
+  findByPath: vi.fn(),
+  lockPath: vi.fn(),
+  withTargetLock: vi.fn(),
+  copyObject: vi.fn(),
+  resolveTarget: vi.fn(),
+  isResolvedMessageOrdinarilyVisible: vi.fn(),
+  archive: vi.fn(),
   deleteFileById: vi.fn(),
   setFavourite: vi.fn(),
   listByWorkspace: vi.fn(),
@@ -34,12 +41,16 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
     deleteByFolder: mocks.deleteByFolder,
     create: mocks.createFile,
     findById: mocks.findById,
+    findByPath: mocks.findByPath,
+    lockPath: mocks.lockPath,
     deleteById: mocks.deleteFileById,
     setFavourite: mocks.setFavourite,
     countByFolder: mocks.countByFolder,
     moveToFolder: mocks.moveToFolder,
     touchLastAccessedAt: mocks.touchLastAccessedAt,
   },
+  zaloAccountMediaRepository: { list: mocks.archive },
+  zaloAccountMessageRecallRepository: { withTargetLock: mocks.withTargetLock },
   mediaLibraryFolderRepository: {
     deleteById: mocks.deleteFolderById,
     listByWorkspace: mocks.listByWorkspace,
@@ -51,6 +62,7 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
 vi.mock("@chatbotx.io/filesystem", () => ({
   uploader: {
     deleteObject: mocks.deleteObject,
+    copyObject: mocks.copyObject,
     getPresignedUpload: mocks.getPresignedUpload,
   },
 }))
@@ -69,6 +81,14 @@ vi.mock("../src/logger", () => ({
 
 vi.mock("../src/platform/settings", () => ({
   resolveTenantSettings: mocks.resolveTenantSettings,
+}))
+
+vi.mock("../src/zalo-account/message-recall.service", () => ({
+  zaloAccountMessageRecallService: {
+    resolveTarget: mocks.resolveTarget,
+    isResolvedMessageOrdinarilyVisible:
+      mocks.isResolvedMessageOrdinarilyVisible,
+  },
 }))
 
 vi.mock("../src/file/service", () => ({
@@ -527,5 +547,178 @@ describe("mediaLibraryService.recordFileAccess", () => {
       workspaceId: "ws-1",
       fileId: "file-1",
     })
+  })
+})
+
+describe("mediaLibraryService.saveZaloImages", () => {
+  const createdAt = new Date("2026-04-17T10:30:00Z")
+  const workspaceId = "ws-1"
+  const accountId = "za-1"
+  const conversationId = "c-1"
+  const target = { messageId: "m-1", attachmentId: "a-1", createdAt }
+  const second = { ...target, attachmentId: "a-2" }
+  const archivePath = `workspace/${workspaceId}/zalo-account/${accountId}/first.jpg`
+  const secondPath = `public/space/${workspaceId}/upload/second.jpg`
+
+  beforeEach(() => {
+    mocks.resolveTarget.mockResolvedValue({
+      target: { workspaceId, accountId, providerMessageId: "provider-1" },
+      message: {
+        id: target.messageId,
+        attachments: [
+          {
+            ...target,
+            id: target.attachmentId,
+            fileType: "image",
+            workspaceId,
+            conversationId,
+            messageCreatedAt: createdAt,
+            mimeType: "image/jpeg",
+            size: 1024,
+            originPath: "https://example.test/first.jpg",
+          },
+          {
+            ...second,
+            id: second.attachmentId,
+            fileType: "image",
+            workspaceId,
+            conversationId,
+            messageCreatedAt: createdAt,
+            mimeType: "image/jpeg",
+            size: 2048,
+            originPath: secondPath,
+          },
+        ],
+      },
+    })
+    mocks.archive.mockImplementation(
+      async ({ attachmentIds }: { attachmentIds: string[] }) =>
+        attachmentIds.includes(target.attachmentId)
+          ? [
+              {
+                reference: { role: "original", messageCreatedAt: createdAt },
+                asset: {
+                  kind: "image",
+                  state: "stored",
+                  deletionPhase: "active",
+                  mimeType: "image/jpeg",
+                  objectKey: archivePath,
+                },
+              },
+            ]
+          : [],
+    )
+    mocks.isResolvedMessageOrdinarilyVisible.mockResolvedValue(true)
+    mocks.withTargetLock.mockImplementation(async (_target, fn) => fn({}))
+    mocks.findByPath.mockResolvedValue(null)
+    mocks.createFile.mockImplementation(async (file) => file)
+  })
+
+  test("deduplicates a repeated save and keeps the library and Inbox objects independent", async () => {
+    const objects = new Set([archivePath, secondPath])
+    mocks.copyObject.mockImplementation((source, destination) => {
+      expect(objects.has(source)).toBe(true)
+      objects.add(destination)
+    })
+    mocks.deleteObject.mockImplementation(async (path) => objects.delete(path))
+    const input = {
+      workspaceId,
+      accountId,
+      conversationId,
+      images: [target, target],
+    }
+    const [item] = await mediaLibraryService.saveZaloImages(input)
+    expect(item).toMatchObject({ status: "saved", fileId: "id-1" })
+    expect(mocks.copyObject).toHaveBeenCalledTimes(1)
+
+    const destination = mocks.copyObject.mock.calls[0][1] as string
+    expect(
+      destination.startsWith("public/space/ws-1/media-library/zalo-inbox/"),
+    ).toBe(true)
+    mocks.findByPath.mockResolvedValue({ id: item.fileId, path: destination })
+    await expect(mediaLibraryService.saveZaloImages(input)).resolves.toEqual([
+      { ...target, status: "alreadySaved", fileId: "id-1" },
+    ])
+    expect(mocks.copyObject).toHaveBeenCalledTimes(1)
+
+    mocks.findById.mockResolvedValue({ id: item.fileId, path: destination })
+    await mediaLibraryService.deleteFile({ workspaceId, fileId: "id-1" })
+    expect(objects.has(archivePath)).toBe(true)
+    expect(objects.has(destination)).toBe(false)
+
+    mocks.findByPath.mockResolvedValue(null)
+    await mediaLibraryService.saveZaloImages(input)
+    objects.delete(archivePath)
+    expect(objects.has(destination)).toBe(true)
+  })
+
+  test("deduplicates a saved attachment across the archive path transition", async () => {
+    const input = { workspaceId, accountId, conversationId, images: [second] }
+    await mediaLibraryService.saveZaloImages(input)
+    const destination = mocks.copyObject.mock.calls[0][1]
+    mocks.archive.mockResolvedValueOnce([
+      {
+        reference: { role: "original", messageCreatedAt: createdAt },
+        asset: {
+          kind: "image",
+          state: "stored",
+          deletionPhase: "active",
+          mimeType: "image/jpeg",
+          objectKey: archivePath,
+        },
+      },
+    ])
+    mocks.findByPath.mockImplementation(async ({ path }) =>
+      path === destination ? { id: "id-1", path } : null,
+    )
+
+    await expect(
+      mediaLibraryService.saveZaloImages(input),
+    ).resolves.toMatchObject([{ status: "alreadySaved", fileId: "id-1" }])
+    expect(mocks.copyObject).toHaveBeenCalledTimes(1)
+  })
+
+  test("preserves successful photos when one copy fails and retries only the failed photo", async () => {
+    mocks.copyObject
+      .mockReset()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValue(undefined)
+    const input = {
+      workspaceId,
+      accountId,
+      conversationId,
+      images: [target, second],
+    }
+    await expect(
+      mediaLibraryService.saveZaloImages(input),
+    ).resolves.toMatchObject([
+      { attachmentId: target.attachmentId, status: "failed" },
+      { attachmentId: second.attachmentId, status: "saved" },
+    ])
+    await expect(
+      mediaLibraryService.saveZaloImages({ ...input, images: [target] }),
+    ).resolves.toMatchObject([
+      { attachmentId: target.attachmentId, status: "saved" },
+    ])
+    expect(mocks.copyObject.mock.calls.map(([source]) => source)).toEqual([
+      archivePath,
+      secondPath,
+      archivePath,
+    ])
+  })
+
+  test("rejects missing, cross-scope and recalled attachments before copying", async () => {
+    mocks.isResolvedMessageOrdinarilyVisible.mockResolvedValue(false)
+    const result = await mediaLibraryService.saveZaloImages({
+      workspaceId,
+      accountId,
+      conversationId,
+      images: [target, { ...target, attachmentId: "other-attachment" }],
+    })
+    expect(result.map(({ status }) => status)).toEqual([
+      "unavailable",
+      "unavailable",
+    ])
+    expect(mocks.copyObject).not.toHaveBeenCalled()
   })
 })

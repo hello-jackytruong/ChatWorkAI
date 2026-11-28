@@ -74,6 +74,7 @@ import {
   resumeSendQueue,
   takeWaitingSends,
 } from "../lib/send-queue"
+import { insertZaloEmojiAlias } from "../lib/zalo-emoji"
 import {
   applyZaloMention,
   findZaloMentionQuery,
@@ -96,6 +97,7 @@ import { SendQueueNotice } from "./send-queue-notice"
 import { ThreadControlLockedComposer } from "./thread-control-locked-composer"
 import { ZaloComposer } from "./zalo-composer"
 import { ZaloMentionPicker } from "./zalo-mention-picker"
+import type { ZaloComposerDraft } from "./zalo-rich-text-composer"
 
 const CHANNEL_WINDOW_SECONDS: Record<ChannelType, number> = {
   api: 0,
@@ -131,6 +133,10 @@ export const MessageInput = () => {
   const isTouchDevice = useIsTouchDevice()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileUploadRef = useRef<HTMLInputElement>(null)
+  const [richEditorSlot, setRichEditorSlot] = useState<HTMLDivElement | null>(
+    null,
+  )
+  const [richConversationId, setRichConversationId] = useState<string>()
   const [selectedMediaFiles, setSelectedMediaFiles] = useState<
     SelectedMediaFile[]
   >([])
@@ -172,6 +178,8 @@ export const MessageInput = () => {
 
   const composerInbox = conversation?.contactInboxes[0]
   const channel = composerInbox?.channel
+  const richEditorOpen =
+    channel === "zaloAccount" && richConversationId === conversation?.id
   const groupAudience = getZaloGroupConversation(conversation)
   const typingThread = getZaloMessageActivityThread(conversation, messages)
   const groupInbox = useZaloGroupInbox(
@@ -364,13 +372,22 @@ export const MessageInput = () => {
 
       const text = element.value
       const before = text.slice(0, element.selectionStart)
-      const after = text.slice(element.selectionStart)
+      const after = text.slice(element.selectionEnd)
+      const insertion =
+        channel === "zaloAccount"
+          ? insertZaloEmojiAlias(value, before, after)
+          : value
 
-      form.setValue("text", `${before}${value}${after}`, {
+      form.setValue("text", `${before}${insertion}${after}`, {
         shouldValidate: true,
       })
+      requestAnimationFrame(() => {
+        element.focus()
+        const caret = before.length + insertion.length
+        element.setSelectionRange(caret, caret)
+      })
     },
-    [form],
+    [channel, form],
   )
 
   // Fills the composer with a saved reply: its text replaces the draft and
@@ -451,6 +468,7 @@ export const MessageInput = () => {
       clientId?: string | undefined
       isPrivateReply?: boolean | undefined
       text?: string | undefined
+      zaloAccountAttributes?: Record<string, unknown>
     }): string | undefined => {
       if (!(input.text && input.clientId) || input.isPrivateReply) {
         return
@@ -463,9 +481,12 @@ export const MessageInput = () => {
         updatedAt: new Date(),
         workspaceId: conversation?.workspaceId ?? "",
         sourceId: null,
-        contactInboxId: "",
+        contactInboxId:
+          channel === "zaloAccount" ? (composerInbox?.id ?? "") : "",
         conversationId: conversation?.id ?? "",
-        contentAttributes: null,
+        contentAttributes: input.zaloAccountAttributes
+          ? { zaloAccount: input.zaloAccountAttributes }
+          : null,
         messageType: "outgoing",
         contentType: "text",
         senderType: "user",
@@ -483,6 +504,8 @@ export const MessageInput = () => {
     },
     [
       appendMessage,
+      channel,
+      composerInbox,
       conversation,
       session?.data?.user.id,
       updateConversationViaMessage,
@@ -532,6 +555,22 @@ export const MessageInput = () => {
       const optimisticMessageId = appendOptimistic({
         clientId,
         text: nativeText || caption || t("zaloAccount.evidence.pending"),
+        zaloAccountAttributes: {
+          accountId: typingThread?.accountId ?? composerInbox.inboxId,
+          richSendKind: native?.kind ?? upload?.type,
+          senderName: session?.data?.user.name,
+          ...(native?.kind === "text" &&
+            native.styles?.length && {
+              richContent: {
+                kind: "styledText",
+                spans: native.styles.map(({ st, start, len }) => ({
+                  style: st,
+                  offset: start,
+                  length: len,
+                })),
+              },
+            }),
+        },
       })
       updateSendQueue(conversation.id, (queue) =>
         enqueueSend(queue, {
@@ -550,8 +589,10 @@ export const MessageInput = () => {
       groupSendDisabled,
       isSendLocked,
       replyToMessage,
+      session?.data?.user.name,
       setReplyToMessage,
       t,
+      typingThread?.accountId,
       updateSendQueue,
     ],
   )
@@ -567,6 +608,12 @@ export const MessageInput = () => {
     resetPreview()
     textareaRef.current?.focus()
   }, [form, resetPreview, setReplyToMessage])
+  const returnRichDraft = ({ text, mentions }: ZaloComposerDraft) => {
+    form.setValue("text", text, { shouldDirty: true, shouldValidate: true })
+    setMentionDraft({ text, mentions })
+    setMentionQuery(null)
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }
 
   const chooseMention = (member: ZaloMentionMember) => {
     if (!mentionQuery) {
@@ -950,7 +997,9 @@ export const MessageInput = () => {
           className="flex w-full flex-col"
           onSubmit={async (e) => {
             e.preventDefault()
-            await sendMessage()
+            if (!richEditorOpen) {
+              await sendMessage()
+            }
           }}
         >
           {takeOverOnSend && (
@@ -1052,7 +1101,12 @@ export const MessageInput = () => {
               </Button>
             </div>
           )}
-          <div className="mb-1 w-full px-2.5 py-1">
+          <div
+            className="mb-1 w-full px-2.5 py-1"
+            hidden={!richEditorOpen}
+            ref={setRichEditorSlot}
+          />
+          <div className="mb-1 w-full px-2.5 py-1" hidden={richEditorOpen}>
             <Controller
               control={form.control}
               name="text"
@@ -1128,20 +1182,24 @@ export const MessageInput = () => {
               )}
             />
           </div>
-          {canMention && mentionQuery && groupAudience && conversation && (
-            <ZaloMentionPicker
-              accountId={groupAudience.accountId}
-              conversationId={conversation.id}
-              groupId={groupAudience.groupId}
-              key={conversation.id}
-              onChoose={chooseMention}
-              onDismiss={() => setMentionQuery(null)}
-              query={mentionQuery.query}
-              recent={recentMentionSenders}
-              workspaceId={conversation.workspaceId}
-            />
-          )}
-          {composerTranslation.kind === "active" && (
+          {!richEditorOpen &&
+            canMention &&
+            mentionQuery &&
+            groupAudience &&
+            conversation && (
+              <ZaloMentionPicker
+                accountId={groupAudience.accountId}
+                conversationId={conversation.id}
+                groupId={groupAudience.groupId}
+                key={conversation.id}
+                onChoose={chooseMention}
+                onDismiss={() => setMentionQuery(null)}
+                query={mentionQuery.query}
+                recent={recentMentionSenders}
+                workspaceId={conversation.workspaceId}
+              />
+            )}
+          {!richEditorOpen && composerTranslation.kind === "active" && (
             <ComposerTranslationPreview
               language={composerTranslation.language}
               onEdit={editPreview}
@@ -1183,8 +1241,7 @@ export const MessageInput = () => {
           )}
           {conversation &&
             composerInbox?.channel === "zaloAccount" &&
-            !groupSendDisabled &&
-            !isSendLocked && (
+            (!(groupSendDisabled || isSendLocked) || richEditorOpen) && (
               <ZaloComposer
                 conversationId={conversation.id}
                 draft={{
@@ -1197,8 +1254,23 @@ export const MessageInput = () => {
                       )
                     : [],
                 }}
+                editorSlot={richEditorSlot}
+                getSelection={() => {
+                  const input = textareaRef.current
+                  return (
+                    (input && {
+                      start: input.selectionStart,
+                      end: input.selectionEnd,
+                    }) ||
+                    undefined
+                  )
+                }}
                 inboxId={composerInbox.inboxId}
                 key={`${conversation.id}:${composerInbox.inboxId}`}
+                onReturnDraft={returnRichDraft}
+                onRichTextOpenChange={(open) =>
+                  setRichConversationId(open ? conversation.id : undefined)
+                }
                 onSend={(content, consumedDraft) => {
                   const queued = sendZaloContent(content)
                   if (
@@ -1210,10 +1282,16 @@ export const MessageInput = () => {
                     setMentionDraft({ text: "", mentions: [] })
                     setMentionQuery(null)
                     resetPreview()
-                    textareaRef.current?.focus()
+                    requestAnimationFrame(() => textareaRef.current?.focus())
                   }
                   return queued
                 }}
+                richTextDisabled={
+                  hasFiles ||
+                  composerTranslation.kind === "active" ||
+                  groupSendDisabled ||
+                  isSendLocked
+                }
                 userId={session?.data?.user.id}
                 workspaceId={conversation.workspaceId}
               />
@@ -1236,7 +1314,12 @@ export const MessageInput = () => {
               )}
             </div>
 
-            <div className="message-toolbar flex shrink-0 items-center gap-2">
+            <div
+              className={cn(
+                "message-toolbar shrink-0 items-center gap-2",
+                richEditorOpen ? "hidden" : "flex",
+              )}
+            >
               {!hasFiles && (
                 <InputMenu
                   bypassThreadControlLock={bypassThreadControlLock}

@@ -13,6 +13,7 @@ import { createId } from "@chatbotx.io/utils"
 import { sha256Hex } from "@chatbotx.io/utils/crypto"
 import { conversationService } from "../conversation/service"
 import {
+  ChatbotXException,
   conflictException,
   notFoundException,
   validationException,
@@ -31,6 +32,9 @@ const INGEST_BUDGET_MS = 10_000
 const MAX_ACCOUNT_PEERS = 24
 const MAX_COMPLETED_REQUESTS = 20
 const MAX_INGEST_ROWS = 100
+const AUTO_GROUP_LIMIT = 3
+const AUTO_GROUP_MAX_OFFSET = 60
+const AUTOMATIC_GROUP_HISTORY = "automaticGroupHistory"
 const AUTO_COALESCE_MS = 5 * 60_000
 
 type ScopeInput = {
@@ -61,6 +65,7 @@ type Binding = {
   accountUid: string
   scope: StoredScope
   latest?: ZaloAccountHistoryRun
+  groupCatchup?: ZaloAccountHistoryRun
   group?: Group
 }
 
@@ -148,6 +153,7 @@ async function resolveBinding(
     inboxId: account.inboxId,
     accountUid: account.zaloUid,
     latest: account.operations?.history,
+    groupCatchup: account.operations?.automaticGroupHistory,
   }
   if (!(conversationId && contactInboxId)) {
     return { ...base, scope: { threadType: "user" } }
@@ -614,6 +620,122 @@ async function requireRun(input: Request) {
   return run
 }
 
+async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
+  const { automatic, workspaceId, accountId } = input
+  const ref = { workspaceId, id: accountId, inboxId: automatic.inboxId }
+  const requestId = await sha256Hex(input.commandId)
+  const claimId = createId()
+  const run = await integrationZaloAccountRepository.updateHistoryRun(
+    ref,
+    (previous, runtime) => {
+      if (!isCurrentSocket(runtime, automatic)) {
+        return
+      }
+      const claimed = nextClaim(previous, {
+        scope: { threadType: "group" },
+        requestId,
+        claimId,
+        automatic: true,
+      })
+      return claimed && { ...claimed, cursor: previous?.cursor }
+    },
+    AUTOMATIC_GROUP_HISTORY,
+  )
+  if (!run || run.claimId !== claimId) {
+    return
+  }
+  const offset = Math.min(AUTO_GROUP_MAX_OFFSET, Number(run.cursor) || 0)
+  const targets =
+    await integrationZaloAccountGroupRepository.listHistoryCatchupTargets({
+      workspaceId,
+      accountId,
+      limit: AUTO_GROUP_LIMIT + 1,
+      offset,
+    })
+  let checkpoint: ZaloAccountHistoryRun = {
+    ...run,
+    status: targets.length > AUTO_GROUP_LIMIT ? "partial" : "complete",
+  }
+  for (const { conversationId, contactInboxId } of targets.slice(
+    0,
+    AUTO_GROUP_LIMIT,
+  )) {
+    if (!(conversationId && contactInboxId)) {
+      checkpoint = {
+        ...checkpoint,
+        status: "partial",
+        skipped: checkpoint.skipped + 1,
+      }
+      continue
+    }
+    const current =
+      await integrationZaloAccountRepository.findConnectedRuntimeOrder(ref)
+    if (!isCurrentSocket(current?.runtime ?? undefined, automatic)) {
+      checkpoint = failedPage(checkpoint, "socket_changed")
+      break
+    }
+    let binding: Binding
+    try {
+      binding = await resolveBinding(
+        { ...input, conversationId, contactInboxId },
+        true,
+      )
+    } catch (error) {
+      if (
+        !(error instanceof ChatbotXException && error.httpStatusCode === 404)
+      ) {
+        throw error
+      }
+      checkpoint = {
+        ...checkpoint,
+        status: "partial",
+        skipped: checkpoint.skipped + 1,
+      }
+      continue
+    }
+    const group = await processPage(input, binding, {
+      ...run,
+      scope: binding.scope,
+      pageRequestId: conversationId,
+    })
+    checkpoint = {
+      ...checkpoint,
+      pages: checkpoint.pages + group.pages,
+      messages: checkpoint.messages + group.messages,
+      mediaQueued: checkpoint.mediaQueued + group.mediaQueued,
+      skipped: checkpoint.skipped + group.skipped,
+      status: group.status === "complete" ? checkpoint.status : "partial",
+      error: group.error ?? checkpoint.error,
+    }
+    if (group.error) {
+      break
+    }
+  }
+  const nextOffset = offset + AUTO_GROUP_LIMIT
+  if (!checkpoint.error) {
+    checkpoint.cursor =
+      targets.length > AUTO_GROUP_LIMIT && nextOffset <= AUTO_GROUP_MAX_OFFSET
+        ? String(nextOffset)
+        : undefined
+  }
+  await integrationZaloAccountRepository.updateHistoryRun(
+    ref,
+    (current, runtime) =>
+      current?.claimId === claimId
+        ? {
+            ...(isCurrentSocket(runtime, automatic)
+              ? checkpoint
+              : failedPage(run, "socket_changed")),
+            claimId: undefined,
+            pageRequestId: undefined,
+            updatedAt: new Date().toISOString(),
+            completedRequestIds: [requestId],
+          }
+        : undefined,
+    AUTOMATIC_GROUP_HISTORY,
+  )
+}
+
 export const zaloAccountHistorySyncService = {
   start: (input: ScopeInput & { commandId: string }) => requireRun(input),
   resume: (input: ScopeInput & { commandId: string; runId: string }) =>
@@ -625,12 +747,21 @@ export const zaloAccountHistorySyncService = {
       return
     }
     const { workspaceId, accountId, ...automatic } = input
-    await advance({
+    const request = {
       workspaceId,
       accountId,
       commandId: `socket-${automatic.fenceToken}-${automatic.epoch}-${automatic.socketAttempt}`,
       automatic,
-    })
+    }
+    await advance(request)
+    await catchUpGroups(request)
+  },
+  async accountStatus(input: Pick<ScopeInput, "workspaceId" | "accountId">) {
+    const { latest, scope, groupCatchup } = await resolveBinding(input, false)
+    return {
+      run: latest && sameScope(latest.scope, scope) ? project(latest) : null,
+      groupCatchup: groupCatchup ? project(groupCatchup) : null,
+    }
   },
   async status(input: ScopeInput) {
     const { latest, scope } = await resolveBinding(input, false)
