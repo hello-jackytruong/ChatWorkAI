@@ -12,12 +12,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   invalidate: vi.fn(),
+  cancelQueries: vi.fn(),
+  setQueriesData: vi.fn(),
   getState: vi.fn(),
   handlers: {} as Record<string, (event: { data: unknown }) => void>,
 }))
 vi.mock("@/hooks/routing", () => ({ useWorkspaceId: () => "workspace" }))
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: mocks.invalidate }),
+  useQueryClient: () => ({
+    cancelQueries: mocks.cancelQueries,
+    invalidateQueries: mocks.invalidate,
+    setQueriesData: mocks.setQueriesData,
+  }),
 }))
 vi.mock("@/features/chat/store/chat-store-provider", () => ({
   useChatStore: (select: (state: unknown) => unknown) =>
@@ -384,4 +390,40 @@ it("invalidates saved content and tracking and refreshes conversation head on li
   await act(() => {
     root.unmount()
   })
+})
+
+it("discards a cached pin preview on recall even when the original is outside the message page", async () => {
+  const store = setup([message("loaded")])
+  mocks.getState.mockImplementation(() => store.getState())
+  const root = createRoot(document.createElement("div"))
+  await act(() => root.render(createElement(ChatRealtime)))
+  await act(() => {
+    mocks.handlers.messageContentUpdated?.({
+      data: {
+        messageId: "older-pin",
+        contentAttributes: { zaloAccount: { sourceId, lifecycle } },
+      },
+    })
+  })
+
+  const queryKey = ["zalo-group-pins", "workspace"]
+  expect(mocks.cancelQueries).toHaveBeenCalledWith(
+    { queryKey },
+    { revert: false },
+  )
+  expect(mocks.setQueriesData).toHaveBeenCalledWith(
+    { queryKey },
+    expect.any(Function),
+  )
+  const update = mocks.setQueriesData.mock.lastCall?.[1]
+  expect(
+    update({
+      items: [
+        { messageId: "older-pin", preview: "original text" },
+        { messageId: "other" },
+      ],
+      partial: false,
+    }),
+  ).toEqual({ items: [{ messageId: "other" }], partial: false })
+  await act(() => root.unmount())
 })

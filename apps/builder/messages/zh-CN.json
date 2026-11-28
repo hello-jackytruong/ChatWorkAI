@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "置顶消息",
+      "partial": "部分置顶消息可能无法查看。"
+    },
+    "gallery": {
+      "close": "关闭",
+      "wholeMessage": "操作会应用于此消息中的所有图片。"
+    },
     "contacts": {
       "title": "Zalo 联系人",
       "disabled": "此账号无法管理联系人。",
@@ -86,7 +94,9 @@
       "complete": "本次同步可获取的 Zalo 历史记录已用尽",
       "failed": "同步在完成前已停止",
       "counts": "页数：{pages} · 消息：{messages} · 排队媒体：{media} · 已跳过：{skipped}",
-      "issue": "上一页报告了问题。"
+      "issue": "上一页报告了问题。",
+      "pageLimit": "本次同步已达到可用历史范围或页数上限。",
+      "repeatedPage": "Zalo 返回了本次同步已使用的页面或游标。"
     },
     "activity": {
       "delivered": "已送达",

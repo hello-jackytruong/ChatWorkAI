@@ -164,6 +164,32 @@ describe("Zalo Account history sync", () => {
     ).resolves.toBeNull()
   })
 
+  it("stops a replayed provider page without ingesting it or keeping a stale cursor", async () => {
+    mocks.historyPageAndWait.mockResolvedValue(
+      page([historyMessage], {
+        providerExhausted: false,
+        oldestProviderMessageId: "next-id",
+      }),
+    )
+    const first = await zaloAccountHistorySyncService.start({
+      ...target,
+      commandId: "request",
+    })
+    await expect(
+      zaloAccountHistorySyncService.resume({
+        ...target,
+        commandId: "resume",
+        runId: first.runId,
+      }),
+    ).resolves.toMatchObject({
+      status: "partial",
+      canResume: false,
+      error: "repeated_page",
+    })
+    expect(mocks.ingestPage).toHaveBeenCalledOnce()
+    expect(latest?.cursor).toBeUndefined()
+  })
+
   it("claims one page and deduplicates start and resume requests", async () => {
     mocks.historyPageAndWait.mockResolvedValueOnce(
       page([historyMessage], {

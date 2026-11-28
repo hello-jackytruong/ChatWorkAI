@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "ピン留めしたメッセージ",
+      "partial": "一部のピン留めしたメッセージは表示できない場合があります。"
+    },
+    "gallery": {
+      "close": "閉じる",
+      "wholeMessage": "操作はこのメッセージ内のすべての画像に適用されます。"
+    },
     "contacts": {
       "title": "Zalo の連絡先",
       "disabled": "このアカウントでは連絡先を管理できません。",
@@ -86,7 +94,9 @@
       "complete": "この同期で取得できる Zalo の履歴はこれ以上ありません",
       "failed": "同期は完了前に停止しました",
       "counts": "ページ：{pages} · メッセージ：{messages} · 待機中のメディア：{media} · スキップ：{skipped}",
-      "issue": "前回のページで問題が発生しました。"
+      "issue": "前回のページで問題が発生しました。",
+      "pageLimit": "同期が利用可能な履歴の範囲またはページ上限に達しました。",
+      "repeatedPage": "Zalo がこの同期で使用済みのページまたはカーソルを返しました。"
     },
     "activity": {
       "delivered": "配信済み",

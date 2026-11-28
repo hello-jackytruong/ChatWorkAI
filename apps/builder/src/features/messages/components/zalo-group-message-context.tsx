@@ -13,10 +13,12 @@ import { ZaloMemberIdentity } from "./zalo-member-identity"
 export function ZaloGroupMessageContext({
   attributes,
   hideQuote,
+  hideSender,
   profileScope,
 }: {
   attributes: unknown
   hideQuote?: boolean
+  hideSender?: boolean
   profileScope?: Omit<ZaloProfileTarget, "memberUid">
 }) {
   const t = useTranslations("zaloAccount")
@@ -24,7 +26,7 @@ export function ZaloGroupMessageContext({
   const quote = hideQuote ? null : getZaloGroupQuote(attributes)
   return (
     <>
-      {group && !group.isSelf && (
+      {group && !group.isSelf && !hideSender && (
         <span className="text-muted-foreground text-xs">
           <ZaloMemberIdentity
             name={group.senderName}

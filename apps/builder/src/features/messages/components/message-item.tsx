@@ -102,6 +102,7 @@ import { WhatsappPaymentConfirmation } from "./whatsapp-payment-confirmation"
 import { WhatsappPaymentRequestCard } from "./whatsapp-payment-request-card"
 import { ZaloGroupMessageContext } from "./zalo-group-message-context"
 import { ZaloGroupText } from "./zalo-group-text"
+import { ZaloImageGallery } from "./zalo-image-gallery"
 import type { ZaloMessageActivity } from "./zalo-message-activity"
 import {
   canResendZaloMessage,
@@ -111,12 +112,18 @@ import {
 import { type ZaloQuoteAuthor, ZaloQuotePreview } from "./zalo-quote-preview"
 import { ZaloRichCard } from "./zalo-rich-card"
 import { ZaloRichClip } from "./zalo-rich-clip"
+import {
+  type ZaloInboxPresentation,
+  ZaloSenderAvatar,
+  ZaloSenderName,
+} from "./zalo-sender"
 import { ZaloStickerArtwork } from "./zalo-sticker-artwork"
 import { ZaloStyledText } from "./zalo-styled-text"
 
 type MessageItemProps = {
   zaloAccount?: boolean
   zaloGroup?: boolean
+  zaloInboxPresentation?: ZaloInboxPresentation
   zaloActivity?: ZaloMessageActivity
   zaloGroupProfileScope?: Omit<ZaloProfileTarget, "memberUid">
   message: MessageResourceWithRelations
@@ -326,9 +333,71 @@ export const MessageItem = (props: MessageItemProps) => {
   }
 
   const createdAt = new Date(message.createdAt)
+  const presentation = guestDisplay ? undefined : props.zaloInboxPresentation
+  const zaloPhotoSurface = Boolean(
+    presentation &&
+      props.zaloAccount &&
+      !(isDeleted || isComment || whatsappCall || flowResponse) &&
+      displayAttachments?.some(({ fileType }) => fileType === "image"),
+  )
+  const groupedTimestamp = presentation?.groupEnd && variant !== "full" && (
+    <time
+      className="text-muted-foreground text-xs"
+      dateTime={createdAt.toISOString()}
+      suppressHydrationWarning
+    >
+      {format(createdAt, "HH:mm")}
+    </time>
+  )
+  const messageText = (isDeleted || Boolean(displayText?.length)) &&
+    !suppressRawText && (
+      <>
+        {emailSubject && !isDeleted && (
+          <p className="mb-1 font-semibold text-xs">{emailSubject}</p>
+        )}
+        {styledZaloText && message.text ? (
+          <div className="wrap-break-word whitespace-pre-wrap" dir="auto">
+            <ZaloStyledText
+              mentions={zaloGroupMessage?.mentions}
+              spans={styledZaloText.spans}
+              text={message.text}
+            />
+          </div>
+        ) : (
+          <pre
+            className="wrap-break-word whitespace-pre-line font-sans"
+            dir={translation ? "auto" : undefined}
+          >
+            {isDeleted ? (
+              <span className="text-xs italic">
+                {retentionLabel ? tZalo(retentionLabel) : t("messageDeleted")}
+              </span>
+            ) : (
+              (translation?.mainText ??
+              (props.zaloGroup && zaloGroupMessage ? (
+                <ZaloGroupText
+                  mentions={zaloGroupMessage.mentions}
+                  text={message.text ?? ""}
+                />
+              ) : (
+                displayText
+              )))
+            )}
+          </pre>
+        )}
+        {!isDeleted && translation?.footer}
+      </>
+    )
 
   return (
     <MessageBubble className="group" variant={variant}>
+      {presentation?.sender && (
+        <ZaloSenderAvatar
+          profileScope={props.zaloGroupProfileScope}
+          sender={presentation.sender}
+          show={presentation.groupStart}
+        />
+      )}
       {variant === "left" && avatarUrl && !whatsappCall && (
         <Avatar className="mt-2 size-7 self-start">
           <AvatarImage alt="" src={avatarUrl} />
@@ -339,10 +408,17 @@ export const MessageItem = (props: MessageItemProps) => {
       )}
       <div
         className={cn(
-          "flex min-h-11 max-w-[70%] flex-col gap-1",
+          "flex min-w-0 max-w-[70%] flex-col gap-1",
+          !presentation && "min-h-11",
           variant === "full" && "mx-auto",
         )}
       >
+        {presentation?.groupStart && presentation.sender && (
+          <ZaloSenderName
+            profileScope={props.zaloGroupProfileScope}
+            sender={presentation.sender}
+          />
+        )}
         {storyReply && <StoryReplyContext story={storyReply.story} />}
         {!isDeleted && retainedQuoteLabel && (
           <blockquote className="border-s-2 ps-2 text-muted-foreground text-xs">
@@ -360,6 +436,7 @@ export const MessageItem = (props: MessageItemProps) => {
           <ZaloGroupMessageContext
             attributes={message.contentAttributes}
             hideQuote={Boolean(zaloQuote || retainedQuoteLabel)}
+            hideSender={Boolean(presentation)}
             profileScope={
               guestDisplay ? undefined : props.zaloGroupProfileScope
             }
@@ -412,56 +489,17 @@ export const MessageItem = (props: MessageItemProps) => {
           </div>
         ) : (
           <>
-            {(isDeleted || (displayText && displayText.length > 0)) &&
-              !suppressRawText && (
-                <div
-                  className={cn(
-                    "text-sm",
-                    isPartnerEcho ? variants.left : variants[variant],
-                    isDeleted && "opacity-50",
-                  )}
-                >
-                  {emailSubject && !isDeleted && (
-                    <p className="mb-1 font-semibold text-xs">{emailSubject}</p>
-                  )}
-                  {styledZaloText && message.text ? (
-                    <div
-                      className="wrap-break-word whitespace-pre-wrap"
-                      dir="auto"
-                    >
-                      <ZaloStyledText
-                        mentions={zaloGroupMessage?.mentions}
-                        spans={styledZaloText.spans}
-                        text={message.text}
-                      />
-                    </div>
-                  ) : (
-                    <pre
-                      className="wrap-break-word whitespace-pre-line font-sans"
-                      dir={translation ? "auto" : undefined}
-                    >
-                      {isDeleted ? (
-                        <span className="text-xs italic">
-                          {retentionLabel
-                            ? tZalo(retentionLabel)
-                            : t("messageDeleted")}
-                        </span>
-                      ) : (
-                        (translation?.mainText ??
-                        (props.zaloGroup && zaloGroupMessage ? (
-                          <ZaloGroupText
-                            mentions={zaloGroupMessage.mentions}
-                            text={message.text ?? ""}
-                          />
-                        ) : (
-                          displayText
-                        )))
-                      )}
-                    </pre>
-                  )}
-                  {!isDeleted && translation?.footer}
-                </div>
-              )}
+            {!zaloPhotoSurface && messageText && (
+              <div
+                className={cn(
+                  "text-sm",
+                  isPartnerEcho ? variants.left : variants[variant],
+                  isDeleted && "opacity-50",
+                )}
+              >
+                {messageText}
+              </div>
+            )}
             {zaloCard && (
               <ZaloRichCard
                 content={zaloCard}
@@ -483,6 +521,11 @@ export const MessageItem = (props: MessageItemProps) => {
               !flowResponse && (
                 <RenderAttachments
                   message={{ ...message, attachments: displayAttachments }}
+                  zaloGallery={
+                    zaloPhotoSurface
+                      ? { caption: messageText, timestamp: groupedTimestamp }
+                      : undefined
+                  }
                 />
               )}
             {flowResponse && (
@@ -506,25 +549,29 @@ export const MessageItem = (props: MessageItemProps) => {
             />
           )}
         {RenderContentAttributes({ ...props, message }, paymentRequests)}
-        {props.zaloGroup && !isDeleted && message.sourceId && onReply && (
-          <Button
-            className="self-start"
-            onClick={() => {
-              if (!message.sourceId) {
-                return
-              }
-              onReply({
-                commentId: message.sourceId,
-                text: message.text ?? "",
-              })
-            }}
-            size="sm"
-            variant="ghost"
-          >
-            <ReplyIcon aria-hidden className="size-3" />
-            {tZalo("reply")}
-          </Button>
-        )}
+        {!presentation &&
+          props.zaloGroup &&
+          !isDeleted &&
+          message.sourceId &&
+          onReply && (
+            <Button
+              className="self-start"
+              onClick={() => {
+                if (!message.sourceId) {
+                  return
+                }
+                onReply({
+                  commentId: message.sourceId,
+                  text: message.text ?? "",
+                })
+              }}
+              size="sm"
+              variant="ghost"
+            >
+              <ReplyIcon aria-hidden className="size-3" />
+              {tZalo("reply")}
+            </Button>
+          )}
         {zaloMessageDeletedForMe(message) && (
           <p className="text-muted-foreground text-xs">
             {tZalo("deletedOnMyZalo")}
@@ -533,6 +580,7 @@ export const MessageItem = (props: MessageItemProps) => {
         {outgoingTranslationStatus && (
           <OutgoingTranslationStatus status={outgoingTranslationStatus} />
         )}
+        {!zaloPhotoSurface && groupedTimestamp}
       </div>
 
       <div className="flex">
@@ -633,7 +681,7 @@ export const MessageItem = (props: MessageItemProps) => {
           />
         )}
       </div>
-      {variant !== "full" && (
+      {!presentation && variant !== "full" && (
         // Sits beside the bubble (after it for incoming, before it for
         // outgoing via the reversed row) and appears the moment the bubble
         // is hovered, or when one of its action buttons has keyboard focus —
@@ -698,8 +746,9 @@ const ZALO_IMAGE_FILE_NAME = /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i
 
 const RenderAttachments = (props: {
   message: MessageResourceWithRelations
+  zaloGallery?: { caption?: ReactNode; timestamp?: ReactNode }
 }) => {
-  const { message } = props
+  const { message, zaloGallery } = props
   const attachments = message.attachments ?? []
   const attributes = message.contentAttributes
   const zalo = (
@@ -776,10 +825,13 @@ const RenderAttachments = (props: {
   const otherAttachments = attachments.filter(
     (attachment) => attachment.fileType !== "image",
   )
+  const gallery = zaloGallery && imageAttachments.length > 0
+  const imageGrid = !gallery && imageAttachments.length > 1
 
   return (
     <div className="flex flex-col gap-2">
-      {imageAttachments.length > 1 ? (
+      {gallery && <ZaloImageGallery {...zaloGallery} items={[message]} />}
+      {imageGrid && (
         <div
           className={cn(
             "grid w-full max-w-80 gap-1",
@@ -799,7 +851,8 @@ const RenderAttachments = (props: {
             />
           ))}
         </div>
-      ) : (
+      )}
+      {!(gallery || imageGrid) &&
         imageAttachments.map((attachment) => (
           <RenderAttachmentItem
             attachment={attachment}
@@ -808,8 +861,7 @@ const RenderAttachments = (props: {
             previewUrl={previewUrl(attachment)}
             processing={isProcessing(attachment)}
           />
-        ))
-      )}
+        ))}
       {otherAttachments.map((attachment) => (
         <RenderAttachmentItem
           attachment={attachment}

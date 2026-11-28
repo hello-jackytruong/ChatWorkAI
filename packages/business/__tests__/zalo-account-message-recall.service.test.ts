@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   inbox: vi.fn(),
   group: vi.fn(),
   find: vi.fn(),
+  record: vi.fn(),
   batch: vi.fn(),
   audit: vi.fn(),
   head: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
     bindPointer: m.pointer,
     findForMessages: m.pointerRows,
     findTarget: m.find,
+    record: m.record,
     findTargets: m.batch,
     markApplied: m.applied,
     markPublished: m.published,
@@ -116,6 +118,35 @@ const row = {
   originalObservedAt: new Date(),
   retryCount: 0,
 }
+
+it("records the event actor and provider time on the exact recall target", async () => {
+  m.record.mockResolvedValue(null)
+  const timestampMs = 1_800_000_000_000
+  await service.recall({
+    workspaceId: "w",
+    accountId: "a",
+    inboxId: "in",
+    event: {
+      type: "undo",
+      threadType: "user",
+      threadId: "u",
+      providerMessageId: "p",
+      actorId: "other-device-user",
+      timestampMs,
+      timestampSource: "provider",
+    },
+  })
+  expect(m.record).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      accountId: "a",
+      threadId: "u",
+      providerMessageId: "p",
+      providerActorId: "other-device-user",
+      providerRecalledAt: new Date(timestampMs),
+    }),
+  )
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   m.media.mockResolvedValue([])

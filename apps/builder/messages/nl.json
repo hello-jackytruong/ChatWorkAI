@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Vastgezette berichten",
+      "partial": "Sommige vastgezette berichten zijn mogelijk niet beschikbaar."
+    },
+    "gallery": {
+      "close": "Sluiten",
+      "wholeMessage": "De acties gelden voor alle afbeeldingen in dit bericht."
+    },
     "contacts": {
       "title": "Zalo-contacten",
       "disabled": "Contactacties zijn niet beschikbaar voor dit account.",
@@ -86,7 +94,9 @@
       "complete": "Zalo heeft geen verdere geschiedenis voor deze synchronisatie",
       "failed": "De synchronisatie is voortijdig gestopt",
       "counts": "Pagina’s: {pages} · Berichten: {messages} · Media in wachtrij: {media} · Overgeslagen: {skipped}",
-      "issue": "Op de laatste pagina is een probleem gemeld."
+      "issue": "Op de laatste pagina is een probleem gemeld.",
+      "pageLimit": "De synchronisatie heeft de beschikbare geschiedenis of de paginalimiet bereikt.",
+      "repeatedPage": "Zalo gaf een pagina of cursor terug die al in deze synchronisatie is gebruikt."
     },
     "activity": {
       "delivered": "Afgeleverd",

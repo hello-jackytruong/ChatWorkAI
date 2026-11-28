@@ -1,11 +1,71 @@
-import { zaloAccountGroupService } from "@chatbotx.io/business/zalo-account"
-import { zaloAccountGroupMembersResultSchema } from "@chatbotx.io/sdk"
+import {
+  zaloAccountGroupReadService,
+  zaloAccountGroupService,
+} from "@chatbotx.io/business/zalo-account"
+import {
+  zaloAccountGroupMembersResultSchema,
+  zaloAccountGroupRosterSchema,
+} from "@chatbotx.io/sdk"
 import { possibleErrorsOnFindingResource } from "@/lib/orpc/orpc-error-helper"
-import { assertConversationAccessForCaller } from "@/lib/public-api/member-scope"
+import {
+  assertConversationAccessForCaller,
+  conversationScopeForCaller,
+} from "@/lib/public-api/member-scope"
 import { workspaceTokenAuthAPIForScope } from "@/orpc"
-import { zaloAccountGroupMembersInput } from "../schema/group-members"
+import {
+  zaloAccountGroupInboxMembersInput,
+  zaloAccountGroupInboxPinnedMessagesInput,
+  zaloAccountGroupInboxPinnedMessagesOutput,
+  zaloAccountGroupMembersInput,
+} from "../schema/group-members"
 
 export const zaloAccountGroupMemberOperations = {
+  listInboxGroupPinnedMessages: workspaceTokenAuthAPIForScope("inbox")
+    .route({
+      method: "GET",
+      path: "/v1/zalo-accounts/{accountId}/groups/{groupId}/pinned-messages",
+      summary: "List pinned Zalo group Inbox messages",
+      description:
+        "Reads one bounded provider board page and returns only pinned messages available in the selected Inbox conversation. A partial result can omit unavailable messages or pins beyond the page.",
+      tags: ["Zalo Accounts"],
+    })
+    .input(
+      zaloAccountGroupInboxPinnedMessagesInput.extend({
+        accountId: zaloAccountGroupMembersInput.shape.accountId,
+      }),
+    )
+    .output(zaloAccountGroupInboxPinnedMessagesOutput)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(async ({ context, input }) =>
+      zaloAccountGroupReadService.inboxPinnedMessages({
+        ...input,
+        workspaceId: context.workspace.id,
+        memberScope: await conversationScopeForCaller(context),
+      }),
+    ),
+  listGroupInboxMembers: workspaceTokenAuthAPIForScope("inbox")
+    .route({
+      method: "GET",
+      path: "/v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-roster",
+      summary: "List Zalo group Inbox roster",
+      description:
+        "Read one page of members in the selected Inbox conversation, even when sending is disabled. Provider visibility rules apply. Continue with the returned nextCursor. If the roster changes, omit the cursor to restart.",
+      tags: ["Zalo Accounts"],
+    })
+    .input(
+      zaloAccountGroupInboxMembersInput.extend({
+        accountId: zaloAccountGroupMembersInput.shape.accountId,
+      }),
+    )
+    .output(zaloAccountGroupRosterSchema)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(async ({ context, input }) =>
+      zaloAccountGroupReadService.inboxMembers({
+        ...input,
+        workspaceId: context.workspace.id,
+        memberScope: await conversationScopeForCaller(context),
+      }),
+    ),
   listGroupMembers: workspaceTokenAuthAPIForScope("inbox")
     .route({
       method: "GET",

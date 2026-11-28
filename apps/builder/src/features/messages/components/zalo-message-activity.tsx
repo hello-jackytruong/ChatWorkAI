@@ -144,7 +144,7 @@ function ReactionCount({
   )
 }
 
-function ReactionPicker({
+export function ReactionPicker({
   changeReaction,
 }: {
   changeReaction: NonNullable<ZaloMessageActivity["changeReaction"]>
@@ -152,6 +152,7 @@ function ReactionPicker({
   const t = useTranslations("zaloAccount.activity")
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
   const busy = useRef(false)
   const apply = async (choice: ZaloReactionChoice | null) => {
     if (busy.current) {
@@ -159,17 +160,30 @@ function ReactionPicker({
     }
     busy.current = true
     setPending(true)
+    setFailed(false)
     try {
       if (await changeReaction(choice)) {
         setOpen(false)
+      } else {
+        setFailed(true)
       }
+    } catch {
+      setFailed(true)
     } finally {
       busy.current = false
       setPending(false)
     }
   }
   return (
-    <Popover onOpenChange={setOpen} open={open}>
+    <Popover
+      onOpenChange={(value) => {
+        setOpen(value)
+        if (!value) {
+          setFailed(false)
+        }
+      }}
+      open={open}
+    >
       <PopoverTrigger
         render={
           <Button
@@ -183,7 +197,11 @@ function ReactionPicker({
           </Button>
         }
       />
-      <PopoverContent className="w-auto max-w-[calc(100vw-2rem)]" side="top">
+      <PopoverContent
+        aria-busy={pending}
+        className="w-auto max-w-[calc(100vw-2rem)]"
+        side="top"
+      >
         <PopoverTitle>{t("changeReaction")}</PopoverTitle>
         <div className="flex flex-wrap gap-1">
           {(
@@ -211,6 +229,11 @@ function ReactionPicker({
         >
           {t("removeReaction")}
         </Button>
+        {failed && (
+          <p className="text-destructive text-xs" role="alert">
+            {t("reactionFailed")}
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   )

@@ -586,6 +586,8 @@
     "zalo-accounts/group-administration.action:listZaloGroupAdministrationMembersAction": "covered:zalo-accounts",
     "zalo-accounts/group-administration.action:listZaloGroupRelatedGroupsAction": "covered:zalo-accounts",
     "zalo-accounts/group-inbox.action:getZaloGroupInboxAction": "covered:zalo-accounts",
+    "zalo-accounts/group-inbox.action:listZaloGroupInboxMembersAction": "covered:zalo-accounts",
+    "zalo-accounts/group-inbox.action:listZaloGroupInboxPinnedMessagesAction": "covered:zalo-accounts",
     "zalo-accounts/group-inbox.action:updateZaloGroupTagAction": "covered:zalo-accounts",
     "zalo-accounts/group-management.action:getZaloGroupManagementCapabilityAction": "covered:zalo-accounts",
     "zalo-accounts/group-management.action:readZaloGroupManagementAction": "covered:zalo-accounts",

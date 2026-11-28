@@ -139,6 +139,8 @@ source. Neither creates new R2/S3 archive objects. Previously stored content
 stays available subject to existing access and retention rules. Videos, photos,
 files and eligible audio continue through normal archival.
 
+Rich Text opens a Zalo-only editor seeded from the current Inbox draft. Select text to format it, then send the message with native style and mention ranges. The toolbar supports emphasis, colors, sizes, and lists.
+
 Typed outbound messages are available by default. Deployments can restrict access with `ZALO_ACCOUNT_RICH_SEND_ACCOUNT_IDS` set to a comma-separated list of internal account IDs in Builder, Worker and Gateway, or pause it with `false`. Existing text and single-attachment inputs remain available. For the public DM and group send commands, pass one typed `content` object or a `forward` source pointer with the source conversation ID, message ID and creation timestamp. For media forwarding the source attachment must already be available in the archive.
 
 The API exposes `delivery=partial` when only part of a multi-item send is confirmed. `remainingUnknown` indicates a later attempt may have reached the provider. `delivery=accepted_without_id` records an acknowledgment without a provider message ID. Inspect the existing send attempt for either outcome before issuing another command.
@@ -225,6 +227,23 @@ scope. The CLI commands are `zalo-accounts:groups:overview`,
 `zalo-accounts:groups:roster` and `zalo-accounts:groups:related`. The Inbox
 mention operation retains its conversation and send policy checks.
 
+The Inbox sidebar opens a roster on demand, including for groups with sending
+disabled. It shows the members Zalo lets the connected account see. The
+matching read is `GET /v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-roster`
+with the `inbox` scope and the group's `conversationId` from
+`conversations.list`. Use `nextCursor` to continue or omit the cursor to reload
+after a roster change. The administration panel still requires workspace
+administration permission.
+
+The Inbox pinned-message strip reads the first 20 board entries for the active
+Zalo group. It shows only pinned messages that resolve to a visible local
+message in that conversation. The read API is
+`GET /v1/zalo-accounts/{accountId}/groups/{groupId}/pinned-messages` with the
+`inbox` scope and the group's `conversationId`. Each item returns the local
+message ID, creation time, and a short text preview when available. A `partial`
+result can omit pins beyond the first page or messages outside available Inbox
+history. Group pin changes are made in Zalo.
+
 ### Native group management
 
 The management panel opens provider lists on demand and uses current Zalo role
@@ -272,18 +291,20 @@ can be the time the gateway observed an event.
 
 `zaloAccounts.sendTyping` is ephemeral and throttled to one call per thread
 per five seconds. Direct and group indicators expire locally.
-Enable `ZALO_ACCOUNT_REACTIONS_ENABLED` to allow add, change, and remove
-operations through `zaloAccounts.setReaction`. The Inbox waits for event
-evidence before changing counts. `ZALO_ACCOUNT_REACTION_HISTORY_ENABLED`
-allows one reaction history request per account and stream type every 24
-hours. The response is asynchronous.
+Adding, changing, and removing reactions through `zaloAccounts.setReaction`
+are available by default. The Inbox waits for event evidence before
+changing counts. Set `ZALO_ACCOUNT_REACTIONS_ENABLED=false` to pause
+outbound reactions. Reaction history is also available by default, with
+one asynchronous request per account and stream type every 24 hours.
+Set `ZALO_ACCOUNT_REACTION_HISTORY_ENABLED=false` to pause those requests.
 
-`zaloAccounts.sendSeen` and `zaloAccounts.sendDelivered` require the account
-ID in `ZALO_ACCOUNT_OUTBOUND_RECEIPT_ACCOUNT_IDS` in the Builder and gateway,
-and an authorized incoming message with the exact original provider fields.
-For groups, the current group send policy also applies. Marking a CRM
-conversation read is a local operation. Reaction sends, reaction history
-requests and outbound receipts are disabled by default.
+`zaloAccounts.sendSeen` and `zaloAccounts.sendDelivered` are available by
+default for an authorized incoming message with the exact original provider
+fields. The current group send policy also applies to group messages.
+Set `ZALO_ACCOUNT_OUTBOUND_RECEIPT_ACCOUNT_IDS` in Builder and Gateway to a
+comma-separated list of internal account IDs to restrict access, or set
+it to `false` to pause outbound receipts. Marking a CRM conversation read
+updates CRM read state only.
 
 Native recall and provider deletion are available by default. Local hide retains originals. Generic channel deletion continues to use the existing Zalo-specific rules.
 

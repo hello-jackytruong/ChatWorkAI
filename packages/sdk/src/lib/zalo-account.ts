@@ -879,6 +879,14 @@ export const zaloAccountRichContentSchema = z.discriminatedUnion("kind", [
     .strict(),
   z
     .object({
+      kind: z.literal("poll"),
+      title: richShortText.optional(),
+      options: z.array(richShortText).max(20),
+      closed: z.literal(true).optional(),
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal("call"),
       direction: z.enum(["incoming", "outgoing"]),
       status: z.enum(["answered", "missed"]).optional(),
@@ -1232,6 +1240,7 @@ export const zaloAccountThreadEventSchema = z.discriminatedUnion("type", [
       ...threadEventShape,
       type: z.literal("undo"),
       providerMessageId: z.string().min(1).max(200),
+      actorId: z.string().min(1).max(200).optional(),
     })
     .strict(),
 ])

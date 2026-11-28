@@ -808,3 +808,27 @@ it("only shows verified account settings and writes the pinned quick-message set
   })
   await waitForText(document.body, "Zalo confirmed the change.")
 })
+
+it("shows a bounded history stop reason without offering to resume a stopped run", async () => {
+  mocks.historyStatus.mockResolvedValue({
+    data: {
+      enabled: true,
+      run: {
+        runId: "9",
+        status: "partial",
+        pages: 1,
+        messages: 50,
+        mediaQueued: 0,
+        skipped: 0,
+        canResume: false,
+        error: "page_limit",
+      },
+    },
+  })
+  render(<ZaloHistorySyncControls accountId="a" workspaceId="w" />)
+  await waitForText(
+    host,
+    "This sync reached the available history window or page limit.",
+  )
+  expect(host.textContent).not.toContain("Continue sync")
+})

@@ -127,12 +127,12 @@ export async function readProviderProfiles(
   const only = result[0]
   if (query.largeAvatar && result.length === 1 && only) {
     const large = asObject(await api.getFullAvatar(only.uid).catch(() => null))
-    const fallback = large?.full_avatar
+    const largeAvatar = profileImage(large?.full_avatar)
+    const fallback = largeAvatar
       ? undefined
       : asObject(await api.getAvatarUrlProfile(only.uid).catch(() => null))
-    const avatar = profileImage(
-      large?.full_avatar ?? asObject(fallback?.[only.uid])?.avatar,
-    )
+    const avatar =
+      largeAvatar ?? profileImage(asObject(fallback?.[only.uid])?.avatar)
     if (avatar) {
       only.fields.avatarUrl = {
         value: avatar,

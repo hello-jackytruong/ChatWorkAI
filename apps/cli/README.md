@@ -1671,6 +1671,8 @@ chatbotx zalo-accounts list
 chatbotx zalo-accounts stickers list <accountId> --search <keyword>
 chatbotx zalo-accounts stickers list <accountId> --categoryId <categoryId>
 chatbotx zalo-accounts members list <accountId> <groupId> --conversationId <conversationId>
+chatbotx zalo-accounts inbox-roster list <accountId> <groupId> --conversationId <conversationId>
+chatbotx zalo-accounts pinned-messages list <accountId> <groupId> --conversationId <conversationId>
 chatbotx zalo-accounts history list <accountId> <conversationId> --contactInboxId <contactInboxId> --kind media
 chatbotx zalo-accounts media list <accountId> --conversationId <conversationId>
 chatbotx zalo-accounts media get <accountId> <referenceId> --conversationId <conversationId>

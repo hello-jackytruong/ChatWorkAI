@@ -197,6 +197,12 @@ export function buildConversationWhere(
   if (input.channel && input.channel !== channelTypes.enum.omnichannel) {
     inboxWhere.channel = input.channel
   }
+  if (
+    input.channel === channelTypes.enum.zaloAccount &&
+    input.zaloConversationKind
+  ) {
+    inboxWhere.contactKind = input.zaloConversationKind
+  }
   if (input.inboxIds?.length) {
     inboxWhere.inboxId = { in: input.inboxIds }
   }

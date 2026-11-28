@@ -7,7 +7,7 @@ import {
   type zaloAccountGroupOverviewSchema,
   zaloAccountGroupSettingsSchema,
 } from "@chatbotx.io/sdk"
-import type { Zalo } from "zca-js"
+import { BoardType, GroupTopicType, type Zalo } from "zca-js"
 import type { z } from "zod"
 import { MAX_GROUP_MEMBERS_SCANNED, readGroup } from "./group-members"
 import { asNonEmptyString, asObject } from "./provider-content"
@@ -19,6 +19,7 @@ type Provider = Pick<
   | "getOwnId"
   | "getRelatedFriendGroup"
   | "getFriendRequestStatus"
+  | "getListBoard"
   | "fetchAccountInfo"
 >
 type Group = Awaited<ReturnType<typeof readGroup>>
@@ -36,10 +37,47 @@ const groupTypes = new Map<number, Overview["type"]>([
 ])
 const numericUid = /^\d{1,200}$/
 const cursorPattern = /^(\d{1,4})\.([A-Za-z0-9_-]{43})$/
+const PINNED_BOARD_PAGE_SIZE = 20
 
 function knownUid(value: unknown) {
   const id = asNonEmptyString(value, 200)
   return id && id !== "0" && numericUid.test(id) ? id : undefined
+}
+
+async function readPinnedMessages(api: Provider, groupId: string) {
+  const response = await api.getListBoard(
+    { page: 1, count: PINNED_BOARD_PAGE_SIZE },
+    groupId,
+  )
+  if (!Array.isArray(response?.items)) {
+    return { kind: "pinned" as const, providerMessageIds: [], complete: false }
+  }
+  const { items, count } = response
+  const providerMessageIds = new Set<string>()
+  let complete =
+    items.length < PINNED_BOARD_PAGE_SIZE &&
+    Number.isSafeInteger(count) &&
+    count === items.length
+  for (const item of items.slice(0, PINNED_BOARD_PAGE_SIZE)) {
+    const data = asObject(item?.data)
+    if (
+      item?.boardType !== BoardType.PinnedMessage ||
+      (data?.type !== undefined && data.type !== GroupTopicType.Message)
+    ) {
+      continue
+    }
+    const id = knownUid(asObject(data?.params)?.global_msg_id)
+    if (id) {
+      providerMessageIds.add(id)
+    } else {
+      complete = false
+    }
+  }
+  return {
+    kind: "pinned" as const,
+    providerMessageIds: [...providerMessageIds],
+    complete,
+  }
 }
 
 function knownFlag(value: unknown): boolean | undefined {
@@ -142,7 +180,10 @@ async function enrichPage(api: Provider, group: Group, ids: string[]) {
       })
     }
   }
-  const missing = ids.filter((id) => !profiles.get(id)?.name)
+  const missing = ids.filter((id) => {
+    const profile = profiles.get(id)
+    return !(profile?.name && profile.avatarUrl)
+  })
   if (missing.length > 0) {
     try {
       const { profiles: enriched } = await api.getGroupMembersInfo(missing)
@@ -154,9 +195,10 @@ async function enrichPage(api: Provider, group: Group, ids: string[]) {
             profile.zaloName,
             profile.avatar,
           )
+          const previous = profiles.get(uid)
           profiles.set(uid, {
-            name,
-            avatarUrl: avatarUrl ?? profiles.get(uid)?.avatarUrl,
+            name: previous?.name ?? name,
+            avatarUrl: previous?.avatarUrl ?? avatarUrl,
           })
         }
       }
@@ -223,6 +265,9 @@ export async function readProviderGroupAdministration(
   input: ZaloAccountGroupAdministrationRead,
   scope: { workspaceId: string; accountId: string },
 ): Promise<ZaloAccountGroupAdministrationResult> {
+  if (input.kind === "pinned") {
+    return await readPinnedMessages(api, groupId)
+  }
   const group = await readGroup(api, groupId)
   const ownUid = knownUid(api.getOwnId())
   const ownerUid = knownUid(group.creatorId)

@@ -11,17 +11,16 @@ export const isZaloAccountNativeOperationsEnabled = (
 
 export const isZaloAccountReactionEnabled = (
   value: unknown = process.env.ZALO_ACCOUNT_REACTIONS_ENABLED,
-): boolean => parseEnvBool(value)
+): boolean => isZaloAccountEnabledByDefault(value)
 
 export const isZaloAccountReactionHistoryEnabled = (
   value: unknown = process.env.ZALO_ACCOUNT_REACTION_HISTORY_ENABLED,
-): boolean => parseEnvBool(value)
+): boolean => isZaloAccountEnabledByDefault(value)
 
 export const isZaloAccountOutboundReceiptEnabled = (
   accountId: string,
   configuredAccounts = process.env.ZALO_ACCOUNT_OUTBOUND_RECEIPT_ACCOUNT_IDS,
-): boolean =>
-  configuredAccounts?.split(",").some((id) => id.trim() === accountId) ?? false
+): boolean => allowsZaloAccountByDefault(accountId, configuredAccounts)
 
 export const isZaloAccountContactOperationsEnabled = (
   accountId: string,

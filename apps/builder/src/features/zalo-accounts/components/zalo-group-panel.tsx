@@ -1,5 +1,10 @@
 "use client"
 
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+} from "@chatbotx.io/ui/components/ui/avatar"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import {
   Select,
@@ -8,9 +13,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@chatbotx.io/ui/components/ui/select"
+import { UsersRoundIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useAction } from "next-safe-action/hooks"
-import { useState } from "react"
+import { useId, useState } from "react"
 import { toast } from "sonner"
 import { useTags } from "@/features/tags/provider/tag-hook"
 import { updateZaloGroupTagAction } from "../actions/group-inbox.action"
@@ -19,14 +25,25 @@ import {
   useInvalidateZaloGroupInbox,
   useZaloGroupInbox,
 } from "../queries/use-group-inbox"
+import { ZaloGroupAdministrationSheet } from "./zalo-group-administration-sheet"
+import { ZaloGroupInboxRoster } from "./zalo-group-inbox-roster"
 import { ZaloTagOrigin } from "./zalo-tag-origin"
+
+const roleLabels = {
+  owner: "home.owner",
+  deputy: "zaloAccount.groupAdministration.deputy",
+  member: "fields.member.label",
+  unknown: "condition.unknownValue",
+} as const
 
 export function ZaloGroupPanel({
   workspaceId,
   audience,
+  conversationId,
 }: {
   workspaceId: string
   audience: ZaloGroupConversation
+  conversationId: string
 }) {
   const t = useTranslations()
   const query = useZaloGroupInbox(workspaceId, audience)
@@ -35,6 +52,11 @@ export function ZaloGroupPanel({
     ? new Set(query.data.nativeTagIds)
     : null
   const [selected, setSelected] = useState<string | null>(null)
+  const [showMembers, setShowMembers] = useState(false)
+  const membersId = useId()
+  const group = query.data?.group
+  const name = group?.name ?? t("zaloAccount.groupBadge")
+  const count = group?.memberCount ?? audience.memberCount
   const invalidate = useInvalidateZaloGroupInbox(workspaceId, audience)
   const action = useAction(
     updateZaloGroupTagAction.bind(null, workspaceId, audience.accountId),
@@ -52,15 +74,63 @@ export function ZaloGroupPanel({
   )
   return (
     <section className="flex flex-col gap-3 p-4">
-      <h3 className="font-medium">
-        {query.data?.group.name ?? t("zaloAccount.groupBadge")}
-      </h3>
-      <p className="text-muted-foreground text-sm">
-        {t("zaloAccount.groupBadge")} ·{" "}
-        {query.data?.group.memberCount ?? audience.memberCount ?? 0}
-      </p>
+      <div className="flex min-w-0 items-center gap-3">
+        <Avatar className="size-10">
+          {group?.avatarUrl && <AvatarImage alt="" src={group.avatarUrl} />}
+          <AvatarFallback>
+            <UsersRoundIcon aria-hidden="true" className="size-5" />
+          </AvatarFallback>
+        </Avatar>
+        <div className="min-w-0">
+          <h3 className="wrap-break-word font-medium">{name}</h3>
+          {count !== undefined && (
+            <p className="text-muted-foreground text-sm">
+              {t("zaloAccount.groupAdministration.members")} · {count}
+            </p>
+          )}
+          {query.data?.role && (
+            <p className="text-muted-foreground text-sm">
+              {t("zaloAccount.groupAdministration.accountRole")} ·{" "}
+              {t(roleLabels[query.data.role])}
+            </p>
+          )}
+        </div>
+      </div>
       {query.isError && (
         <p role="status">{t("zaloAccount.statusUnavailable")}</p>
+      )}
+      {group?.accessible && !query.isError && (
+        <div className="space-y-2">
+          <Button
+            aria-controls={membersId}
+            aria-expanded={showMembers}
+            onClick={() => setShowMembers((previous) => !previous)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {t("zaloAccount.groupAdministration.members")}
+          </Button>
+          <div id={membersId}>
+            {showMembers && (
+              <ZaloGroupInboxRoster
+                audience={audience}
+                conversationId={conversationId}
+                version={query.data?.rosterVersion}
+                workspaceId={workspaceId}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {group?.accessible && query.data?.canManage && !query.isError && (
+        <ZaloGroupAdministrationSheet
+          accountId={audience.accountId}
+          groupId={audience.groupId}
+          name={name}
+          triggerLabel={t("actions.manage")}
+          workspaceId={workspaceId}
+        />
       )}
       <h4 className="text-sm">{t("zaloAccount.groupTags")}</h4>
       <div className="flex flex-wrap gap-1">

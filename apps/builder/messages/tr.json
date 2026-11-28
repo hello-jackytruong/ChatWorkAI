@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Sabitlenen mesajlar",
+      "partial": "Bazı sabitlenen mesajlar kullanılamıyor olabilir."
+    },
+    "gallery": {
+      "close": "Kapat",
+      "wholeMessage": "İşlemler bu mesajdaki tüm görseller için geçerlidir."
+    },
     "contacts": {
       "title": "Zalo kişileri",
       "disabled": "Kişi işlemleri bu hesap için kullanılamıyor.",
@@ -86,7 +94,9 @@
       "complete": "Zalo’da bu eşitleme için başka geçmiş yok",
       "failed": "Eşitleme tamamlanmadan durdu",
       "counts": "Sayfalar: {pages} · Mesajlar: {messages} · Sıradaki medya: {media} · Atlananlar: {skipped}",
-      "issue": "Son sayfada bir sorun bildirildi."
+      "issue": "Son sayfada bir sorun bildirildi.",
+      "pageLimit": "Senkronizasyon, kullanılabilir geçmiş aralığına veya sayfa sınırına ulaştı.",
+      "repeatedPage": "Zalo, bu senkronizasyonda daha önce kullanılmış bir sayfa veya imleç döndürdü."
     },
     "activity": {
       "delivered": "Teslim edildi",

@@ -18,6 +18,7 @@ export function advanceZaloHistoryRun(
       ...run,
       status: "partial",
       error: "repeated_page",
+      cursor: undefined,
       canResume: false,
     }
   }
@@ -32,10 +33,19 @@ export function advanceZaloHistoryRun(
   const canResume = Boolean(
     candidate && !repeatedCursor && pages < MAX_HISTORY_PAGES,
   )
+  let error: string | undefined
+  if (repeatedCursor) {
+    error = "repeated_cursor"
+  } else if (!(page.providerExhausted || canResume)) {
+    error =
+      run.scope.threadType === "group" || pages >= MAX_HISTORY_PAGES
+        ? "page_limit"
+        : "invalid_provider_page"
+  }
   return {
     ...run,
     status: page.providerExhausted && skipped === 0 ? "complete" : "partial",
-    error: repeatedCursor ? "repeated_cursor" : undefined,
+    error,
     cursor: canResume ? candidate : undefined,
     fingerprints: [...run.fingerprints, page.fingerprint],
     cursors: candidate ? [...run.cursors, candidate] : run.cursors,

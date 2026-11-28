@@ -1,5 +1,6 @@
 import {
   channelTypes,
+  contactKinds,
   conversationBotCategories,
   conversationStatuses,
 } from "@chatbotx.io/database/partials"
@@ -13,6 +14,7 @@ export const listConversationsRequest = z.object({
   botCategory: conversationBotCategories.optional(),
   assignedId: z.string().nullable().optional(),
   channel: z.union([channelTypes]).optional(),
+  zaloConversationKind: contactKinds.optional(),
   inboxIds: z.array(zodBigintAsString()).optional(),
   status: z.array(conversationStatuses).optional(),
   keyword: z.string().optional(),

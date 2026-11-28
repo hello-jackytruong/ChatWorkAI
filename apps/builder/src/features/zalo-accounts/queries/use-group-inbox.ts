@@ -46,6 +46,7 @@ export function useInvalidateZaloGroupInbox(
   return async () => {
     await client.invalidateQueries({
       queryKey: zaloGroupInboxKey(workspaceId, audience),
+      exact: true,
     })
   }
 }

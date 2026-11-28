@@ -18,7 +18,7 @@ const message = (
   ({
     id,
     workspaceId: "workspace",
-    sourceId: `za:account:group:thread:${id}`,
+    sourceId: `za:account:user:thread:${id}`,
     contactInboxId,
     messageType: "incoming",
     type: "message",
@@ -61,6 +61,91 @@ describe("Zalo Account conversation rows", () => {
     expect(rows.flatMap((row) => row.items.map((item) => item.id))).toEqual([
       "first",
       "second",
+    ])
+  })
+
+  test("keeps unrelated group senders with the same name and provider layout apart", () => {
+    const album = { layoutId: "reused-layout", itemCount: 2 }
+    const from = (senderId: string, index: number) => {
+      const id = `${senderId}-${index}`
+      const base = message(id, { album: { ...album, index } })
+      return {
+        ...base,
+        sourceId: `za:account:group:thread:${id}`,
+        contentAttributes: {
+          zaloAccount: {
+            album: { ...album, index },
+            group: {
+              threadId: "thread",
+              threadType: "group",
+              providerMessageId: id,
+              senderId,
+              senderName: "Anh",
+              timestampMs: 1_735_689_600_000,
+              msgType: "chat.photo",
+              isSelf: false,
+            },
+          },
+        },
+      }
+    }
+    const rows = buildZaloConversationRows(
+      [from("sender-a", 1), from("sender-b", 0), from("sender-a", 0)],
+      new Set(["zalo"]),
+    )
+    expect(rows.map((row) => row.items.map((item) => item.id))).toEqual([
+      ["sender-a-0", "sender-a-1"],
+      ["sender-b-0"],
+    ])
+    const recalled = {
+      ...from("sender-a", 1),
+      attachments: [],
+      contentAttributes: {
+        zaloAccount: {
+          album: { ...album, index: 1 },
+          lifecycle: { recalled: true },
+        },
+      },
+    }
+    const restoredPage = buildZaloConversationRows(
+      [recalled, from("sender-a", 0)],
+      new Set(["zalo"]),
+    )
+    expect(restoredPage.map((row) => row.items.map((item) => item.id))).toEqual(
+      [["sender-a-0", "sender-a-1"]],
+    )
+    expect(restoredPage[0]?.id).toBe(rows[0]?.id)
+
+    const ambiguous = buildZaloConversationRows(
+      [recalled, from("sender-a", 0), from("sender-b", 0)],
+      new Set(["zalo"]),
+    )
+    expect(ambiguous.map((row) => row.items.map((item) => item.id))).toEqual([
+      ["sender-a-1"],
+      ["sender-a-0"],
+      ["sender-b-0"],
+    ])
+  })
+
+  test("does not merge an incoming DM with a connected-account echo even if the layout ID matches", () => {
+    const album = { layoutId: "reused-layout", itemCount: 2 }
+    const rows = buildZaloConversationRows(
+      [
+        {
+          ...message("incoming", { album: { ...album, index: 0 } }),
+          sourceId: "za:account:user:thread:incoming",
+        },
+        {
+          ...message("echo", { album: { ...album, index: 1 } }),
+          sourceId: "za:account:user:thread:echo",
+          messageType: "outgoing",
+        },
+      ],
+      new Set(["zalo"]),
+    )
+    expect(rows.map((row) => row.items.map((item) => item.id))).toEqual([
+      ["incoming"],
+      ["echo"],
     ])
   })
 })

@@ -6,8 +6,9 @@ import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { Skeleton } from "@chatbotx.io/ui/components/ui/skeleton"
 import { cn } from "@chatbotx.io/ui/lib/utils"
 import { createId } from "@chatbotx.io/utils"
+import { format, isSameDay } from "date-fns"
 import { ArrowDownIcon, ReplyIcon } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useAction } from "next-safe-action/hooks"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -31,6 +32,7 @@ import {
 } from "../zalo-accounts/actions/message-activity.action"
 import {
   getZaloGroupConversation,
+  getZaloGroupEventLabel,
   getZaloGroupMessage,
   getZaloGroupQuote,
 } from "../zalo-accounts/lib/group-content"
@@ -45,11 +47,17 @@ import { editMessageAction } from "./actions/edit-message.action"
 import { MessageItem } from "./components/message-item"
 import { ResendMessageButton } from "./components/resend-message-button"
 import { ZaloAccountMessageActions } from "./components/zalo-account-message-actions"
+import { ZaloAccountSavedContentDialog } from "./components/zalo-account-saved-content-dialog"
 import { ZaloAlbumBubble } from "./components/zalo-album-bubble"
 import { ZaloForwardDialog } from "./components/zalo-forward-dialog"
-import type { ZaloMessageActivity } from "./components/zalo-message-activity"
+import {
+  ReactionPicker,
+  type ZaloMessageActivity,
+} from "./components/zalo-message-activity"
 import { ZaloMessageEvidence } from "./components/zalo-message-evidence"
+import { ZaloGroupPinnedMessages } from "./components/zalo-pinned-messages"
 import { ZaloQuoteDialog } from "./components/zalo-quote-dialog"
+import type { ZaloInboxPresentation } from "./components/zalo-sender"
 import { ZaloTimelineDialog } from "./components/zalo-timeline-dialog"
 import { canPrivateReplyToComment } from "./lib/private-reply"
 import { enqueueSend, isSendQueueLocked } from "./lib/send-queue"
@@ -69,6 +77,11 @@ export function MessageList({
   const canInspectZalo = useZaloInspectPermission()
   const workspaceId = useWorkspaceId()
   const t = useTranslations()
+  const locale = useLocale()
+  const dateFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
+    [locale],
+  )
 
   const {
     conversations,
@@ -139,6 +152,25 @@ export function MessageList({
     quote: ZaloAccountQuote
   }>()
   const [forwardMessageId, setForwardMessageId] = useState<string>()
+  const [savedTarget, setSavedTarget] = useState<{
+    accountId: string
+    conversationId: string
+    messageId: string
+    createdAt: Date
+    workspaceId: string
+  }>()
+  const openSaved = (message: MessageResourceWithRelations) => {
+    const source = parseZaloAccountSourceId(message.sourceId)
+    if (source && message.conversationId === activeConversationId) {
+      setSavedTarget({
+        workspaceId,
+        accountId: source.accountId,
+        conversationId: message.conversationId,
+        messageId: message.id,
+        createdAt: message.createdAt,
+      })
+    }
+  }
   const forwardMessage = messages.find(
     (message) =>
       message.id === forwardMessageId &&
@@ -221,6 +253,36 @@ export function MessageList({
     const contactName = currentConversation?.contact?.fullName?.trim()
     if (contactName) {
       actorNames.set(activityThread.directProviderUid, contactName)
+    }
+  }
+  const senderFor = (message: MessageResourceWithRelations | undefined) => {
+    if (
+      !(message && zaloInboxes.has(message.contactInboxId)) ||
+      message.messageType !== "incoming"
+    ) {
+      return
+    }
+    if (groupAudience) {
+      const sender = getZaloGroupMessage(message.contentAttributes)
+      if (
+        !sender ||
+        sender.isSelf ||
+        sender.threadId !== groupAudience.providerGroupId
+      ) {
+        return
+      }
+      return {
+        uid: sender.senderId,
+        name: sender.senderName || actorNames.get(sender.senderId),
+        isGroup: true,
+      }
+    }
+    const contact = message.contact ?? currentConversation?.contact
+    return {
+      uid: activityThread?.directProviderUid ?? message.contactInboxId,
+      name: contactDisplayName(contact) || undefined,
+      avatar: contact?.avatar,
+      isGroup: false,
     }
   }
   const activityFor = (
@@ -465,6 +527,7 @@ export function MessageList({
     previousFirstRow.current = undefined
     setHighlightedId(undefined)
     setQuoteDialog(undefined)
+    setSavedTarget(undefined)
     pendingPrependSeqRef.current = null
     didAutoSelectCommentRef.current = false
     if (activeConversationId) {
@@ -545,7 +608,9 @@ export function MessageList({
     })
   }
 
-  const highlightMessage = (message: MessageResourceWithRelations) => {
+  const highlightMessage = (
+    message: Pick<MessageResourceWithRelations, "id" | "conversationId">,
+  ) => {
     const row = rowIndexByMessage.get(message.id)
     if (row === undefined || message.conversationId !== activeConversationId) {
       return false
@@ -559,29 +624,54 @@ export function MessageList({
     return true
   }
 
-  const renderZaloActions = (target: MessageResourceWithRelations) =>
-    zaloInboxes.has(target.contactInboxId) ? (
-      <ZaloAccountMessageActions
-        forward={
-          canForward(target) && activeInbox?.id === target.contactInboxId
-            ? {
-                inboxId: activeInbox.inboxId,
-                open: () => setForwardMessageId(target.id),
-              }
-            : undefined
-        }
-        inspect={{
-          accountId:
-            getZaloAccountId(target.contentAttributes) ??
-            groupAudience?.accountId ??
-            "",
-          canInspect: canInspectZalo,
-        }}
-        key={`${workspaceId}:${target.conversationId}:${target.id}:${new Date(target.createdAt).toISOString()}`}
-        message={target}
-        workspaceId={workspaceId}
-      />
-    ) : null
+  const renderZaloActions = (target: MessageResourceWithRelations) => {
+    if (!zaloInboxes.has(target.contactInboxId)) {
+      return null
+    }
+    const changeReaction = activityFor(target)?.changeReaction
+    return (
+      <>
+        {target.type === "message" &&
+          getZaloGroupMessage(target.contentAttributes)?.msgType !==
+            "group.poll" &&
+          target.sourceId &&
+          !target.deletedAt &&
+          !zaloMessageLabel(target) && (
+            <Button
+              aria-label={t("zaloAccount.reply")}
+              className="size-7 self-center"
+              onClick={() => setReplyToMessage(target)}
+              size="icon"
+              type="button"
+              variant="ghost"
+            >
+              <ReplyIcon aria-hidden className="size-4" />
+            </Button>
+          )}
+        {changeReaction && <ReactionPicker changeReaction={changeReaction} />}
+        <ZaloAccountMessageActions
+          forward={
+            canForward(target) && activeInbox?.id === target.contactInboxId
+              ? {
+                  inboxId: activeInbox.inboxId,
+                  open: () => setForwardMessageId(target.id),
+                }
+              : undefined
+          }
+          inspect={{
+            accountId:
+              getZaloAccountId(target.contentAttributes) ??
+              groupAudience?.accountId ??
+              "",
+            canInspect: canInspectZalo,
+          }}
+          key={`${workspaceId}:${target.conversationId}:${target.id}:${new Date(target.createdAt).toISOString()}`}
+          message={target}
+          workspaceId={workspaceId}
+        />
+      </>
+    )
+  }
 
   const quoteProps = (message: MessageResourceWithRelations) => {
     if (!zaloInboxes.has(message.contactInboxId)) {
@@ -641,7 +731,12 @@ export function MessageList({
     // `min-h-0`: Virtuoso's scroller is `height: 100%`, so without it this item
     // is floored at the full list height and pushes the composer below the fold
     // instead of scrolling inside itself.
-    <div className="relative flex min-h-0 flex-1 flex-col px-3">
+    <div
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col px-3",
+        activeChannel === "zaloAccount" && "border-y bg-muted/40",
+      )}
+    >
       {timelineSlot &&
         activeConversationId &&
         activeInbox?.channel === "zaloAccount" &&
@@ -656,6 +751,38 @@ export function MessageList({
             workspaceId={workspaceId}
           />,
           timelineSlot,
+        )}
+      {groupAudience &&
+        activeConversationId &&
+        activeInbox?.channel === "zaloAccount" && (
+          <ZaloGroupPinnedMessages
+            accountId={groupAudience.accountId}
+            canSelect={(id) => rowIndexByMessage.has(id)}
+            conversationId={activeConversationId}
+            groupId={groupAudience.groupId}
+            isVisible={(messageId) => {
+              const row = rowIndexByMessage.get(messageId)
+              const message =
+                row === undefined
+                  ? undefined
+                  : rows[row]?.items.find((item) => item.id === messageId)
+              return !(
+                message?.deletedAt ||
+                (message && zaloMessageLabel(message))
+              )
+            }}
+            onSelect={(id) =>
+              highlightMessage({ id, conversationId: activeConversationId })
+            }
+            revision={
+              messages.findLast(
+                (message) =>
+                  getZaloGroupEventLabel(message, true) ===
+                  "groupEvents.topicUpdated",
+              )?.id
+            }
+            workspaceId={workspaceId}
+          />
         )}
       <Virtuoso
         alignToBottom={true}
@@ -676,97 +803,127 @@ export function MessageList({
           if (!message) {
             return null
           }
-          if (row.album) {
+          const isZalo = zaloInboxes.has(message.contactInboxId)
+          const rowIndex = rowIndexByMessage.get(message.id) ?? 0
+          const previous = rows[rowIndex - 1]?.items[0]
+          const next = rows[rowIndex + 1]?.items[0]
+          const createdAt = isZalo ? new Date(message.createdAt) : undefined
+          const sameDay = (other?: MessageResourceWithRelations) =>
+            Boolean(
+              createdAt &&
+                other &&
+                isSameDay(createdAt, new Date(other.createdAt)),
+            )
+          const sender = row.items.map(senderFor).find(Boolean)
+          const sameSender = (other?: MessageResourceWithRelations) =>
+            Boolean(
+              other &&
+                message.contactInboxId === other.contactInboxId &&
+                message.messageType === other.messageType &&
+                (message.messageType === "outgoing" ||
+                  (sender && senderFor(other)?.uid === sender.uid)),
+            )
+          const presentation: ZaloInboxPresentation | undefined = isZalo
+            ? {
+                sender,
+                groupStart: !(sameDay(previous) && sameSender(previous)),
+                groupEnd: !(sameDay(next) && sameSender(next)),
+              }
+            : undefined
+          const renderEvidence = (item: MessageResourceWithRelations) => {
+            const activity = activityFor(item)
             return (
-              <div className="pb-1.5">
-                <ZaloAlbumBubble
-                  highlightedId={highlightedId}
-                  items={row.items}
-                  profileScope={groupProfileFor(message)}
-                  renderActions={(item) => (
-                    <>
-                      {renderZaloActions(item)}
-                      {item.sourceId &&
-                        !item.deletedAt &&
-                        !zaloMessageLabel(item) && (
-                          <Button
-                            aria-label={t("zaloAccount.reply")}
-                            className="size-7"
-                            onClick={() => setReplyToMessage(item)}
-                            size="icon"
-                            type="button"
-                            variant="ghost"
-                          >
-                            <ReplyIcon aria-hidden className="size-4" />
-                          </Button>
-                        )}
-                    </>
-                  )}
-                  renderEvidence={(item) => {
-                    const activity = activityFor(item)
-                    return (
-                      activity && (
-                        <ZaloMessageEvidence
-                          activity={activity}
-                          attributes={item.contentAttributes}
-                          message={item}
-                        />
-                      )
-                    )
-                  }}
-                />
-              </div>
+              <ZaloMessageEvidence
+                activity={
+                  activity && { ...activity, changeReaction: undefined }
+                }
+                attributes={item.contentAttributes}
+                message={item}
+              />
             )
           }
+          const activity = activityFor(message)
           return (
-            <div
-              className={cn(
-                "pb-1.5",
-                highlightedId === message.id &&
-                  "rounded-lg ring-2 ring-primary",
-              )}
-              data-message-id={message.id}
-            >
-              <TranslatedMessage message={message}>
-                {(translation) => (
-                  <MessageItem
-                    canPrivateReply={(comment) =>
-                      canPrivateReplyToComment({
-                        channel: activeChannel,
-                        message: comment,
-                      })
-                    }
-                    key={message.id}
-                    message={message}
-                    onChangeHide={() => handleChangeHideState(message)}
-                    onChangeLike={() => handleChangeLikeState(message)}
-                    onDelete={
-                      groupAudience
-                        ? undefined
-                        : () => {
-                            handleDeleteComment({
-                              id: message.id,
-                              createdAt: message.createdAt,
-                            })
-                          }
-                    }
-                    onEdit={groupAudience ? undefined : handleEditMessage}
-                    onPrivateReply={handlePrivateReplyComment}
-                    onReply={handleReplyComment}
-                    renderResend={(failed) => (
-                      <ResendMessageButton message={failed} />
-                    )}
-                    renderZaloActions={renderZaloActions}
-                    translation={translation}
-                    zaloAccount={zaloInboxes.has(message.contactInboxId)}
-                    {...quoteProps(message)}
-                    zaloActivity={activityFor(message)}
-                    zaloGroup={!!groupAudience}
-                    zaloGroupProfileScope={groupProfileFor(message)}
-                  />
+            <>
+              {createdAt &&
+                !Number.isNaN(createdAt.getTime()) &&
+                !sameDay(previous) && (
+                  <time
+                    className="mx-auto my-2 block w-fit rounded-full border bg-background px-2 py-0.5 text-muted-foreground text-xs"
+                    dateTime={format(createdAt, "yyyy-MM-dd")}
+                    suppressHydrationWarning
+                  >
+                    {dateFormatter.format(createdAt)}
+                  </time>
                 )}
-              </TranslatedMessage>
-            </div>
+              {row.album ? (
+                <div className={presentation?.groupEnd ? "pb-2.5" : "pb-1"}>
+                  <ZaloAlbumBubble
+                    highlightedId={highlightedId}
+                    items={row.items}
+                    onViewSaved={openSaved}
+                    presentation={presentation}
+                    profileScope={groupProfileFor(message)}
+                    renderActions={renderZaloActions}
+                    renderEvidence={renderEvidence}
+                  />
+                </div>
+              ) : (
+                <div
+                  className={cn(
+                    !presentation && "pb-1.5",
+                    presentation?.groupEnd && "pb-2.5",
+                    presentation && !presentation.groupEnd && "pb-1",
+                    highlightedId === message.id &&
+                      "rounded-lg ring-2 ring-primary",
+                  )}
+                  data-message-id={message.id}
+                >
+                  <TranslatedMessage message={message}>
+                    {(translation) => (
+                      <MessageItem
+                        canPrivateReply={(comment) =>
+                          canPrivateReplyToComment({
+                            channel: activeChannel,
+                            message: comment,
+                          })
+                        }
+                        key={message.id}
+                        message={message}
+                        onChangeHide={() => handleChangeHideState(message)}
+                        onChangeLike={() => handleChangeLikeState(message)}
+                        onDelete={
+                          groupAudience
+                            ? undefined
+                            : () => {
+                                handleDeleteComment({
+                                  id: message.id,
+                                  createdAt: message.createdAt,
+                                })
+                              }
+                        }
+                        onEdit={groupAudience ? undefined : handleEditMessage}
+                        onPrivateReply={handlePrivateReplyComment}
+                        onReply={handleReplyComment}
+                        renderResend={(failed) => (
+                          <ResendMessageButton message={failed} />
+                        )}
+                        renderZaloActions={renderZaloActions}
+                        translation={translation}
+                        zaloAccount={isZalo}
+                        {...quoteProps(message)}
+                        zaloActivity={
+                          activity && { ...activity, changeReaction: undefined }
+                        }
+                        zaloGroup={!!groupAudience}
+                        zaloGroupProfileScope={groupProfileFor(message)}
+                        zaloInboxPresentation={presentation}
+                      />
+                    )}
+                  </TranslatedMessage>
+                </div>
+              )}
+            </>
           )
         }}
         itemsRendered={(items) => {
@@ -802,6 +959,17 @@ export function MessageList({
         ref={virtuosoRef}
         startReached={loadMoreItems}
       />
+      {savedTarget && savedTarget.conversationId === activeConversationId && (
+        <ZaloAccountSavedContentDialog
+          onOpenChange={(open) => {
+            if (!open) {
+              setSavedTarget(undefined)
+            }
+          }}
+          open
+          target={savedTarget}
+        />
+      )}
       {quoteDialog?.conversationId === activeConversationId && (
         <ZaloQuoteDialog
           {...quoteDialog}

@@ -495,6 +495,7 @@ export const zaloAccountMessageRecallService = {
       groupPolicyEpoch: input.groupPolicyEpoch,
       transition: "recall",
       receivedAt: new Date(),
+      providerActorId: event.actorId ?? null,
       providerRecalledAt:
         event.timestampSource === "provider"
           ? new Date(event.timestampMs)

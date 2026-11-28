@@ -12,7 +12,10 @@ const { invalidateQueriesMock } = vi.hoisted(() => ({
 }))
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: invalidateQueriesMock }),
+  useQueryClient: () => ({
+    invalidateQueries: invalidateQueriesMock,
+    setQueriesData: vi.fn(),
+  }),
 }))
 
 const bubbleConversationToTopMock = vi.fn().mockResolvedValue(undefined)

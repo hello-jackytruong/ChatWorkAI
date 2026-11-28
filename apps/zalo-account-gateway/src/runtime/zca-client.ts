@@ -408,7 +408,11 @@ const adaptApi = (api: Awaited<ReturnType<Zalo["login"]>>): ZcaApiPort => {
           })
           api.listener.on("undo", (undo) => {
             if (handlers.onThreadEvent) {
-              for (const event of normalizeProviderThreadEvent("undo", undo)) {
+              for (const event of normalizeProviderThreadEvent(
+                "undo",
+                undo,
+                handlers.ownUid,
+              )) {
                 handlers.onThreadEvent(event)
               }
               return

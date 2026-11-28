@@ -114,6 +114,12 @@ vi.mock("@/features/messages/components/resend-message-button", () => ({
 vi.mock("@/features/messages/components/message-item", () => ({
   MessageItem: () => null,
 }))
+vi.mock(
+  "@/features/messages/components/zalo-account-saved-content-dialog",
+  () => ({
+    ZaloAccountSavedContentDialog: () => null,
+  }),
+)
 vi.mock("@/features/messages/actions/zalo-timeline.action", () => ({
   lookupZaloQuoteAction: vi.fn(),
   searchZaloTimelineAction: vi.fn(),
@@ -285,4 +291,8 @@ vi.mock("@/features/zalo-accounts/queries/use-group-message-state", () => ({
 // Server actions are transformed by Next in production; dedicated ZA action tests cover them.
 vi.mock("@/features/messages/components/zalo-account-message-actions", () => ({
   ZaloAccountMessageActions: () => null,
+}))
+
+vi.mock("@/features/messages/components/zalo-pinned-messages", () => ({
+  ZaloGroupPinnedMessages: () => null,
 }))

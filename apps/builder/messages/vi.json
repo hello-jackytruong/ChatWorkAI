@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Tin nhắn đã ghim",
+      "partial": "Một số tin nhắn ghim có thể không xem được."
+    },
+    "gallery": {
+      "close": "Đóng",
+      "wholeMessage": "Thao tác áp dụng cho tất cả ảnh trong tin nhắn này."
+    },
     "contacts": {
       "title": "Danh bạ Zalo",
       "disabled": "Không thể quản lý danh bạ cho tài khoản này.",
@@ -86,7 +94,9 @@
       "complete": "Zalo không còn lịch sử cho lượt đồng bộ này",
       "failed": "Đồng bộ đã dừng trước khi hoàn tất",
       "counts": "Trang: {pages} · Tin nhắn: {messages} · Tệp chờ tải: {media} · Bỏ qua: {skipped}",
-      "issue": "Đã xảy ra sự cố ở trang cuối."
+      "issue": "Đã xảy ra sự cố ở trang cuối.",
+      "pageLimit": "Lượt đồng bộ đã tới giới hạn số trang hoặc cửa sổ lịch sử hiện có.",
+      "repeatedPage": "Zalo trả lại trang hoặc điểm tiếp tục đã dùng trong lượt đồng bộ này."
     },
     "activity": {
       "delivered": "Đã giao",

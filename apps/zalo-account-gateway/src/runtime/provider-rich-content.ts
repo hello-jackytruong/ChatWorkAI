@@ -75,6 +75,37 @@ const cardImage = (
 ): ZaloAccountMediaResource | undefined =>
   url ? { url, kind: "image", role: "card_image", slot } : undefined
 
+const pollLabel = (value: unknown): string | undefined =>
+  typeof value === "string" ? asNonEmptyString(value) : undefined
+
+const pollCard = (
+  content: ProviderFields | undefined,
+  params: ProviderFields | undefined,
+  action: string,
+): RichPresentation => {
+  const title = pollLabel(content?.title) ?? pollLabel(content?.name)
+  const choices = [content?.options, content?.choices, params?.options].find(
+    Array.isArray,
+  )
+  const labels = (choices ?? []).flatMap((choice) => {
+    const fields = asObject(choice)
+    const label =
+      pollLabel(choice) ??
+      pollLabel(fields?.text) ??
+      pollLabel(fields?.label) ??
+      pollLabel(fields?.content)
+    return label ? [label] : []
+  })
+  return {
+    richContent: {
+      kind: "poll",
+      ...(title ? { title } : {}),
+      options: [...new Set(labels)].slice(0, 20),
+      ...(action === "close" ? { closed: true } : {}),
+    },
+  }
+}
+
 const callCard = (
   fields: ProviderFields,
   action: string,
@@ -122,6 +153,7 @@ export function normalizeProviderRichContent(input: {
   propertyExt?: unknown
   textProperties?: unknown
   isSelf: boolean
+  group?: boolean
 }): RichPresentation {
   const content = asObject(input.content)
   const extension = parseObject(asObject(input.propertyExt)?.ext)
@@ -134,6 +166,9 @@ export function normalizeProviderRichContent(input: {
     .toLowerCase()
     .replace("recommened.", "recommended.")
   const typeVariant = type.split(".").at(-1)
+  if (input.group && type === "group.poll") {
+    return pollCard(content, params, action)
+  }
   const properties = parseObject(input.textProperties)
   if (
     action === "rtf" ||

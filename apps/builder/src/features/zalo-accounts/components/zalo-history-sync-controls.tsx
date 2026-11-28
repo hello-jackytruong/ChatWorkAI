@@ -18,6 +18,18 @@ type HistoryTarget = {
   | { conversationId?: undefined; contactInboxId?: undefined }
 )
 
+function issueLabel(error: string) {
+  switch (error) {
+    case "page_limit":
+      return "pageLimit"
+    case "repeated_page":
+    case "repeated_cursor":
+      return "repeatedPage"
+    default:
+      return "issue"
+  }
+}
+
 function stillSyncing(status: string | undefined) {
   return status === "pending" || status === "running"
 }
@@ -206,7 +218,9 @@ function HistorySync({
             })}
           </p>
           {run.error && run.status !== "failed" && (
-            <p className="text-muted-foreground text-xs">{t("issue")}</p>
+            <p className="text-muted-foreground text-xs">
+              {t(issueLabel(run.error))}
+            </p>
           )}
         </div>
       )}

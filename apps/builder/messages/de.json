@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Angeheftete Nachrichten",
+      "partial": "Einige angeheftete Nachrichten sind möglicherweise nicht verfügbar."
+    },
+    "gallery": {
+      "close": "Schließen",
+      "wholeMessage": "Die Aktionen gelten für alle Bilder in dieser Nachricht."
+    },
     "contacts": {
       "title": "Zalo-Kontakte",
       "disabled": "Kontaktaktionen sind für dieses Konto nicht verfügbar.",
@@ -86,7 +94,9 @@
       "complete": "Für diese Synchronisierung hat Zalo keinen weiteren Verlauf",
       "failed": "Die Synchronisierung wurde vorzeitig beendet",
       "counts": "Seiten: {pages} · Nachrichten: {messages} · Medien in Warteschlange: {media} · Übersprungen: {skipped}",
-      "issue": "Auf der letzten Seite ist ein Problem aufgetreten."
+      "issue": "Auf der letzten Seite ist ein Problem aufgetreten.",
+      "pageLimit": "Die Synchronisierung hat den verfügbaren Verlauf oder das Seitenlimit erreicht.",
+      "repeatedPage": "Zalo hat eine Seite oder einen Cursor zurückgegeben, der in dieser Synchronisierung bereits verwendet wurde."
     },
     "activity": {
       "delivered": "Zugestellt",

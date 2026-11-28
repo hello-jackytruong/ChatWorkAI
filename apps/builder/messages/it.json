@@ -1,5 +1,13 @@
 {
   "zaloAccount": {
+    "pinnedMessages": {
+      "title": "Messaggi fissati",
+      "partial": "Alcuni messaggi fissati potrebbero non essere disponibili."
+    },
+    "gallery": {
+      "close": "Chiudi",
+      "wholeMessage": "Le azioni si applicano a tutte le immagini di questo messaggio."
+    },
     "contacts": {
       "title": "Contatti Zalo",
       "disabled": "Le operazioni sui contatti non sono disponibili per questo account.",
@@ -86,7 +94,9 @@
       "complete": "Zalo non ha altra cronologia per questa sincronizzazione",
       "failed": "La sincronizzazione si è interrotta prima di concludersi",
       "counts": "Pagine: {pages} · Messaggi: {messages} · Media in coda: {media} · Ignorati: {skipped}",
-      "issue": "È stato segnalato un problema nell’ultima pagina."
+      "issue": "È stato segnalato un problema nell’ultima pagina.",
+      "pageLimit": "La sincronizzazione ha raggiunto il limite di pagine o della cronologia disponibile.",
+      "repeatedPage": "Zalo ha restituito una pagina o un cursore già usato in questa sincronizzazione."
     },
     "activity": {
       "delivered": "Consegnato",

@@ -96,6 +96,9 @@ function Actions({
   forward?: { inboxId: string; open: () => void }
 }) {
   const t = useTranslations("zaloAccount")
+  const appliesToWholeMessage =
+    (message.attachments?.filter(({ fileType }) => fileType === "image")
+      .length ?? 0) > 1
   const client = useQueryClient()
   const [expanded, setExpanded] = useState(false)
   const [inspectionOpen, setInspectionOpen] = useState(false)
@@ -319,6 +322,11 @@ function Actions({
             }
           />
           <DropdownMenuContent align="start" className="w-60">
+            {appliesToWholeMessage && (
+              <p className="border-b px-2 py-1.5 text-muted-foreground text-xs">
+                {t("gallery.wholeMessage")}
+              </p>
+            )}
             {forward && forwardCapability.data && (
               <DropdownMenuItem onClick={forward.open}>
                 {t(

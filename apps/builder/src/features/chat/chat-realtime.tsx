@@ -71,14 +71,40 @@ export function ChatRealtime() {
       updateMessageText: state.updateMessageText,
     })),
   )
+  const pinnedQueryKey = ["zalo-group-pins", workspaceId] as const
+  const removePinnedPreviews = (messageIds: string[]) => {
+    const ids = new Set(messageIds)
+    queryClient.setQueriesData<{
+      items: { messageId: string }[]
+    }>({ queryKey: pinnedQueryKey }, (current) => {
+      if (!current?.items.some((pin) => ids.has(pin.messageId))) {
+        return current
+      }
+      return {
+        ...current,
+        items: current.items.filter((pin) => !ids.has(pin.messageId)),
+      }
+    })
+  }
   const invalidateZaloRetention = (messageId: string, attributes: unknown) => {
     const lifecycle = (
       attributes as {
-        zaloAccount?: { lifecycle?: { version?: number } }
+        zaloAccount?: {
+          lifecycle?: {
+            version?: number
+            recalled?: boolean
+            localHiddenAt?: string | null
+          }
+        }
       } | null
     )?.zaloAccount?.lifecycle
     if (lifecycle?.version !== 1) {
       return
+    }
+    if (lifecycle.recalled || lifecycle.localHiddenAt) {
+      queryClient.cancelQueries({ queryKey: pinnedQueryKey }, { revert: false })
+      removePinnedPreviews([messageId])
+      queryClient.invalidateQueries({ queryKey: pinnedQueryKey })
     }
     queryClient.invalidateQueries({
       queryKey: zaloMessageStateKey(workspaceId),
@@ -243,10 +269,12 @@ export function ChatRealtime() {
     messageDeleted: (event) => {
       flushPendingCreatedMessages()
       markMessagesDeleted(event.data.messageIds)
+      removePinnedPreviews(event.data.messageIds)
     },
     messageRemoved: (event) => {
       flushPendingCreatedMessages()
       removeMessages(event.data.messageIds)
+      removePinnedPreviews(event.data.messageIds)
     },
     messageIdAssigned: (event) => {
       flushPendingCreatedMessages()

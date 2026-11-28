@@ -438,7 +438,10 @@ an endpoint's scope.
   single resource id (`/v1/conversations/{id}/...`), not the private API's
   bulk-by-ids shape. `conversations.list` accepts `inboxIds` as a JSON array
   of ids from `inboxes.list` (empty or omitted means all inboxes). With `channel`,
-  both restrictions match the same contact inbox. Inbox filtering uses the
+  both restrictions match the same contact inbox. For `channel=zaloAccount`,
+  set `zaloConversationKind=person` for direct messages or
+  `zaloConversationKind=channelGroup` for groups. Omit it to include both.
+  The kind also matches on the same contact inbox. Inbox filtering uses the
   contact's linked inboxes because conversations are shared per contact.
   The Inbox filter panel also exposes the same AND/OR contact conditions as
   Contacts, including assigned contact tags, custom fields, and dates. Its

@@ -1,5 +1,8 @@
-import { expect, it } from "vitest"
-import { normalizeZaloProfile } from "../src/runtime/provider-profile"
+import { expect, it, vi } from "vitest"
+import {
+  normalizeZaloProfile,
+  readProviderProfiles,
+} from "../src/runtime/provider-profile"
 
 it("keeps Zalo and account display names separate and records field provenance", () => {
   expect(
@@ -60,4 +63,26 @@ it("does not project a mismatched or empty provider profile", () => {
       data: { userId: "99", displayName: "Other person" },
     }).fields,
   ).toEqual({})
+})
+
+it("falls back to the verified account avatar when the large image is unusable", async () => {
+  const api = {
+    getUserInfo: vi.fn().mockResolvedValue({ changed_profiles: {} }),
+    getFullAvatar: vi.fn().mockResolvedValue({
+      full_avatar: "https://untrusted.example/avatar",
+    }),
+    getAvatarUrlProfile: vi.fn().mockResolvedValue({
+      "42": { avatar: "https://avatar.zadn.vn/avatar.png" },
+    }),
+  }
+
+  await expect(
+    readProviderProfiles(api, { uids: ["42"], largeAvatar: true }),
+  ).resolves.toMatchObject([
+    {
+      uid: "42",
+      fields: { avatarUrl: { value: "https://avatar.zadn.vn/avatar.png" } },
+    },
+  ])
+  expect(api.getAvatarUrlProfile).toHaveBeenCalledExactlyOnceWith("42")
 })

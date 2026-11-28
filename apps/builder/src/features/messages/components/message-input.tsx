@@ -5,6 +5,7 @@ import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { Form } from "@chatbotx.io/ui/components/ui/form"
 import { Textarea } from "@chatbotx.io/ui/components/ui/textarea"
 import { useIsTouchDevice } from "@chatbotx.io/ui/hooks/use-touch-device"
+import { cn } from "@chatbotx.io/ui/lib/utils"
 import { createId } from "@chatbotx.io/utils"
 import { channelTypes } from "@chatbotx.io/utils/channel"
 import {
@@ -930,7 +931,12 @@ export const MessageInput = () => {
   }
 
   return (
-    <div className="m-3 shrink-0 rounded-xl border pt-2">
+    <div
+      className={cn(
+        "m-3 shrink-0 rounded-xl border pt-2",
+        composerInbox?.channel === "zaloAccount" && "bg-card",
+      )}
+    >
       {groupSendDisabled && (
         <p className="px-3 pb-2 text-muted-foreground text-xs" role="status">
           {groupInbox.data?.status === "needs_reauth"
@@ -1181,17 +1187,30 @@ export const MessageInput = () => {
             !isSendLocked && (
               <ZaloComposer
                 conversationId={conversation.id}
+                draft={{
+                  text: draftText ?? "",
+                  mentions: canMention
+                    ? updateZaloMentionRanges(
+                        mentionDraft.text,
+                        draftText ?? "",
+                        mentionDraft.mentions,
+                      )
+                    : [],
+                }}
                 inboxId={composerInbox.inboxId}
                 key={`${conversation.id}:${composerInbox.inboxId}`}
-                mentionDraft={canMention ? mentionDraft : undefined}
-                onSend={(content) => {
+                onSend={(content, consumedDraft) => {
                   const queued = sendZaloContent(content)
                   if (
                     queued &&
-                    content.zaloAccountContent?.kind === "text" &&
-                    content.zaloAccountContent.mentions?.length
+                    consumedDraft !== undefined &&
+                    (form.getValues("text") ?? "") === consumedDraft
                   ) {
-                    clearDraft()
+                    form.setValue("text", "")
+                    setMentionDraft({ text: "", mentions: [] })
+                    setMentionQuery(null)
+                    resetPreview()
+                    textareaRef.current?.focus()
                   }
                   return queued
                 }}

@@ -21,6 +21,59 @@ const base = {
 }
 
 describe("normalizeProviderMessage", () => {
+  it("normalizes a group poll summary from JSON params without exposing voting or navigation data", () => {
+    const result = normalizeProviderMessage({
+      ...base,
+      type: 1,
+      data: {
+        ...base.data,
+        msgType: "group.poll",
+        content: {
+          title: "Where should we meet?",
+          action: "close",
+          href: "https://provider.example.test/untrusted",
+          params: JSON.stringify({
+            options: [
+              { text: "Hà Nội", id: 21, voters: ["private-user"] },
+              { label: "Đà Nẵng", id: 19 },
+              "Hội An",
+              { html: "<button>Vote</button>" },
+              " ",
+            ],
+            selectedOptionIds: [21],
+          }),
+        },
+      },
+    })
+    expect(result).toMatchObject({ kind: "group" })
+    expect(result.kind === "group" && result.message.richContent).toEqual({
+      kind: "poll",
+      title: "Where should we meet?",
+      options: ["Hà Nội", "Đà Nẵng", "Hội An"],
+      closed: true,
+    })
+  })
+
+  it("limits a group poll to 20 display labels and leaves direct messages outside that renderer", () => {
+    const data = {
+      ...base.data,
+      msgType: "group.poll",
+      content: JSON.stringify({
+        action: "vote",
+        choices: Array.from({ length: 23 }, (_, index) => `Option ${index}`),
+      }),
+    }
+    const group = normalizeProviderMessage({ ...base, type: 1, data })
+    expect(group.kind === "group" && group.message.richContent).toEqual({
+      kind: "poll",
+      options: Array.from({ length: 20 }, (_, index) => `Option ${index}`),
+    })
+    const direct = normalizeProviderMessage({ ...base, data })
+    expect(
+      direct.kind === "direct" && direct.message.richContent,
+    ).toBeUndefined()
+  })
+
   it("retains a GIF's trusted provider source without producing a mirrored attachment", () => {
     const gif = "https://photo.zdn.vn/animation.gif"
     const result = normalizeProviderMessage({

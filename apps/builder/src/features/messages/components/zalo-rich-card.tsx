@@ -4,6 +4,7 @@ import {
 } from "@chatbotx.io/sdk"
 import { cn } from "@chatbotx.io/ui/lib/utils"
 import {
+  BarChart3Icon,
   ContactRoundIcon,
   ExternalLinkIcon,
   LandmarkIcon,
@@ -37,6 +38,8 @@ export function ZaloRichCard({
 }) {
   const t = useTranslations("zaloAccount.richMessage")
   const fields = useTranslations("fields")
+  const poll = useTranslations("pollManager")
+  const status = useTranslations("workingHours.dateDialog")
 
   switch (content.kind) {
     case "link": {
@@ -160,6 +163,26 @@ export function ZaloRichCard({
             title={content.title || fields("qrCode.label")}
           />
           <CardImage alt={fields("qrCode.label")} image={image} layout="qr" />
+        </div>
+      )
+    case "poll":
+      return (
+        <div className={cardClass}>
+          <CardDetails
+            detail={content.closed ? status("closed") : undefined}
+            icon={<BarChart3Icon aria-hidden className="size-5" />}
+            title={content.title ?? poll("feature")}
+          >
+            {content.options.length > 0 && (
+              <ul className="list-disc space-y-1 ps-4 text-muted-foreground">
+                {content.options.map((option) => (
+                  <li className="wrap-break-word" key={option}>
+                    {option}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardDetails>
         </div>
       )
     case "call": {

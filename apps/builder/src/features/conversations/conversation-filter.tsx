@@ -22,7 +22,7 @@ import {
   UserLockIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useFormContext, useWatch } from "react-hook-form"
 import type { ConversationFilters } from "../chat/store/chat-store"
 import { useChatStore } from "../chat/store/chat-store-provider"
@@ -47,6 +47,16 @@ export function ConversationFilter({
   const watchedChannel = useWatch({ control, name: "channel" }) as
     | string
     | undefined
+  const zaloConversationKind = useWatch({
+    control,
+    name: "zaloConversationKind",
+  })
+  const isZaloAccount = watchedChannel === "zaloAccount"
+  useEffect(() => {
+    if (!isZaloAccount && zaloConversationKind) {
+      setValue("zaloConversationKind", undefined)
+    }
+  }, [isZaloAccount, zaloConversationKind, setValue])
 
   const inboxOptions = useConfiguredInboxTypeOptions({ enabled: open })
   const inboxes = useInboxList({ enabled: open })
@@ -68,6 +78,7 @@ export function ConversationFilter({
     (filters.inboxIds?.length ?? 0) +
     (filters.tags?.length ?? 0) +
     (filters.channel && filters.channel !== "omnichannel" ? 1 : 0) +
+    (isZaloAccount && zaloConversationKind ? 1 : 0) +
     (filters.assignedId && filters.assignedId !== "all" ? 1 : 0)
   const hasFilter = filterCount > 0
   const excludedFilterFields = useMemo(
@@ -162,6 +173,20 @@ export function ConversationFilter({
             options={inboxOptions}
             required
           />
+
+          {isZaloAccount && (
+            <SelectField
+              allowClear
+              clearLabel={t("fields.botCategory.options.all")}
+              label={t("fields.type.label")}
+              name="zaloConversationKind"
+              options={[
+                { label: t("fields.directMessage.label"), value: "person" },
+                { label: t("zaloAccount.groupBadge"), value: "channelGroup" },
+              ]}
+              placeholder={t("fields.botCategory.options.all")}
+            />
+          )}
 
           <MultiSelectField
             label={t("fields.inbox.label")}
