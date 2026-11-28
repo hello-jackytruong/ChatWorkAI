@@ -10,6 +10,7 @@ import { z } from "zod"
 import { workspaceIdAndIdRequestParams } from "@/features/common/schema"
 import { requireWorkspacePermission } from "@/lib/auth/require-workspace-permission"
 import { workspaceActionClient } from "@/lib/safe-action"
+import { withZaloGroupResources } from "../lib/to-resource"
 import {
   zaloAccountGroupResource,
   zaloAccountStatusResource,
@@ -38,7 +39,7 @@ export const getZaloAccountOperationsAction = workspaceActionClient
     const groups = z
       .array(zaloAccountGroupResource)
       .parse(await zaloAccountGroupService.list({ workspaceId, accountId }))
-    return { status, groups }
+    return { status, groups: await withZaloGroupResources(workspaceId, groups) }
   })
 
 export const setZaloAccountGroupMessagingAction = workspaceActionClient

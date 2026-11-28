@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   set: vi.fn(),
   eval: vi.fn(),
   resolveAccount: vi.fn(),
+  resolveAccountByInbox: vi.fn(),
+  listZaloCardContacts: vi.fn(),
   directTarget: vi.fn(),
   importSelected: vi.fn(),
   contactCounterUserIds: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock("@chatbotx.io/redis", () => ({
   },
 }))
 vi.mock("@chatbotx.io/database/repositories", () => ({
+  contactInboxRepository: { listZaloCardContacts: mocks.listZaloCardContacts },
   zaloAccountFriendImportRepository: { importSelected: mocks.importSelected },
   zaloAccountSendAttemptRepository: { directTarget: mocks.directTarget },
 }))
@@ -37,7 +40,10 @@ vi.mock("../src/conversation/service", () => ({
   conversationService: { findOrCreate: mocks.findOrCreateConversation },
 }))
 vi.mock("../src/zalo-account/service", () => ({
-  zaloAccountService: { findById: mocks.resolveAccount },
+  zaloAccountService: {
+    findById: mocks.resolveAccount,
+    findByInboxId: mocks.resolveAccountByInbox,
+  },
 }))
 vi.mock("../src/zalo-account/transport.service", () => ({
   zaloAccountCommandTransportService: {
@@ -97,6 +103,44 @@ afterEach(() => {
 })
 
 describe("Zalo Account contact operations", () => {
+  it("projects just the workspace directory, omits phone numbers and retains the contact access scope", async () => {
+    const contactScope = {
+      canViewEmailAndPhone: false,
+      restrictToAssignedUserId: "agent",
+    }
+    mocks.listZaloCardContacts.mockResolvedValueOnce([
+      {
+        id: "1",
+        uid: peer,
+        name: "Linh",
+        avatarUrl: null,
+        phoneNumber: "0123456789",
+      },
+    ])
+    await expect(
+      service.listCardContacts({ ...scope, query: "Lin", contactScope }),
+    ).resolves.toEqual({
+      contacts: [{ uid: peer, name: "Linh", avatarUrl: null }],
+    })
+    expect(mocks.listZaloCardContacts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "1",
+        inboxId: "inbox-2",
+        query: "Lin",
+        restrictToAssignedUserId: "agent",
+      }),
+    )
+    mocks.resolveAccountByInbox.mockResolvedValueOnce(null)
+    await expect(
+      service.assertCardContact({
+        workspaceId: "99",
+        inboxId: "inbox-2",
+        uid: peer,
+      }),
+    ).rejects.toThrow("Zalo Account contact not found")
+    expect(mocks.listZaloCardContacts).toHaveBeenCalledOnce()
+  })
+
   it("quietly imports an explicitly selected new UID and accounts for it once", async () => {
     const tx = { transaction: "contact import" }
     mocks.directTarget.mockResolvedValueOnce(null)

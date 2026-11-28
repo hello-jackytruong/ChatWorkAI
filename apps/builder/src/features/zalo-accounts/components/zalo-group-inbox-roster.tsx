@@ -10,6 +10,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslations } from "next-intl"
 import { listZaloGroupInboxMembersAction } from "../actions/group-inbox.action"
 import type { ZaloGroupConversation } from "../lib/group-content"
+import { rememberZaloGroupIdentities } from "../queries/use-group-identities"
 import { zaloGroupInboxKey } from "../queries/use-group-inbox"
 
 export function ZaloGroupInboxRoster({
@@ -33,9 +34,8 @@ export function ZaloGroupInboxRoster({
   ] as const
   const query = useInfiniteQuery({
     queryKey,
-    gcTime: 0,
     retry: false,
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 5 * 60_000,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam: cursor, signal }) => {
       const result = await listZaloGroupInboxMembersAction(
@@ -50,6 +50,16 @@ export function ZaloGroupInboxRoster({
       signal.throwIfAborted()
       if (!result?.data) {
         throw new Error("Could not read Zalo group members")
+      }
+      if (result.data.visibility === "visible") {
+        rememberZaloGroupIdentities(
+          client,
+          workspaceId,
+          { ...audience, conversationId },
+          result.data.members.filter(
+            (member) => member.name || member.avatarUrl,
+          ),
+        )
       }
       return result.data
     },
@@ -85,7 +95,13 @@ export function ZaloGroupInboxRoster({
       </p>
     )
   }
-  const members = pages.flatMap((page) => page.members)
+  const members = [
+    ...new Map(
+      pages
+        .flatMap((page) => page.members)
+        .map((member) => [member.uid, member]),
+    ).values(),
+  ]
 
   return (
     <div className="space-y-2">

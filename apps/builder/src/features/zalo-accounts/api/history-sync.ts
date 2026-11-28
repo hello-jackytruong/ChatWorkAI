@@ -63,18 +63,18 @@ export const zaloAccountHistorySyncOperations = {
       path: accountPath,
       summary: "Read personal Zalo account history sync status",
       description:
-        "Returns the latest account-wide direct-history progress, or null when this scope has no retained run.",
+        "Returns the latest direct-history progress and the bounded automatic group catch-up outcome.",
       tags: ["Zalo Accounts"],
     })
     .input(accountInput)
-    .output(statusOutput)
+    .output(statusOutput.extend({ groupCatchup: runOutput.nullable() }))
     .errors(possibleErrorsOnFindingResource)
     .handler(async ({ context, input }) => ({
       enabled: isZaloAccountHistorySyncEnabled(),
-      run: await zaloAccountHistorySyncService.status({
+      ...(await zaloAccountHistorySyncService.accountStatus({
         ...input,
         workspaceId: context.workspace.id,
-      }),
+      })),
     })),
 
   startHistorySync: accountApi

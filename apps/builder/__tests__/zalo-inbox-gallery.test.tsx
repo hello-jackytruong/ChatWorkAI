@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import type { AttachmentResource } from "@/features/attachments/schema/resource"
 import { ZaloAlbumBubble } from "@/features/messages/components/zalo-album-bubble"
+import type { SaveZaloGalleryImages } from "@/features/messages/components/zalo-image-gallery"
+import { buildZaloConversationRows } from "@/features/messages/lib/zalo-conversation-rows"
 import type { MessageResourceWithRelations } from "@/features/messages/schema/resource"
 
 vi.mock("next-intl", () => ({
@@ -25,6 +27,7 @@ const image = (id: string) =>
   ({
     id,
     fileType: "image",
+    mimeType: "image/jpeg",
     name: id,
     originPath: `originals/${id}.jpg`,
     thumbnailPath: assetUrl(`preview-${id}`),
@@ -34,6 +37,10 @@ const image = (id: string) =>
 function message(id: string, attachments: AttachmentResource[] = [image(id)]) {
   return {
     id,
+    contactInboxId: "zalo",
+    conversationId: "conversation",
+    workspaceId: "workspace",
+    sourceId: `za:account:user:thread:${id}`,
     attachments,
     messageType: "incoming",
     text: "Album caption",
@@ -53,12 +60,16 @@ afterEach(() => {
   container.remove()
 })
 
-const render = (items: MessageResourceWithRelations[]) => {
+const render = (
+  items: MessageResourceWithRelations[],
+  saveImages?: SaveZaloGalleryImages,
+) => {
   act(() => {
     root.render(
       <ZaloAlbumBubble
         items={items}
         renderActions={(item) => <button type="button">{item.id}</button>}
+        saveImages={saveImages}
       />,
     )
   })
@@ -89,7 +100,7 @@ describe("Zalo Inbox image gallery", () => {
   })
 
   test.each([
-    1, 2, 3, 4, 5, 9, 11,
+    1, 2, 4, 6, 9, 12,
   ])("previews at most nine of %i ordered images without requesting originals", (count) => {
     render(Array.from({ length: count }, (_, index) => message(`m${index}`)))
 
@@ -114,6 +125,139 @@ describe("Zalo Inbox image gallery", () => {
         document.querySelector(`[role="dialog"] img[src="${assetUrl("m9")}"]`),
       ).not.toBeNull()
     }
+  })
+
+  test.each([
+    "incoming",
+    "outgoing",
+  ] as const)("%s galleries keep the same compact layout for both album forms", (messageType) => {
+    for (const count of [1, 2, 4, 6, 9, 12]) {
+      const ordered = Array.from({ length: count }, (_, index) =>
+        image(`image-${index}`),
+      )
+      const oneMessage = { ...message("batch", ordered), messageType }
+      const providerEvents = ordered.map((attachment, index) => ({
+        ...message(`event-${index}`, [attachment]),
+        messageType,
+        contentAttributes: {
+          zaloAccount: {
+            album: { layoutId: "layout", index, itemCount: Math.max(2, count) },
+          },
+        },
+      }))
+      const reversed = [...providerEvents].reverse()
+      const rows = buildZaloConversationRows(
+        [...reversed, { ...reversed[0], id: "duplicate-row" }],
+        new Set(["zalo"]),
+      )
+      expect(rows).toHaveLength(1)
+      for (const items of [[oneMessage], rows[0].items]) {
+        render(items)
+        const surface = container.querySelector(
+          '[data-slot="zalo-photo-bubble"]',
+        )
+        expect(surface?.classList.contains("w-72")).toBe(true)
+        expect(surface?.classList.contains("max-w-full")).toBe(true)
+        expect(
+          surface
+            ?.querySelector(".grid")
+            ?.classList.contains(
+              ["grid-cols-1", "grid-cols-2", "grid-cols-3"][
+                Number(count > 1) + Number(count >= 6)
+              ],
+            ),
+        ).toBe(true)
+        expect(
+          Array.from(
+            surface?.querySelectorAll("[data-attachment-id]") ?? [],
+          ).map((node) => node.getAttribute("data-attachment-id")),
+        ).toEqual(ordered.slice(0, 9).map(({ id }) => id))
+        expect(surface?.querySelectorAll("time")).toHaveLength(1)
+        expect(
+          surface?.querySelectorAll("[data-slot='zalo-photo-caption'] p"),
+        ).toHaveLength(1)
+      }
+    }
+  })
+
+  test("keeps partial provider albums ordered and consecutive IDs separate", () => {
+    const makePart = (layoutId: string, index: number) => ({
+      ...message(`${layoutId}-${index}`),
+      contentAttributes: {
+        zaloAccount: { album: { layoutId, index, itemCount: 6 } },
+      },
+    })
+    const rows = buildZaloConversationRows(
+      [makePart("first", 5), makePart("second", 0), makePart("first", 2)],
+      new Set(["zalo"]),
+    )
+    expect(rows.map(({ items }) => items.map(({ id }) => id))).toEqual([
+      ["first-2", "first-5"],
+      ["second-0"],
+    ])
+  })
+
+  test("uses the thumbnail of a tall single image without fetching the original", () => {
+    const tall = { ...image("tall"), width: 120, height: 1000 }
+    render([
+      {
+        ...message("tall", [tall]),
+        contentAttributes: {
+          zaloAccount: {
+            mediaResources: [
+              { attachmentId: "tall", role: "thumbnail", state: "stored" },
+            ],
+          },
+        },
+      },
+    ])
+    expect(tile("tall")?.style.aspectRatio).toBe("0.12")
+    expect(
+      tile("tall")?.querySelector(`img[src="${assetUrl("preview-tall")}"]`),
+    ).not.toBeNull()
+    expect(
+      tile("tall")?.querySelector(`img[src="${assetUrl("tall")}"]`),
+    ).toBeNull()
+  })
+
+  test("saves a chosen subset, retries only failures, then saves the rest of the album", async () => {
+    const save = vi
+      .fn<SaveZaloGalleryImages>()
+      .mockImplementation(async (targets) =>
+        targets.map(({ attachmentId }) => ({ attachmentId, status: "saved" })),
+      )
+      .mockResolvedValueOnce([
+        { attachmentId: "first", status: "saved" },
+        { attachmentId: "second", status: "failed" },
+      ])
+    render(
+      [message("batch", [image("first"), image("second"), image("third")])],
+      save,
+    )
+    const clickButton = async (text: string) => {
+      const button = Array.from(container.querySelectorAll("button")).find(
+        (item) => item.textContent === text,
+      )
+      expect(button).toBeDefined()
+      await act(async () => button?.click())
+    }
+    await clickButton("mediaLibrary.selectPhotos")
+    act(() => tile("first")?.click())
+    act(() => tile("second")?.click())
+    await clickButton("mediaLibrary.saveSelectedPhotos")
+    await clickButton("mediaLibrary.retryFailedPhotos")
+    await clickButton("actions.cancel")
+    await clickButton("mediaLibrary.saveAllPhotos")
+    expect(
+      save.mock.calls.map(([targets]) =>
+        targets.map(({ attachmentId }) => attachmentId),
+      ),
+    ).toEqual([["first", "second"], ["second"], ["third"]])
+    expect(
+      save.mock.calls
+        .flatMap(([targets]) => targets)
+        .every(({ messageId }) => messageId === "batch"),
+    ).toBe(true)
   })
 
   test("closes the selected image viewer when its message is recalled", () => {

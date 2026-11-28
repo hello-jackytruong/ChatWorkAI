@@ -45,12 +45,21 @@ const readKinds = z.enum([
   "getGroupBlockedMember",
   "getPendingGroupMembers",
   "getGroupLinkDetail",
+  "listPolls",
+  "getPollDetail",
 ])
 const readInput = groupManagementScope.extend({
   accountId,
   kind: readKinds.describe(
-    "Invitation inbox, blocked members, pending requests, or current group link state",
+    "Invitation inbox, blocked members, pending requests, group link state, or polls",
   ),
+  pollId: z
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional()
+    .describe("Poll ID from listPolls for the selected group"),
   invitedGroupId: z
     .string()
     .regex(/^\d{1,200}$/)
@@ -110,7 +119,7 @@ export const zaloAccountGroupManagementOperations = {
       summary: "Read Zalo group management details",
       tags,
       description:
-        "Read one invitation, blocked or pending member page, or the selected group's link state. When Zalo omits records, the result remains partial.",
+        "Read invitations, moderation, the group link, or a bounded poll board. Poll details require a poll found in the selected group's board.",
     })
     .input(readInput)
     .output(zaloAccountGroupManagementResultSchema)
@@ -124,6 +133,7 @@ export const zaloAccountGroupManagementOperations = {
         limit,
         offset,
         invitedGroupId,
+        pollId,
       } = input
       const candidates = {
         getGroupInviteBoxList: { kind, page, limit },
@@ -131,6 +141,8 @@ export const zaloAccountGroupManagementOperations = {
         getGroupBlockedMember: { kind, page, limit },
         getPendingGroupMembers: { kind, offset, limit },
         getGroupLinkDetail: { kind },
+        listPolls: { kind },
+        getPollDetail: { kind, pollId },
       }
       return await zaloAccountGroupManagementService.read({
         workspaceId: workspaceForGroupManagement(context),

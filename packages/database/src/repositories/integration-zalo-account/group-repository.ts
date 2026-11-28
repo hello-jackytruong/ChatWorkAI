@@ -216,6 +216,41 @@ export const integrationZaloAccountGroupRepository = {
       .returning()
     return updated ?? null
   },
+  listHistoryCatchupTargets(input: {
+    workspaceId: string
+    accountId: string
+    limit: number
+    offset: number
+  }) {
+    const group = integrationZaloAccountGroupModel
+    return db
+      .select({
+        conversationId: group.conversationId,
+        contactInboxId: group.contactInboxId,
+      })
+      .from(group)
+      .innerJoin(
+        conversationModel,
+        and(
+          eq(group.conversationId, conversationModel.id),
+          eq(conversationModel.workspaceId, input.workspaceId),
+        ),
+      )
+      .where(
+        and(
+          scope(input),
+          eq(group.accessible, true),
+          eq(group.receiveEnabled, true),
+        ),
+      )
+      .orderBy(
+        sql`${conversationModel.lastActivityAt} desc nulls last`,
+        asc(group.id),
+      )
+      .limit(input.limit)
+      .offset(input.offset)
+  },
+
   async list(
     input: { workspaceId: string; accountId: string },
     tx: DatabaseClient = db,

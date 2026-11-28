@@ -6,12 +6,45 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import messages from "../messages/en.json"
 import { ZaloAccountManage } from "../src/features/zalo-accounts/components/zalo-account-manage"
 
+const dashboard = {
+  data: [
+    {
+      id: "2",
+      inboxId: "3",
+      connectionId: "4",
+      name: "Personal Zalo",
+      status: "connected",
+      groupMessagingEnabled: true,
+      gatewayAvailable: true,
+      socketOpen: true,
+      recentActivityAt: null,
+      uptime: [],
+    },
+  ],
+  through: "2026-11-28T12:00:00.000Z",
+  usage: {
+    source: "chatbotx_bulk_admission" as const,
+    burst: { used: 0, limit: 10, windowMs: 60_000 },
+    daily: { used: 0, limit: 50, windowMs: 86_400_000 },
+  },
+}
+
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
   mutate: vi.fn(),
   inspect: vi.fn(),
 }))
 
+vi.mock("../src/features/zalo-accounts/actions/proxy.action", () => ({
+  getZaloAccountProxyAction: vi
+    .fn()
+    .mockResolvedValue({ data: { configured: false } }),
+  updateZaloAccountProxyAction: vi.fn(),
+}))
+vi.mock("../src/features/zalo-accounts/actions/dashboard.action", () => ({
+  getZaloDashboardAction: vi.fn(() => new Promise(() => undefined)),
+  runZaloBulkOperationsAction: vi.fn(),
+}))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock("../src/features/inboxes/provider/inbox-hook", () => ({
   useInvalidateInboxes: () => vi.fn(),
@@ -168,16 +201,8 @@ function render() {
       <QueryClientProvider client={client}>
         <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
           <ZaloAccountManage
-            accounts={[
-              {
-                id: "2",
-                name: "Personal Zalo",
-                inboxId: "3",
-                groups: [],
-                connection: { id: "4", status: "connected" },
-              } as never,
-            ]}
             canCreate
+            initialDashboard={dashboard}
             workspaceId="1"
           />
         </NextIntlClientProvider>

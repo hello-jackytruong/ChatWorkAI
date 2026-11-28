@@ -6,6 +6,7 @@ import {
   AvatarImage,
 } from "@chatbotx.io/ui/components/ui/avatar"
 import type { ZaloProfileTarget } from "@/features/zalo-accounts/components/zalo-profile-details"
+import { zaloBubbleDetailsClass } from "./message-bubble"
 import { ZaloMemberIdentity } from "./zalo-member-identity"
 
 type Sender = {
@@ -20,6 +21,8 @@ export type ZaloInboxPresentation = {
   sender?: Sender
   groupStart: boolean
   groupEnd: boolean
+  showDelivery: boolean
+  timestamp?: string
 }
 
 export function ZaloSenderAvatar({
@@ -70,8 +73,10 @@ export function ZaloSenderName({
   profileScope?: ProfileScope
 }) {
   return (
-    sender.isGroup && (
-      <span className="wrap-anywhere text-muted-foreground text-xs">
+    <span
+      className={`wrap-anywhere text-muted-foreground text-xs ${zaloBubbleDetailsClass}`}
+    >
+      {sender.isGroup ? (
         <ZaloMemberIdentity
           name={sender.name}
           profileTarget={
@@ -79,7 +84,9 @@ export function ZaloSenderName({
           }
           uid={sender.uid}
         />
-      </span>
-    )
+      ) : (
+        sender.name
+      )}
+    </span>
   )
 }

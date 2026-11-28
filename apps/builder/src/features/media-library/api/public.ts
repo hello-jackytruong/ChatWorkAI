@@ -10,6 +10,11 @@ import {
   possibleErrorsOnMutatingResource,
 } from "@/lib/orpc/orpc-error-helper"
 import { paginateInMemory } from "@/lib/public-api/list"
+import {
+  assertConversationAccessForCaller,
+  conversationScopeForCaller,
+} from "@/lib/public-api/member-scope"
+import { assertTokenScope } from "@/lib/public-api/token-scope"
 import { workspaceTokenAuthAPIForScope } from "@/orpc"
 import {
   createMediaLibraryFilePublicRequest,
@@ -30,6 +35,11 @@ import {
   renameMediaLibraryFolderPublicRequest,
   setMediaLibraryFavouritePublicRequest,
 } from "../schema/public"
+
+import {
+  saveZaloImagesRequest,
+  saveZaloImagesResponse,
+} from "../schema/zalo-images"
 
 const workspaceTokenAuthAPI = workspaceTokenAuthAPIForScope("media")
 
@@ -200,6 +210,28 @@ export const mediaLibraryPublicRouter = {
           workspaceId: context.workspace.id,
         }),
     ),
+
+  saveZaloImages: workspaceTokenAuthAPI
+    .route({
+      method: "POST",
+      path: "/v1/media-library/files/from-zalo-inbox",
+      summary: "Save Zalo Inbox photos to Media Library",
+      description:
+        "Save up to 12 ordinary photos from one Zalo Account conversation. Requires both media and inbox scopes. Get accountId from `zaloAccounts.list` and message, conversation and attachment IDs from `messages.list`. Each result reports its own status. Retry only failed or unavailable items. Provider originals must already be archived or stored by the workspace.",
+      tags,
+    })
+    .input(saveZaloImagesRequest)
+    .output(saveZaloImagesResponse)
+    .errors(possibleErrorsOnMutatingResource)
+    .handler(async ({ context, input }) => {
+      assertTokenScope(context, "inbox")
+      await assertConversationAccessForCaller(context, input.conversationId)
+      return await mediaLibraryService.saveZaloImages({
+        ...input,
+        workspaceId: context.workspace.id,
+        scope: await conversationScopeForCaller(context),
+      })
+    }),
 
   deleteFile: workspaceTokenAuthAPI
     .route({

@@ -104,7 +104,10 @@ export const InputMenu = ({
           inboxId={contactInbox.inboxId}
         />
       )}
-      <EmojiPicker onSelectEmoji={(emoji) => setContent(emoji, true)} />
+      <EmojiPicker
+        onSelectEmoji={(emoji) => setContent(emoji, true)}
+        zaloAccount={channel.success && channel.data === "zaloAccount"}
+      />
       <SavedReplyManage onSelect={onSelectSavedReply} />
     </>
   )

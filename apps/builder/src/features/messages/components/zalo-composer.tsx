@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { lazy, Suspense, useId, useState } from "react"
+import { createPortal } from "react-dom"
 import { MediaLibraryTrigger } from "@/features/media-library/components/media-library-trigger"
 import type { ListFilesResponse } from "@/features/media-library/schema"
 import { getZaloComposerCapabilityAction } from "../actions/zalo-composer-capability.action"
@@ -24,6 +25,7 @@ import {
   ZALO_COMPOSER_MAX_DEVICE_FILES,
   type ZaloComposerContent,
 } from "../schema/mutation"
+import { ZaloContactCardPicker } from "./zalo-contact-card-picker"
 import type { ZaloComposerDraft } from "./zalo-rich-text-composer"
 import { ZaloStickerPicker } from "./zalo-sticker-picker"
 import { ZaloVoiceRecorder } from "./zalo-voice-recorder"
@@ -49,13 +51,18 @@ type Props = {
   inboxId: string
   userId?: string
   draft: ZaloComposerDraft
+  editorSlot?: HTMLElement | null
+  getSelection?: () => ZaloComposerDraft["selection"]
+  onRichTextOpenChange?: (open: boolean) => void
+  onReturnDraft?: (draft: ZaloComposerDraft) => void
+  richTextDisabled?: boolean
   onSend: (content: ZaloComposerContent, consumedDraft?: string) => boolean
 }
 
 export function ZaloComposer(props: Props) {
   const t = useTranslations()
   const { workspaceId, conversationId, inboxId, onSend, userId } = props
-  const [open, setOpen] = useState<"rich" | "more" | null>(null)
+  const [open, setOpen] = useState<"more" | null>(null)
   const [richDraft, setRichDraft] = useState<ZaloComposerDraft>()
   const [mode, setMode] = useState<Mode>("media")
   const id = useId()
@@ -80,6 +87,39 @@ export function ZaloComposer(props: Props) {
     return null
   }
 
+  const sendMore = (content: ZaloComposerContent) => {
+    const queued = onSend(content)
+    if (queued) {
+      setOpen(null)
+    }
+    return queued
+  }
+
+  const closeRichText = () => {
+    setRichDraft(undefined)
+    props.onRichTextOpenChange?.(false)
+  }
+  const richEditor = richDraft && (
+    <div data-zalo-composer-editor id={`${id}-rich`}>
+      <Suspense fallback={<p role="status">{t("actions.loading")}</p>}>
+        <ZaloRichTextComposer
+          draft={richDraft}
+          onCancel={(draft) => {
+            props.onReturnDraft?.(draft)
+            closeRichText()
+          }}
+          onSend={(content, consumedDraft) => {
+            const queued = onSend(content, consumedDraft)
+            if (queued) {
+              closeRichText()
+            }
+            return queued
+          }}
+        />
+      </Suspense>
+    </div>
+  )
+
   return (
     <div className="mx-2.5 mb-1 min-w-0 rounded-lg">
       <div className="flex flex-wrap items-center gap-1">
@@ -95,10 +135,11 @@ export function ZaloComposer(props: Props) {
         )}
         <Button
           aria-controls={richDraft ? `${id}-rich` : undefined}
-          aria-expanded={open === "rich"}
+          aria-expanded={Boolean(richDraft)}
+          disabled={Boolean(richDraft) || props.richTextDisabled}
           onClick={() => {
-            setRichDraft((current) => current ?? props.draft)
-            setOpen((current) => (current === "rich" ? null : "rich"))
+            setRichDraft({ ...props.draft, selection: props.getSelection?.() })
+            props.onRichTextOpenChange?.(true)
           }}
           size="sm"
           type="button"
@@ -121,31 +162,9 @@ export function ZaloComposer(props: Props) {
           {t("zaloAccount.composer.moreMessageTypes")}
         </Button>
       </div>
-      {richDraft && (
-        <div
-          className="rounded-lg border bg-muted/30 p-2.5"
-          hidden={open !== "rich"}
-          id={`${id}-rich`}
-        >
-          <Suspense fallback={<p role="status">{t("actions.loading")}</p>}>
-            <ZaloRichTextComposer
-              draft={richDraft}
-              onCancel={() => {
-                setRichDraft(undefined)
-                setOpen(null)
-              }}
-              onSend={(content, consumedDraft) => {
-                const queued = onSend(content, consumedDraft)
-                if (queued) {
-                  setRichDraft(undefined)
-                  setOpen(null)
-                }
-                return queued
-              }}
-            />
-          </Suspense>
-        </div>
-      )}
+      {props.editorSlot
+        ? createPortal(richEditor, props.editorSlot)
+        : richEditor}
       {open === "more" && (
         <div
           className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-2.5"
@@ -169,19 +188,23 @@ export function ZaloComposer(props: Props) {
               )
             })}
           </div>
-          <ComposerFields
-            key={mode}
-            mode={mode}
-            onCancel={() => setOpen(null)}
-            onSend={(content) => {
-              const queued = onSend(content)
-              if (queued) {
-                setOpen(null)
-              }
-              return queued
-            }}
-            workspaceId={workspaceId}
-          />
+          {mode === "contactCard" ? (
+            <ZaloContactCardPicker
+              conversationId={conversationId}
+              inboxId={inboxId}
+              onCancel={() => setOpen(null)}
+              onSend={sendMore}
+              workspaceId={workspaceId}
+            />
+          ) : (
+            <ComposerFields
+              key={mode}
+              mode={mode}
+              onCancel={() => setOpen(null)}
+              onSend={sendMore}
+              workspaceId={workspaceId}
+            />
+          )}
         </div>
       )}
     </div>
@@ -194,7 +217,7 @@ function ComposerFields({
   onCancel,
   onSend,
 }: {
-  mode: Mode
+  mode: Exclude<Mode, "contactCard">
   workspaceId: string
   onCancel: () => void
   onSend: Props["onSend"]
@@ -261,14 +284,6 @@ function ComposerFields({
             kind: "link",
             url: primary.trim(),
             ...(caption && { text: caption }),
-          },
-        })
-      case "contactCard":
-        return onSend({
-          zaloAccountContent: {
-            kind: "contactCard",
-            userId: primary.trim(),
-            ...(secondary.trim() && { phoneNumber: secondary.trim() }),
           },
         })
       case "bankCard":
@@ -388,21 +403,6 @@ function ComposerFields({
           value={primary}
         />
       )}
-      {mode === "contactCard" && (
-        <div className="grid gap-2 sm:grid-cols-2">
-          <ComposerInput
-            label={t("fields.userId.label")}
-            onChange={setPrimary}
-            value={primary}
-          />
-          <ComposerInput
-            label={t("fields.phoneNumber.label")}
-            onChange={setSecondary}
-            type="tel"
-            value={secondary}
-          />
-        </div>
-      )}
       {mode === "bankCard" && (
         <div className="grid gap-2 sm:grid-cols-3">
           <ComposerInput
@@ -464,7 +464,7 @@ function ComposerInput({
   label: string
   onChange: (value: string) => void
   value: string
-  type?: "text" | "url" | "tel"
+  type?: "text" | "url"
 }) {
   const id = useId()
   return (

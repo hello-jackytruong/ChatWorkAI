@@ -2163,6 +2163,10 @@ export const zaloAccountTransportKeys = {
     const subject = `${encodeTransportKeyPart(input.workspaceId)}:${input.runtime.kind}:${encodeTransportKeyPart(input.runtime.id)}`
     return `zalo-account:{${subject}}:snapshot`
   },
+  uptime: (input: { workspaceId: string; runtime: ZaloAccountRuntimeRef }) => {
+    const subject = `${encodeTransportKeyPart(input.workspaceId)}:${input.runtime.kind}:${encodeTransportKeyPart(input.runtime.id)}`
+    return `zalo-account:{${subject}}:uptime`
+  },
   fence: (input: { workspaceId: string; runtime: ZaloAccountRuntimeRef }) => {
     const subject = `${encodeTransportKeyPart(input.workspaceId)}:${input.runtime.kind}:${encodeTransportKeyPart(input.runtime.id)}`
     return `zalo-account:{${subject}}:fence`

@@ -1,4 +1,5 @@
 import {
+  contactInboxRepository,
   zaloAccountFriendImportRepository,
   zaloAccountSendAttemptRepository,
 } from "@chatbotx.io/database/repositories"
@@ -15,6 +16,7 @@ import {
 } from "@chatbotx.io/sdk"
 import { sha256Hex } from "@chatbotx.io/utils/crypto"
 import { z } from "zod"
+import type { ContactPermissionScope } from "../contact/permission-scope"
 import { conversationService } from "../conversation/service"
 import {
   conflictException,
@@ -414,6 +416,55 @@ async function cachedPresence(
 }
 
 export const zaloAccountContactOperationsService = {
+  async listCardContacts(
+    input: Scope & {
+      query?: string
+      cursor?: string
+      contactScope?: ContactPermissionScope
+    },
+  ) {
+    const account = await requireAccount(input)
+    const limit = 20
+    const rows = await contactInboxRepository.listZaloCardContacts({
+      ...input,
+      ...input.contactScope,
+      inboxId: account.inboxId,
+      selfUid: account.zaloUid,
+      limit: limit + 1,
+    })
+    const page = rows.slice(0, limit)
+    return {
+      contacts: page.map(({ uid, name, avatarUrl }) => ({
+        uid,
+        name,
+        avatarUrl,
+      })),
+      ...(rows.length > limit && { nextCursor: page.at(-1)?.id }),
+    }
+  },
+
+  async assertCardContact(
+    input: Omit<Scope, "accountId"> & {
+      inboxId: string
+      uid: string
+      contactScope?: ContactPermissionScope
+    },
+  ) {
+    const account = await zaloAccountService.findByInboxId(input)
+    if (!(account && isZaloAccountContactOperationsEnabled(account.id))) {
+      throw notFoundException("Zalo Account contact not found")
+    }
+    const [contact] = await contactInboxRepository.listZaloCardContacts({
+      ...input,
+      ...input.contactScope,
+      selfUid: account.zaloUid,
+      limit: 1,
+    })
+    if (!contact) {
+      throw notFoundException("Zalo Account contact not found")
+    }
+  },
+
   async lookup(input: WithCommand & { operation: LookupOperation }) {
     const account = await requireAccount(input)
     const operation = zaloAccountContactOperationSchema.parse(input.operation)

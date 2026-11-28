@@ -117,19 +117,20 @@ export const integrationZaloAccountRepository = {
       previous: ZaloAccountHistoryRun | undefined,
       runtime: ZaloAccountRuntimeOrder | undefined,
     ) => ZaloAccountHistoryRun | undefined,
+    lane: "history" | "automaticGroupHistory" = "history",
   ) {
     return await withRuntimeAccount(input, async (tx, account) => {
       const next = apply(
-        account.operations?.history,
+        account.operations?.[lane],
         account.operations?.runtime,
       )
       if (!next) {
-        return account.operations?.history
+        return account.operations?.[lane]
       }
       await tx
         .update(integrationZaloAccountModel)
         .set({
-          operations: sql`jsonb_set(coalesce(${integrationZaloAccountModel.operations}, '{}'::jsonb), '{history}', ${JSON.stringify(next)}::jsonb)`,
+          operations: sql`jsonb_set(coalesce(${integrationZaloAccountModel.operations}, '{}'::jsonb), array[${lane}]::text[], ${JSON.stringify(next)}::jsonb)`,
         })
         .where(
           and(
@@ -442,6 +443,84 @@ export const integrationZaloAccountRepository = {
       .from(integrationZaloAccountModel)
       .where(eq(integrationZaloAccountModel.workspaceId, input.workspaceId))
       .orderBy(asc(integrationZaloAccountModel.name))
+  },
+
+  async findProxyConfiguration(input: { workspaceId: string; id: string }) {
+    const [row] = await db
+      .select({
+        proxy: sql<
+          NonNullable<IntegrationZaloAccountRow["operations"]>["proxy"] | null
+        >`${integrationZaloAccountModel.operations}->'proxy'`,
+      })
+      .from(integrationZaloAccountModel)
+      .where(
+        and(
+          eq(integrationZaloAccountModel.workspaceId, input.workspaceId),
+          eq(integrationZaloAccountModel.id, input.id),
+        ),
+      )
+      .limit(1)
+    return row
+  },
+
+  async setProxyConfiguration(input: {
+    workspaceId: string
+    id: string
+    proxy: NonNullable<IntegrationZaloAccountRow["operations"]>["proxy"] | null
+  }) {
+    const operations = sql`coalesce(${integrationZaloAccountModel.operations}, '{}'::jsonb)`
+    const [row] = await db
+      .update(integrationZaloAccountModel)
+      .set({
+        operations: input.proxy
+          ? sql`jsonb_set(${operations}, '{proxy}', ${JSON.stringify(input.proxy)}::jsonb)`
+          : sql`${operations} - 'proxy'`,
+      })
+      .where(
+        and(
+          eq(integrationZaloAccountModel.workspaceId, input.workspaceId),
+          eq(integrationZaloAccountModel.id, input.id),
+        ),
+      )
+      .returning({ id: integrationZaloAccountModel.id })
+    return Boolean(row)
+  },
+
+  async listDashboardAccounts(input: {
+    workspaceId: string
+    afterId?: string
+    limit: number
+  }) {
+    return await db
+      .select({
+        id: integrationZaloAccountModel.id,
+        inboxId: integrationZaloAccountModel.inboxId,
+        name: integrationZaloAccountModel.name,
+        groupMessagingEnabled:
+          integrationZaloAccountModel.groupMessagingEnabled,
+        status: connectionModel.status,
+        connectionId: connectionModel.id,
+        diagnostics: sql<ZaloAccountDiagnosticState | null>`${integrationZaloAccountModel.operations}->'diagnostics'`,
+      })
+      .from(integrationZaloAccountModel)
+      .innerJoin(
+        connectionModel,
+        and(
+          eq(connectionModel.inboxId, integrationZaloAccountModel.inboxId),
+          eq(connectionModel.workspaceId, input.workspaceId),
+          eq(connectionModel.provider, "zaloAccount"),
+        ),
+      )
+      .where(
+        and(
+          eq(integrationZaloAccountModel.workspaceId, input.workspaceId),
+          input.afterId
+            ? gt(integrationZaloAccountModel.id, input.afterId)
+            : undefined,
+        ),
+      )
+      .orderBy(asc(integrationZaloAccountModel.id))
+      .limit(Math.min(input.limit, 51))
   },
 
   async listActiveRuntimeAccounts(

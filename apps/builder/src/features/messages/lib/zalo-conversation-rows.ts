@@ -47,7 +47,21 @@ function albumItem(message: Message, zaloInboxes: ReadonlySet<string>) {
     data.layoutId,
     data.itemCount,
   ])
-  return { key, index: data.index, groupSenderRequired, senderId, redacted }
+  return {
+    key,
+    index: data.index,
+    groupSenderRequired,
+    senderId,
+    redacted,
+    providerKey: JSON.stringify([
+      message.workspaceId,
+      message.conversationId,
+      message.contactInboxId,
+      source,
+      message.messageType,
+      senderId,
+    ]),
+  }
 }
 
 export function buildZaloConversationRows(
@@ -57,8 +71,12 @@ export function buildZaloConversationRows(
   const rows: ZaloConversationRow[] = []
   const albums = new Map<string, NonNullable<ZaloConversationRow["album"]>>()
   const candidates = new Map<string, Set<string>>()
+  const providerRows = new Map<string, Message>()
   const parsed = messages.map((message) => {
     const album = albumItem(message, zaloInboxes)
+    if (album && (album.redacted || !providerRows.has(album.providerKey))) {
+      providerRows.set(album.providerKey, message)
+    }
     if (album?.senderId) {
       const senders = candidates.get(album.key) ?? new Set<string>()
       senders.add(album.senderId)
@@ -68,7 +86,10 @@ export function buildZaloConversationRows(
   })
   const seen = new Set<string>()
   for (const { message, album } of parsed) {
-    if (seen.has(message.id)) {
+    if (
+      seen.has(message.id) ||
+      (album && providerRows.get(album.providerKey) !== message)
+    ) {
       continue
     }
     seen.add(message.id)

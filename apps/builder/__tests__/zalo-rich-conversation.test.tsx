@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest"
 import { buildZaloConversationRows } from "@/features/messages/lib/zalo-conversation-rows"
 import {
+  findZaloEmoji,
+  insertZaloEmojiAlias,
+  zaloEmojiAliases,
+  zaloEmojiPosition,
+} from "@/features/messages/lib/zalo-emoji"
+import {
   applyZaloMention,
   findZaloMentionQuery,
   updateZaloMentionRanges,
@@ -31,6 +37,8 @@ const message = (
       },
     },
   }) as unknown as MessageResourceWithRelations
+
+const SPRITE_POSITION = /% .+%$/u
 
 describe("Zalo Account conversation rows", () => {
   test("groups trusted same-thread images by layout, retaining other files and hidden slot IDs", () => {
@@ -174,5 +182,37 @@ describe("Zalo Account mention draft", () => {
   test("does not open on an email address or allow free text to become a native mention", () => {
     expect(findZaloMentionQuery("test@example.com", 16)).toBeNull()
     expect(updateZaloMentionRanges("", "@all", [])).toEqual([])
+  })
+})
+
+describe("Zalo Account text emoji", () => {
+  test("keeps each of the 86 versioned picker aliases unchanged through send and reload", () => {
+    expect(new Set(zaloEmojiAliases).size).toBe(86)
+    for (const alias of zaloEmojiAliases) {
+      const wire = insertZaloEmojiAlias(alias, "Hello", "@Linh")
+      expect(wire).toBe(` ${alias} `)
+      expect(findZaloEmoji(JSON.parse(JSON.stringify(wire)))).toEqual([
+        { alias, raw: alias, index: 1 },
+      ])
+      expect(zaloEmojiPosition(alias)).toMatch(SPRITE_POSITION)
+    }
+  })
+
+  test("keeps UTF-16 indices beside emoji, resolves longest aliases, and protects mentions, links and unknown codes", () => {
+    const prefix = "👩‍💻"
+    const mention = "@Linh :v"
+    const base = `${prefix}:v:'):D :)) `
+    const text = `${base}${mention} https://zalo.me/:v example.com/:d :visible :)))`
+    const matches = findZaloEmoji(text, [
+      { offset: base.length, length: mention.length },
+    ])
+    expect(matches.map(({ raw, index, alias }) => [raw, index, alias])).toEqual(
+      [
+        [":v", prefix.length, ":v"],
+        [":')", prefix.length + 2, ":')"],
+        [":D", prefix.length + 5, ":d"],
+        [":))", prefix.length + 8, ":))"],
+      ],
+    )
   })
 })

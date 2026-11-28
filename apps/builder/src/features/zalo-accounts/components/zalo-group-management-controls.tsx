@@ -56,6 +56,7 @@ import {
   GroupLinkSettings,
   LinkPreview,
   ManagementList,
+  PollList,
   ResultMessage,
 } from "./zalo-group-management-reads"
 
@@ -91,6 +92,16 @@ function ReviewOperation({
   const actions = useTranslations("actions")
   const focus = useRef(review.returnFocus)
   const copy = {
+    lockPoll: {
+      title: "pollLock",
+      action: "pollLock",
+      effect: "pollLockEffect",
+    },
+    sharePoll: {
+      title: "pollShare",
+      action: "pollShare",
+      effect: "pollShareEffect",
+    },
     changeGroupOwner: {
       title: "confirm.transfer",
       action: "confirm.confirmTransfer",
@@ -157,7 +168,12 @@ function ReviewOperation({
   )
 }
 
-type OperationFormValues = { name: string; members: string; uid: string }
+type OperationFormValues = {
+  name: string
+  members: string
+  uid: string
+  pollOptions: string
+}
 
 function OperationForm({
   kind,
@@ -174,7 +190,7 @@ function OperationForm({
   const fields = useTranslations("fields")
   const actions = useTranslations("actions")
   const form = useForm<OperationFormValues>({
-    defaultValues: { name: "", members: "", uid: "" },
+    defaultValues: { name: "", members: "", uid: "", pollOptions: "" },
   })
   const [avatar, setAvatar] =
     useState<Extract<Operation, { kind: "changeGroupAvatar" }>["avatar"]>()
@@ -189,6 +205,15 @@ function OperationForm({
     const parsed = zaloAccountGroupManagementOperationSchema.safeParse({
       kind,
       ...(needsName ? { name: values.name } : {}),
+      ...(kind === "createPoll"
+        ? {
+            question: values.name,
+            options: values.pollOptions
+              .split("\n")
+              .map((value) => value.trim())
+              .filter(Boolean),
+          }
+        : {}),
       ...(needsMembers
         ? {
             memberUids: values.members
@@ -223,6 +248,21 @@ function OperationForm({
             name="name"
             required
           />
+        )}
+        {kind === "createPoll" && (
+          <>
+            <InputField<OperationFormValues>
+              label={t("pollQuestion")}
+              maxLength={200}
+              name="name"
+              required
+            />
+            <TextareaField<OperationFormValues>
+              label={t("pollOptions")}
+              name="pollOptions"
+              required
+            />
+          </>
         )}
         {needsMembers && (
           <TextareaField<OperationFormValues>
@@ -567,6 +607,9 @@ export function ZaloGroupManagementControls({
               scope={scope}
               submit={submit}
             />
+          )}
+          {option === "listPolls" && (
+            <PollList canWrite={canWrite} scope={scope} submit={submit} />
           )}
           {option === "getGroupLinkDetail" && (
             <GroupLinkSettings

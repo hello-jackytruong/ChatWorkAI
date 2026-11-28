@@ -11,6 +11,10 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
 }))
 vi.mock("@chatbotx.io/filesystem", () => ({ uploader: { getObject } }))
 
+vi.mock("../src/zalo-account/message-recall.service", () => ({
+  zaloAccountMessageRecallService: {},
+}))
+
 const { mediaLibraryService } = await import("../src/media-library/service")
 
 const file = (overrides: Record<string, unknown> = {}) => ({

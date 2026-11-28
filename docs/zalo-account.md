@@ -98,30 +98,51 @@ must settle before a replacement can attach: calling `listener.stop()` alone
 does not prove closure. A close timeout retains the local ownership tombstone
 and fails the operation rather than claiming a successful stop.
 
-The channel settings list shows each account's name and connection status.
-Open **Configure** for reconnect/disconnect, read-receipt settings, group policies,
-and sync details. Status distinguishes durable **Connection**, current gateway
-**lease**, and a **verified socket sample**. A connected Connection and a lease
-alone do not mean the Zalo socket is open. A failed status read is shown as
-unavailable.
-A confirmed disconnect updates the cached status immediately. Completing QR
-setup closes the QR dialog, shows a success notification, and refreshes account
-and Inbox data; failed or expired sessions offer a retry.
+The channel settings dashboard shows 20 accounts per page. Open **Configure**
+to load runtime details, reconnect or disconnect, edit the account proxy,
+and manage read-receipt settings, group policies and sync operations. The
+status combines the durable Connection, current gateway lease and verified
+socket sample. QR completion refreshes the dashboard and Inbox data.
 
-Visible settings use status-only polling every 30 seconds; hidden tabs and
-unmounted settings pause it. Rows do not poll group lists. IDs-only workspace
-realtime hints coalesce over 250 ms using the existing workspace socket and
-invalidate status queries; they neither grant permission nor complete a QR
-session. See [status query owner](../apps/builder/src/features/zalo-accounts/queries/use-account-status.ts).
+The dashboard refreshes the active page every 30 seconds while the tab is
+visible. Details are requested when the account panel opens. Workspace
+realtime hints coalesce over 250 ms for active detail queries.
+[Status queries](../apps/builder/src/features/zalo-accounts/queries/use-account-status.ts).
 
-Public lifecycle operations use the existing agent-first connection surfaces:
-`connections.create`, `connectSessions.get`, `connections.reconnect`, and
-`connections.disconnect`. Safe Zalo account metadata is available at:
+The 24-hour, 7-day and 30-day uptime windows end at the last complete UTC
+hour. A fenced gateway records observed open and closed time when successive
+samples from the same runtime are at most 60 seconds apart. Longer gaps and
+data aged out of Redis are unobserved. The displayed uptime percentage uses
+observed time as its denominator and shows the unobserved percentage next to
+it. Recent activity uses the latest accepted socket event or lifecycle update.
 
-- `GET /v1/zalo-accounts`
-- `GET /v1/zalo-accounts/{id}`
+Select up to ten accounts for reconnect, friend sync, or disable. ChatbotX
+admits ten bulk account operations per workspace per minute and 50 per
+24-hour window. The dashboard reads usage from those admission counters.
+A request runs up to three accounts concurrently and returns individual
+outcomes. Reconnect confirms a fenced stop and queues a start using saved authorization
+for an eligible account. Friend sync processes one page per selected account. Continue an
+incomplete result with its `nextCursor`. Disable retains account configuration,
+marks the Inbox disconnected and requests a fenced stop. A stop timeout is
+reported separately and the operation can be retried with a new command ID.
 
-All operations require the normal `channels` workspace-token scope.
+Proxy settings belong to an existing account and apply to its next login,
+including QR reauthorization and a gateway reconnect. A live socket keeps its
+current route until the next login. An initial QR session without a target
+account uses the direct route. Supply a public HTTP(S) CONNECT proxy. The
+gateway checks the destination and pins the connection to a validated
+address. Credentials are encrypted in account scope and responses expose
+only the proxy origin. A bad proxy fails that account's login attempt.
+
+Public lifecycle operations use the shared `connections.create`,
+`connectSessions.get`, `connections.reconnect`, and
+`connections.disconnect` procedures. Zalo account operations use the
+`channels` workspace-token scope.
+
+- `GET /v1/zalo-accounts` and `GET /v1/zalo-accounts/{id}` return safe account metadata.
+- `GET /v1/zalo-accounts/dashboard` returns a page and an optional `nextCursor` for the next `afterId`.
+- `POST /v1/zalo-accounts/bulk-operations` runs a batch. Use a stable `commandId` for the submission. To resume friend sync, send `friendCursors` keyed by account ID with a new command ID.
+- `GET /v1/zalo-accounts/{accountId}/proxy` reads masked settings. `PUT` sets the proxy for the next login or clears it with `proxyUrl: null`.
 
 ## Rich content in the Inbox
 
@@ -132,6 +153,19 @@ as message text. For eligible received photos, the Inbox displays a short-lived
 provider preview while the existing worker archives the original. Reopening a
 conversation prefers the private R2/S3 object when it is ready. The original
 photo URL remains encrypted in the asset record.
+
+Albums use provider layout positions and show up to nine thumbnail tiles. Open
+any tile to browse the full album. In the Inbox, save an individual photo,
+select several, or save the album to the workspace Media Library. A photo must
+already be archived or stored by the workspace. If a photo is still archiving,
+retry it when it is available. Saved photos remain in the library under its
+own permissions and deletion lifecycle. The retained-content viewer continues
+to provide the separate, audited access path for recalled or hidden messages.
+
+Agents can call `mediaLibrary.saveZaloImages` with up to 12 attachment pointers
+from one Zalo conversation per request. The action needs the `inbox` and
+`media` token scopes. Each result identifies the photo and whether it was
+saved, already present, unavailable, or failed.
 
 Sticker artwork uses the public Zalo CDN and begins with the numeric sticker
 ID when catalog metadata is unavailable. GIFs use a validated HTTPS Zalo
@@ -263,6 +297,11 @@ Read with `GET`, submit a write with `POST`, inspect a link with
 `POST /inspect-link`, and inspect a retained result with `GET
 /attempts/{commandId}`. `GET /capability` reports whether native writes are enabled.
 
+Group management lists polls from the first board page. Opening, voting on,
+closing or sharing a poll requires a matching entry on that group's board.
+The gateway returns counts and selection state. Settings that cannot be written
+without resetting unrelated provider fields remain read-only.
+
 ## Canonical sends and message lifecycle
 
 Direct sends (`POST /v1/zalo-accounts/{accountId}/messages`) select a known
@@ -383,6 +422,17 @@ The latest run is retained on the account and is readable only in its exact
 account or conversation scope. Starting another run can replace the retained
 checkpoint. The existing low-priority worker imports one direct-history page
 after a verified socket opens.
+The same reconnect job can read up to three recent eligible group conversations.
+Group catch-up uses a separate checkpoint and preserves the latest manual or direct
+run. Account history status reports group catch-up separately and shows a partial
+result when the provider or batch limit leaves history outside the available window.
+Group catch-up reuses the same historical ingest path and does not trigger automations.
+
+Workspace administrators can start a group contact scan from group administration.
+The default worker reads roster pages in bounded batches and keeps the latest scan
+and its candidates on the account. The group contact scan API returns the same
+progress and supports cancellation or resume of the retained run.
+
 Reconnects within five minutes coalesce. An automatic run preserves an existing
 resumable manual checkpoint. Use `ZALO_ACCOUNT_HISTORY_AUTO_SYNC_ENABLED=false`
 to pause catch-up or `ZALO_ACCOUNT_HISTORY_SYNC_ENABLED=false` to pause provider

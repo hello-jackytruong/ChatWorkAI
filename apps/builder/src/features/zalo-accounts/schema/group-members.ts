@@ -1,4 +1,7 @@
-import { zaloAccountGroupMembersQuerySchema } from "@chatbotx.io/sdk"
+import {
+  zaloAccountGroupMembersQuerySchema,
+  zaloAccountProfileSchema,
+} from "@chatbotx.io/sdk"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 import { groupAdministrationMembersInput } from "./group-administration"
@@ -47,3 +50,36 @@ export const zaloAccountGroupInboxPinnedMessagesOutput = z.strictObject({
     .max(20),
   partial: z.boolean(),
 })
+
+const groupSenderIdentity = z.strictObject({
+  uid: zaloAccountProfileSchema.shape.uid,
+  name: z.string().optional(),
+  avatarUrl: z.string().optional(),
+})
+
+export const zaloAccountGroupSenderIdentitiesInput =
+  zaloAccountGroupInboxPinnedMessagesInput.extend({
+    senders: z
+      .array(
+        groupSenderIdentity.pick({ uid: true }).extend({
+          messageId: zodBigintAsString().describe(
+            "Message ID from messages.list",
+          ),
+          createdAt: z.iso
+            .datetime()
+            .describe("Creation timestamp from messages.list"),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .describe("Visible incoming message references with their sender UIDs"),
+  })
+
+export const zaloAccountGroupSenderIdentitiesOutput = z
+  .array(groupSenderIdentity)
+  .max(20)
+
+export type ZaloGroupIdentity = z.infer<typeof groupSenderIdentity>
+export type ZaloGroupSenderRef = z.infer<
+  typeof zaloAccountGroupSenderIdentitiesInput
+>["senders"][number]

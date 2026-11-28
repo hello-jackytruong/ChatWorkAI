@@ -1,10 +1,14 @@
 "use server"
-import { conversationService } from "@chatbotx.io/business"
+import { conversationService, UNSCOPED } from "@chatbotx.io/business"
 import { validationException } from "@chatbotx.io/business/errors"
+import { zaloAccountContactOperationsService } from "@chatbotx.io/business/zalo-account"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { TranslationNotSentException } from "@/features/translation/lib/errors"
 import { sendOutgoing } from "@/features/translation/lib/send-outgoing"
-import { assertConversationAccessForCaller } from "@/lib/public-api/member-scope"
+import {
+  assertConversationAccessForCaller,
+  contactScopeForCaller,
+} from "@/lib/public-api/member-scope"
 import { workspaceActionClient } from "@/lib/safe-action"
 import { createMessageWithRoutingBypassRequest } from "../schema/mutation"
 export const createMessageAction = workspaceActionClient
@@ -57,6 +61,23 @@ export const createMessageAction = workspaceActionClient
         memberScope,
         parsedInput.zaloAccountForward.conversationId,
       )
+    }
+
+    if (parsedInput.zaloAccountContent?.kind === "contactCard") {
+      const { userId, phoneNumber } = parsedInput.zaloAccountContent
+      if (phoneNumber !== undefined) {
+        throw validationException(
+          "zaloAccountContent",
+          "The Inbox sends contact cards without a phone number.",
+        )
+      }
+      const contactScope = await contactScopeForCaller(memberScope)
+      await zaloAccountContactOperationsService.assertCardContact({
+        workspaceId,
+        inboxId: contactInbox.inboxId,
+        uid: userId,
+        ...(contactScope !== UNSCOPED && { contactScope }),
+      })
     }
 
     try {

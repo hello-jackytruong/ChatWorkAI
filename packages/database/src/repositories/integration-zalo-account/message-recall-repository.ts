@@ -202,17 +202,20 @@ export const zaloAccountMessageRecallRepository = {
       )
       .limit(100)
   },
-  async findForMessages(input: {
-    workspaceId: string
-    messages: Array<{ id: string; createdAt: Date; conversationId: string }>
-  }) {
+  async findForMessages(
+    input: {
+      workspaceId: string
+      messages: Array<{ id: string; createdAt: Date; conversationId: string }>
+    },
+    tx: DatabaseClient = db,
+  ) {
     if (!input.messages.length) {
       return []
     }
     if (input.messages.length > 100) {
       throw new Error("Zalo recall lookup exceeds page limit")
     }
-    return await db
+    return await tx
       .select()
       .from(recall)
       .where(

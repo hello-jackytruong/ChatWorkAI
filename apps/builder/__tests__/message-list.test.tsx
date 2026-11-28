@@ -4,6 +4,9 @@ import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { MessageList } from "@/features/messages/message-list"
+import type { MessageResourceWithRelations } from "@/features/messages/schema/resource"
+
+let timeZone = "UTC"
 
 const { virtuosoPropsRef } = vi.hoisted(() => ({
   virtuosoPropsRef: {
@@ -36,7 +39,7 @@ const chatStoreState = {
   loadMoreMessages: loadMoreMessagesMock,
   markMessagesDeleted: vi.fn(),
   markMessagesRestored: vi.fn(),
-  messages: [] as { id: string; messageType: string }[],
+  messages: [] as Partial<MessageResourceWithRelations>[],
   prependSeq: 0,
   setReplyToMessage: vi.fn(),
   updateMessageAttributes: vi.fn(),
@@ -58,9 +61,16 @@ type VirtuosoMockProps = {
   startReached: () => void
 }
 
+const HCM_TIMESTAMP = /Nov 29.*12:20/
+const UTC_TIMESTAMP = /Nov 28.*5:20/
+vi.mock("@/features/media-library/actions/create-file.action", () => ({
+  saveZaloImagesToMediaLibraryAction: vi.fn(),
+}))
+
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en",
+  useTimeZone: () => timeZone,
 }))
 vi.mock("@/features/translation/hooks/use-translation-settings", () => ({
   useTranslationSettings: () => ({ data: undefined }),
@@ -111,8 +121,31 @@ vi.mock("@/features/conversations/components/conversation-info", () => ({
 vi.mock("@/features/messages/components/resend-message-button", () => ({
   ResendMessageButton: () => null,
 }))
+vi.mock("@/features/messages/components/zalo-account-message-actions", () => ({
+  ZaloAccountMessageActions: () => null,
+}))
+vi.mock("@/features/messages/components/zalo-album-bubble", () => ({
+  ZaloAlbumBubble: () => null,
+}))
 vi.mock("@/features/messages/components/message-item", () => ({
-  MessageItem: () => null,
+  MessageItem: ({
+    message,
+    zaloInboxPresentation,
+  }: {
+    message: MessageResourceWithRelations
+    zaloInboxPresentation?: {
+      sender?: { name?: string }
+      timestamp?: string
+      showDelivery?: boolean
+    }
+  }) => (
+    <span
+      data-delivery={zaloInboxPresentation?.showDelivery || undefined}
+      data-id={message.id}
+      data-sender={zaloInboxPresentation?.sender?.name}
+      data-timestamp={zaloInboxPresentation?.timestamp}
+    />
+  ),
 }))
 vi.mock(
   "@/features/messages/components/zalo-account-saved-content-dialog",
@@ -172,6 +205,7 @@ describe("MessageList", () => {
     chatStoreState.lastPrependedCount = 0
     chatStoreState.messages = []
     chatStoreState.prependSeq = 0
+    timeZone = "UTC"
     virtuosoPropsRef.current = null
     loadInitialMessagesMock.mockReset()
     loadMoreMessagesMock.mockReset()
@@ -189,6 +223,88 @@ describe("MessageList", () => {
       root.render(<MessageList />)
     })
   }
+
+  test("keeps delivery on the latest outgoing Zalo message after a later customer reply and prepended history", () => {
+    const conversation = chatStoreState.conversations[0]
+    if (!conversation) {
+      throw new Error("Missing conversation fixture")
+    }
+    const inboxes = conversation.contactInboxes
+    const inbox = {
+      id: "zalo",
+      channel: "zaloAccount",
+      inboxId: "account",
+      sourceId: "contact",
+    }
+    Object.assign(conversation, { contactInboxes: [inbox] })
+    const message = (
+      id: string,
+      createdAt: string,
+      fields: Partial<MessageResourceWithRelations>,
+    ): Partial<MessageResourceWithRelations> => ({
+      id,
+      conversationId: conversation.id,
+      contactInboxId: inbox.id,
+      createdAt: new Date(createdAt),
+      messageType: "outgoing",
+      type: "message",
+      ...fields,
+    })
+    try {
+      chatStoreState.messages = [
+        message("a", "2026-11-28T17:10:00Z", {
+          senderType: "user",
+          user: { name: "Linh" } as MessageResourceWithRelations["user"],
+        }),
+        message("b", "2026-11-28T17:20:00Z", {
+          senderType: "user",
+          user: { name: "Anh" } as MessageResourceWithRelations["user"],
+        }),
+        message("c", "2026-11-28T17:25:00Z", {
+          messageType: "incoming",
+        }),
+      ]
+      chatStoreState.hasNextMessagePage = true
+      render()
+      expect(
+        container
+          .querySelector("[data-delivery=true]")
+          ?.getAttribute("data-id"),
+      ).toBe("b")
+      expect(
+        container.querySelector('[data-id="a"]')?.getAttribute("data-sender"),
+      ).toBe("Linh")
+      expect(
+        container.querySelector('[data-id="b"]')?.getAttribute("data-sender"),
+      ).toBe("Anh")
+      expect(
+        container
+          .querySelector('[data-id="b"]')
+          ?.getAttribute("data-timestamp"),
+      ).toMatch(UTC_TIMESTAMP)
+
+      timeZone = "Asia/Ho_Chi_Minh"
+      chatStoreState.messages = [
+        message("older", "2026-11-27T17:00:00Z", { senderType: "bot" }),
+        ...chatStoreState.messages,
+      ]
+      chatStoreState.prependSeq++
+      chatStoreState.lastPrependedCount = 1
+      render()
+      expect(
+        Array.from(container.querySelectorAll("[data-delivery=true]")).map(
+          (node) => node.getAttribute("data-id"),
+        ),
+      ).toEqual(["b"])
+      expect(
+        container
+          .querySelector('[data-id="b"]')
+          ?.getAttribute("data-timestamp"),
+      ).toMatch(HCM_TIMESTAMP)
+    } finally {
+      conversation.contactInboxes = inboxes
+    }
+  })
 
   test("uses the initial loader for a seeded active conversation", async () => {
     render()
@@ -271,6 +387,9 @@ describe("MessageList", () => {
 vi.mock("@/features/zalo-accounts/actions/group-inbox.action", () => ({
   getZaloGroupInboxAction: vi.fn(),
   updateZaloGroupTagAction: vi.fn(),
+}))
+vi.mock("@/features/zalo-accounts/queries/use-group-identities", () => ({
+  useZaloGroupIdentities: () => new Map(),
 }))
 vi.mock("@/features/zalo-accounts/actions/message-activity.action", () => ({
   getZaloMessageActivityDetailsAction: vi.fn(),

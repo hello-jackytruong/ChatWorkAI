@@ -211,6 +211,81 @@ describe("Zalo group management adapter", () => {
     })
   })
 
+  it("creates a poll in the scoped group and returns only the public poll state", async () => {
+    const { api, authorize } = provider()
+    const createPoll = vi.fn(async () => ({
+      poll_id: 704,
+      question: "Lunch?",
+      closed: false,
+      options: [
+        {
+          option_id: 3,
+          content: "Rice",
+          votes: 1,
+          voted: false,
+          voters: ["40"],
+        },
+      ],
+    }))
+    Object.assign(api, { createPoll })
+
+    await expect(
+      runProviderGroupManagement(
+        api,
+        providerGroupId,
+        {
+          kind: "createPoll",
+          question: "Lunch?",
+          options: ["Rice", "Noodles"],
+        },
+        authorize,
+      ),
+    ).resolves.toEqual({
+      kind: "createPoll",
+      outcome: "confirmed",
+      poll: {
+        id: 704,
+        question: "Lunch?",
+        closed: false,
+        options: [{ id: 3, label: "Rice", votes: 1, selected: false }],
+      },
+    })
+    expect(createPoll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question: "Lunch?",
+        options: ["Rice", "Noodles"],
+      }),
+      providerGroupId,
+    )
+    expect(authorize).toHaveBeenCalledOnce()
+  })
+
+  it("checks the scoped board before voting on a poll id", async () => {
+    const { api, authorize } = provider("30")
+    const getListBoard = vi.fn(async () => ({ items: [] }))
+    const votePoll = vi.fn()
+    Object.assign(api, { getListBoard, votePoll })
+
+    await expect(
+      runProviderGroupManagement(
+        api,
+        providerGroupId,
+        {
+          kind: "votePoll",
+          pollId: 704,
+          optionIds: [3],
+        },
+        authorize,
+      ),
+    ).resolves.toMatchObject({ outcome: "unavailable" })
+    expect(getListBoard).toHaveBeenCalledWith(
+      { page: 1, count: 20 },
+      providerGroupId,
+    )
+    expect(votePoll).not.toHaveBeenCalled()
+    expect(authorize).not.toHaveBeenCalled()
+  })
+
   it("fails closed for destructive unsupported document and upgrade methods", async () => {
     const { api, authorize, updateGroupSettings, upgradeGroupToCommunity } =
       provider()

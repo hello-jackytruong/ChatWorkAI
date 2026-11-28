@@ -13,6 +13,7 @@ import { zaloAccountGroupManagementService } from "@chatbotx.io/business/zalo-ac
 import { zaloAccountNativeAccountToolsService } from "@chatbotx.io/business/zalo-account/native-account-tools"
 import { zaloAccountMessageOperationsService } from "@chatbotx.io/business/zalo-account/native-operations"
 import { zaloAccountNativeSettingsService } from "@chatbotx.io/business/zalo-account/native-settings"
+import { zaloAccountProxyService } from "@chatbotx.io/business/zalo-account/proxy"
 import { zaloAccountRuntimeStateService } from "@chatbotx.io/business/zalo-account/runtime-state"
 import { getChildLogger } from "@chatbotx.io/logger"
 import { createRedisConnection } from "@chatbotx.io/redis"
@@ -82,6 +83,16 @@ export const main = async (): Promise<void> => {
     resolveGroupHistoryPolicy: (input) =>
       zaloAccountGroupService.resolveReceivePolicy(input),
     clientFactory: zcaClientFactory,
+    loadProxy: ({ workspaceId, runtime }) =>
+      runtime.kind === "account"
+        ? zaloAccountProxyService.loadForAccount({
+            workspaceId,
+            accountId: runtime.id,
+          })
+        : zaloAccountProxyService.loadForSession({
+            workspaceId,
+            sessionId: runtime.id,
+          }),
     eventSink,
     lease: leaseStore,
     leaseRenewMs: env.leaseRenewMs,

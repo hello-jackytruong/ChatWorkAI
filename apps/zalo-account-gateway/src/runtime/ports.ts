@@ -221,7 +221,7 @@ export type ZcaClientPort = {
 
 export class LocalAuthCapacityError extends Error {}
 
-export type ZcaClientFactory = { create: () => ZcaClientPort }
+export type ZcaClientFactory = { create: (proxyUrl?: string) => ZcaClientPort }
 
 export type AccountSecretPort = {
   load: (input: {

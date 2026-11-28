@@ -6,6 +6,7 @@ import {
   zaloAccountGroupMembersResultSchema,
   zaloAccountGroupRosterSchema,
 } from "@chatbotx.io/sdk"
+import { mcpSpec } from "@/lib/orpc/mcp-annotations"
 import { possibleErrorsOnFindingResource } from "@/lib/orpc/orpc-error-helper"
 import {
   assertConversationAccessForCaller,
@@ -17,9 +18,35 @@ import {
   zaloAccountGroupInboxPinnedMessagesInput,
   zaloAccountGroupInboxPinnedMessagesOutput,
   zaloAccountGroupMembersInput,
+  zaloAccountGroupSenderIdentitiesInput,
+  zaloAccountGroupSenderIdentitiesOutput,
 } from "../schema/group-members"
 
 export const zaloAccountGroupMemberOperations = {
+  resolveGroupSenderIdentities: workspaceTokenAuthAPIForScope("inbox")
+    .route({
+      method: "POST",
+      path: "/v1/zalo-accounts/{accountId}/groups/{groupId}/inbox-senders",
+      summary: "Resolve visible Zalo group sender identities",
+      spec: mcpSpec({ hitlPolicy: "none", readOnlyHint: true }),
+      description:
+        "Returns only names and avatars for senders verified against accessible messages in the selected Inbox conversation. A batch can contain up to 20 message references.",
+      tags: ["Zalo Accounts"],
+    })
+    .input(
+      zaloAccountGroupSenderIdentitiesInput.extend({
+        accountId: zaloAccountGroupMembersInput.shape.accountId,
+      }),
+    )
+    .output(zaloAccountGroupSenderIdentitiesOutput)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(async ({ context, input }) =>
+      zaloAccountGroupReadService.senderIdentities({
+        ...input,
+        workspaceId: context.workspace.id,
+        memberScope: await conversationScopeForCaller(context),
+      }),
+    ),
   listInboxGroupPinnedMessages: workspaceTokenAuthAPIForScope("inbox")
     .route({
       method: "GET",

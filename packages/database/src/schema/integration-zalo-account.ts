@@ -63,6 +63,18 @@ export type ZaloAccountDiagnosticState = ZaloAccountRuntimeDiagnostics & {
   hold?: { authFingerprint: string; category: string; heldAt: string }
 }
 
+export type ZaloAccountGroupContactScan = {
+  runId: string
+  groupId: string
+  generation: number
+  status: "running" | "complete" | "partial" | "cancelled" | "failed"
+  pages: number
+  updatedAt: string
+  cursor?: string
+  seenCursors: string[]
+  candidates: { uid: string; name?: string }[]
+}
+
 export type ZaloAccountHistoryRun = {
   runId: string
   scope: {
@@ -178,7 +190,9 @@ export const integrationZaloAccountModel = pgTable(
         count?: number
         reason?: string
       }
+      proxy?: { encryptedUrl: EncryptedData; origin: string }
       labels?: ZaloAccountLabelState
+      groupContactScan?: ZaloAccountGroupContactScan
       friends?: {
         runId: string
         cursor: number
@@ -190,6 +204,7 @@ export const integrationZaloAccountModel = pgTable(
       runtime?: ZaloAccountRuntimeOrder
       diagnostics?: ZaloAccountDiagnosticState
       history?: ZaloAccountHistoryRun
+      automaticGroupHistory?: ZaloAccountHistoryRun
       groupManagementAttempts?: Record<
         string,
         ZaloAccountDurableManagementAttempt

@@ -64,7 +64,7 @@ const toPublic = (
   return { ...metadata, operations }
 }
 
-const runtimeProjection = (
+export const projectZaloAccountRuntime = (
   diagnostics: ZaloAccountDiagnosticState | undefined,
   lease: string | null,
   serialized: string | null,
@@ -166,7 +166,7 @@ export const zaloAccountService = {
     }
     return {
       accountId: account.id,
-      runtime: runtimeProjection(
+      runtime: projectZaloAccountRuntime(
         account.operations?.diagnostics,
         lease,
         snapshot,

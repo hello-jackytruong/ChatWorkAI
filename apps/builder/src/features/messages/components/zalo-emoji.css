@@ -1,0 +1,22 @@
+.zalo-chat-emoji {
+  display: inline-block;
+  width: 1.25em;
+  height: 1.25em;
+  overflow: hidden;
+  vertical-align: -0.22em;
+  color: transparent;
+  white-space: nowrap;
+  background-image: url("/media/zalo-account-emoji.webp");
+  background-repeat: no-repeat;
+  background-position: var(--zalo-emoji-position);
+  background-size: 1000% 900%;
+}
+
+@media (forced-colors: active) {
+  .zalo-chat-emoji {
+    width: auto;
+    height: auto;
+    vertical-align: baseline;
+    color: CanvasText;
+  }
+}

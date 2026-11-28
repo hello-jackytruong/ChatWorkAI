@@ -36,6 +36,8 @@ export const scopeKey = (scope: GroupManagementTarget) =>
 
 export const operationLabels = {
   createGroup: "operations.create",
+  createPoll: "operations.createPoll",
+  listPolls: "operations.listPolls",
   getGroupLinkInfo: "operations.previewLink",
   getGroupInviteBoxList: "operations.invitations",
   changeGroupName: "operations.rename",
@@ -63,6 +65,8 @@ export const accountOperations = [
 ] as const satisfies FormOperationKind[]
 
 export const groupOperations = [
+  "listPolls",
+  "createPoll",
   "changeGroupName",
   "changeGroupAvatar",
   "addUserToGroup",
@@ -75,6 +79,7 @@ export const groupOperations = [
 ] as const satisfies FormOperationKind[]
 
 export const readOperations = new Set<FormOperationKind>([
+  "listPolls",
   "getGroupLinkInfo",
   "getGroupInviteBoxList",
   "getGroupLinkDetail",

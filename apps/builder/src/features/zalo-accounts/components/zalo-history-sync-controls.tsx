@@ -76,7 +76,10 @@ function HistorySync({
       return result.data
     },
     refetchInterval: ({ state }) =>
-      stillSyncing(state.data?.run?.status) ? 3000 : false,
+      stillSyncing(state.data?.run?.status) ||
+      stillSyncing(state.data?.groupCatchup?.status)
+        ? 3000
+        : false,
     retry: false,
   })
   const change = useMutation({
@@ -105,7 +108,7 @@ function HistorySync({
     onSuccess: async (run) => {
       attempt.current = null
       await queryClient.cancelQueries({ queryKey })
-      queryClient.setQueryData(queryKey, { enabled: true, run })
+      queryClient.setQueryData(queryKey, { ...query.data, enabled: true, run })
     },
     onError: async () => {
       await queryClient.invalidateQueries({ queryKey })
@@ -114,6 +117,7 @@ function HistorySync({
       sending.current = false
     },
   })
+  const groupCatchup = query.data?.groupCatchup
   const run = query.data?.run
   const checkpoint = run ? `${run.runId}:${run.pages}:${run.messages}` : null
   const lastCheckpoint = useRef<string | null | undefined>(undefined)
@@ -205,6 +209,22 @@ function HistorySync({
         <p className="text-destructive" role="alert">
           {t("requestError")}
         </p>
+      )}
+      {groupCatchup && (
+        <div className="space-y-1" role="status">
+          <p>{t("groupCatchup")}</p>
+          <p className="text-muted-foreground text-xs">
+            {t(stateLabel[groupCatchup.status])}
+          </p>
+          <p className="text-muted-foreground text-xs">
+            {t("counts", {
+              pages: groupCatchup.pages,
+              messages: groupCatchup.messages,
+              media: groupCatchup.mediaQueued,
+              skipped: groupCatchup.skipped,
+            })}
+          </p>
+        </div>
       )}
       {run && (
         <div className="space-y-1" role="status">

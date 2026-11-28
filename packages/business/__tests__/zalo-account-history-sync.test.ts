@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   preparedContext: vi.fn(),
   directTarget: vi.fn(),
   findGroup: vi.fn(),
+  catchupTargets: vi.fn(),
   findDirectConversations: vi.fn(),
   historyPageAndWait: vi.fn(),
   historyLeaseIsCurrent: vi.fn(),
@@ -18,8 +19,12 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
   integrationZaloAccountRepository: {
     findByIdForWorkspace: mocks.findAccount,
     updateHistoryRun: mocks.updateRun,
+    findConnectedRuntimeOrder: async () => ({ runtime }),
   },
-  integrationZaloAccountGroupRepository: { findByProviderId: mocks.findGroup },
+  integrationZaloAccountGroupRepository: {
+    findByProviderId: mocks.findGroup,
+    listHistoryCatchupTargets: mocks.catchupTargets,
+  },
   zaloAccountSendAttemptRepository: {
     preparedContext: mocks.preparedContext,
     directTarget: mocks.directTarget,
@@ -81,23 +86,30 @@ function page(messages: unknown[] = [], details: Record<string, unknown> = {}) {
 }
 
 let latest: ZaloAccountHistoryRun | undefined
+let groupLatest: ZaloAccountHistoryRun | undefined
 let runtime: ZaloAccountRuntimeOrder | undefined
 const RUN_ID_PATTERN = /^\d+$/
 
 beforeEach(() => {
   latest = undefined
+  groupLatest = undefined
   runtime = undefined
   vi.resetAllMocks()
   vi.stubEnv("ZALO_ACCOUNT_HISTORY_SYNC_ENABLED", "true")
   mocks.findAccount.mockImplementation(async () => ({
     id: "2",
     inboxId: "5",
-    operations: { history: latest },
+    operations: { history: latest, automaticGroupHistory: groupLatest },
     zaloUid: "own-peer",
     groupMessagingEnabled: true,
     groupPolicyEpoch: 7,
   }))
-  mocks.updateRun.mockImplementation((_input, apply) => {
+  mocks.catchupTargets.mockResolvedValue([])
+  mocks.updateRun.mockImplementation((_input, apply, lane) => {
+    if (lane === "automaticGroupHistory") {
+      groupLatest = apply(groupLatest, runtime) ?? groupLatest
+      return Promise.resolve(groupLatest)
+    }
     latest = apply(latest, runtime) ?? latest
     return Promise.resolve(latest)
   })
@@ -327,6 +339,105 @@ describe("Zalo Account history sync", () => {
       pages: 0,
       messages: 0,
       canResume: true,
+    })
+  })
+
+  it("catches up an eligible group once per socket without replacing the direct checkpoint", async () => {
+    vi.stubEnv("ZALO_ACCOUNT_HISTORY_AUTO_SYNC_ENABLED", "true")
+    const socket = { inboxId: "5", fenceToken: "9", epoch: 2, socketAttempt: 1 }
+    runtime = {
+      ...socket,
+      state: "connected",
+      occurredAt: new Date().toISOString(),
+    }
+    mocks.catchupTargets.mockResolvedValue([
+      { conversationId: "3", contactInboxId: "4" },
+    ])
+    mocks.preparedContext.mockResolvedValue({
+      contactInbox: {
+        ...directContact,
+        contactKind: "group",
+        sourceId: "za:group:provider-group",
+      },
+      conversation: directConversation,
+    })
+    mocks.findGroup.mockResolvedValue({
+      id: "group-row",
+      providerGroupId: "provider-group",
+      conversationId: "3",
+      contactInboxId: "4",
+      accessible: true,
+      receiveEnabled: true,
+      policyEpoch: 8,
+    })
+
+    await zaloAccountHistorySyncService.startAutomatic({
+      ...accountScope,
+      ...socket,
+    })
+    await zaloAccountHistorySyncService.startAutomatic({
+      ...accountScope,
+      ...socket,
+    })
+
+    expect(
+      mocks.historyPageAndWait.mock.calls.map(([request]) => request.history),
+    ).toEqual([
+      { threadType: "user" },
+      {
+        threadType: "group",
+        threadId: "provider-group",
+        accountPolicyEpoch: 7,
+        groupPolicyEpoch: 8,
+      },
+    ])
+    expect(latest?.scope).toEqual({ threadType: "user" })
+    expect(groupLatest?.scope).toEqual({ threadType: "group" })
+    expect(
+      await zaloAccountHistorySyncService.accountStatus(accountScope),
+    ).toMatchObject({
+      run: { pages: 1 },
+      groupCatchup: { pages: 1 },
+    })
+  })
+
+  it("continues a bounded group batch on the next eligible reconnect", async () => {
+    vi.stubEnv("ZALO_ACCOUNT_HISTORY_AUTO_SYNC_ENABLED", "true")
+    const socket = { inboxId: "5", fenceToken: "9", epoch: 2, socketAttempt: 1 }
+    runtime = {
+      ...socket,
+      state: "connected",
+      occurredAt: new Date().toISOString(),
+    }
+    mocks.catchupTargets.mockResolvedValueOnce([
+      { conversationId: null, contactInboxId: null },
+      { conversationId: null, contactInboxId: null },
+      { conversationId: null, contactInboxId: null },
+      { conversationId: null, contactInboxId: null },
+    ])
+
+    await zaloAccountHistorySyncService.startAutomatic({
+      ...accountScope,
+      ...socket,
+    })
+    expect(groupLatest).toMatchObject({
+      status: "partial",
+      skipped: 3,
+      cursor: "3",
+    })
+    if (groupLatest) {
+      groupLatest.updatedAt = new Date(Date.now() - 6 * 60_000).toISOString()
+    }
+    runtime = { ...runtime, socketAttempt: 2 }
+    await zaloAccountHistorySyncService.startAutomatic({
+      ...accountScope,
+      ...socket,
+      socketAttempt: 2,
+    })
+    expect(mocks.catchupTargets).toHaveBeenLastCalledWith({
+      ...accountScope,
+      offset: 3,
+      limit: 4,
     })
   })
 

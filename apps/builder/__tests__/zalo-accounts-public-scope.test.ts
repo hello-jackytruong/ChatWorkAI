@@ -85,7 +85,13 @@ const { outcome, details, checkConversation, conversationScope } = vi.hoisted(
     conversationScope: vi.fn(),
   }),
 )
+const dashboard = vi.hoisted(() => ({ list: vi.fn(), bulk: vi.fn() }))
+const proxy = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }))
+vi.mock("@chatbotx.io/business/zalo-account/proxy", () => ({
+  zaloAccountProxyService: proxy,
+}))
 vi.mock("@chatbotx.io/business/zalo-account", () => ({
+  zaloAccountDashboardService: dashboard,
   zaloAccountFriendSyncService: {},
   zaloAccountGroupService: {},
   zaloAccountGroupTagService: {},
@@ -246,5 +252,66 @@ describe("Zalo message participant authorization", () => {
       conversationId: "3",
       workspaceId: "ws-1",
     })
+  })
+})
+
+const { zaloAccountDashboardOperations } = await import(
+  "../src/features/zalo-accounts/api/dashboard"
+)
+const { zaloAccountProxyOperations } = await import(
+  "../src/features/zalo-accounts/api/proxy"
+)
+
+describe("Zalo account operation scope", () => {
+  const caller = {
+    context: { headers: new Headers({ Authorization: `Bearer ${TOKEN}` }) },
+  }
+
+  test("denies dashboard and proxy reads without channels scope", async () => {
+    findWorkspaceByTokenHash.mockResolvedValue(
+      authResult(["inbox"], "read_only"),
+    )
+    await expect(
+      call(zaloAccountDashboardOperations.dashboard, {}, caller),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      call(zaloAccountProxyOperations.getProxy, { accountId: "1" }, caller),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(dashboard.list).not.toHaveBeenCalled()
+    expect(proxy.get).not.toHaveBeenCalled()
+  })
+
+  test("allows masked configuration reads and blocks bulk and proxy writes on a read-only token", async () => {
+    findWorkspaceByTokenHash.mockResolvedValue(
+      authResult(["channels"], "read_only"),
+    )
+    proxy.get.mockResolvedValue({ configured: true, origin: "https://8.8.8.8" })
+    await expect(
+      call(zaloAccountProxyOperations.getProxy, { accountId: "1" }, caller),
+    ).resolves.toEqual({ configured: true, origin: "https://8.8.8.8" })
+    expect(proxy.get).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "ws-1",
+      accountId: "1",
+    })
+    await expect(
+      call(
+        zaloAccountProxyOperations.updateProxy,
+        { accountId: "1", proxyUrl: null },
+        caller,
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      call(
+        zaloAccountDashboardOperations.bulkOperations,
+        {
+          accountIds: ["1"],
+          commandId: "batch",
+          operation: "disable",
+        },
+        caller,
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(proxy.update).not.toHaveBeenCalled()
+    expect(dashboard.bulk).not.toHaveBeenCalled()
   })
 })

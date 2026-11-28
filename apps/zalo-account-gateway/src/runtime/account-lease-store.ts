@@ -22,6 +22,37 @@ type RedisScriptClient = {
 const SNAPSHOT_SCRIPT = `
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call("SET", KEYS[2], ARGV[2], "PX", ARGV[3])
+if #KEYS < 3 then return 1 end
+local clock = redis.call("TIME")
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local previous = redis.call("HGET", KEYS[3], "latest")
+local snapshot = cjson.decode(ARGV[2])
+local owner = ARGV[1] .. ":" .. snapshot.epoch
+if previous then
+  local seen = cjson.decode(previous)
+  if seen.owner == owner and now > seen.at and now - seen.at <= 60000 then
+    local cursor = seen.at
+    while cursor < now do
+      local hour = math.floor(cursor / 3600000)
+      local stop = math.min(now, (hour + 1) * 3600000)
+      local key = tostring(hour % 721)
+      local old = redis.call("HGET", KEYS[3], key)
+      local open, closed = 0, 0
+      if old then
+        local oldHour, oldOpen, oldClosed = string.match(old, "^(%d+):(%d+):(%d+)$")
+        if tonumber(oldHour) == hour then
+          open, closed = tonumber(oldOpen), tonumber(oldClosed)
+        end
+      end
+      if seen.open then open = open + stop - cursor
+      else closed = closed + stop - cursor end
+      redis.call("HSET", KEYS[3], key, hour .. ":" .. open .. ":" .. closed)
+      cursor = stop
+    end
+  end
+end
+redis.call("HSET", KEYS[3], "latest", cjson.encode({at = now, owner = owner, open = snapshot.socketOpen}))
+redis.call("EXPIRE", KEYS[3], 31 * 86400)
 return 1
 `
 
@@ -87,9 +118,12 @@ export class RedisAccountLeaseStore implements AccountLeasePort {
       Number(
         await this.redis.eval(
           SNAPSHOT_SCRIPT,
-          2,
+          scope.runtime.kind === "account" ? 3 : 2,
           leaseKey(scope),
           zaloAccountTransportKeys.snapshot(scope),
+          ...(scope.runtime.kind === "account"
+            ? [zaloAccountTransportKeys.uptime(scope)]
+            : []),
           `${lease.ownerId}:${lease.fenceToken}`,
           serialized,
           Math.max(60_000, ttlMs),

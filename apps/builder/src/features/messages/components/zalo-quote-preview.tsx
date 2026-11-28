@@ -7,6 +7,7 @@ import {
 import { ReplyIcon, UserRoundIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { isZaloStickerType } from "../lib/zalo-rich-message"
+import { ZaloEmojiText } from "./zalo-emoji-text"
 
 export type ZaloQuoteAuthor = { name?: string; avatar?: string }
 
@@ -68,10 +69,12 @@ export function ZaloQuotePreview({
       </Avatar>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate font-medium">
-          {author?.name ?? quote.senderName ?? quote.senderId}
+          {author?.name?.trim() ||
+            quote.senderName?.trim() ||
+            t("zaloAccount.activity.unknownActor")}
         </span>
         <span className="line-clamp-2 whitespace-pre-line text-muted-foreground">
-          {preview}
+          {kind && kind !== "text" ? preview : <ZaloEmojiText text={preview} />}
         </span>
       </span>
       {onOpen && (
@@ -83,7 +86,7 @@ export function ZaloQuotePreview({
     </>
   )
   const layout =
-    "flex w-full min-w-0 items-center gap-2 rounded-md border-s-2 bg-muted/50 px-2 py-1.5 text-start text-xs"
+    "flex w-full min-w-0 items-center gap-2 rounded-md border-s-2 bg-muted/80 px-2 py-1.5 text-start text-foreground text-xs"
   return onOpen ? (
     <button
       className={`${layout} hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring`}

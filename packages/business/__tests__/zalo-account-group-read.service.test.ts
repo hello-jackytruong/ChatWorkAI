@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   storeNativeOverview: vi.fn(),
   findGroupIdentity: vi.fn(),
   findManyForTranslation: vi.fn(),
+  findMessage: vi.fn(),
+  groupIdentities: vi.fn(),
   hiddenIds: vi.fn(),
 }))
 
@@ -24,6 +26,7 @@ vi.mock("../src/zalo-account/transport.service", () => ({
 vi.mock("@chatbotx.io/database/repositories", () => ({
   createMessageRepository: async () => ({
     findManyForTranslation: mocks.findManyForTranslation,
+    findById: mocks.findMessage,
   }),
   zaloAccountMessageRecallRepository: {
     findGroupIdentity: mocks.findGroupIdentity,
@@ -35,6 +38,9 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
     listAccessibleByProviderIds: mocks.listAccessibleByProviderIds,
     storeNativeOverview: mocks.storeNativeOverview,
   },
+}))
+vi.mock("../src/zalo-account/profile.service", () => ({
+  zaloAccountProfileService: { groupIdentities: mocks.groupIdentities },
 }))
 vi.mock("../src/zalo-account/message-visibility", () => ({
   hiddenZaloAccountMessageIds: mocks.hiddenIds,
@@ -70,6 +76,7 @@ beforeEach(() => {
     groupPolicyEpoch: 2,
     groupMessagingEnabled: false,
   })
+  mocks.groupIdentities.mockResolvedValue([])
   mocks.findGroup.mockResolvedValue(group)
   mocks.findByProviderId.mockResolvedValue(group)
 })
@@ -225,6 +232,55 @@ describe("Zalo account group Inbox roster", () => {
         providerMessageId: "1",
       }),
     )
+  })
+
+  it("batches evidenced senders and excludes the same UID from another account", async () => {
+    const createdAt = "2026-01-01T00:00:00.000Z"
+    mocks.findGroup.mockResolvedValue(anchor)
+    mocks.canAccessInbox.mockResolvedValue(true)
+    mocks.hiddenIds.mockResolvedValue(new Set())
+    const expectedIdentities = [
+      { uid: "10", name: "Linh", avatarUrl: "https://cdn.zalo.me/v2" },
+    ]
+    mocks.groupIdentities.mockResolvedValue(expectedIdentities)
+    const message = (id: string, accountId: string, senderId: string) => ({
+      id,
+      conversationId: anchor.conversationId,
+      contactInboxId: anchor.contactInboxId,
+      sourceId: `za:${accountId}:group:provider-group-1:${id}`,
+      messageType: "incoming",
+      contentAttributes: {
+        zaloAccount: {
+          group: {
+            senderId,
+            senderName: "Old name",
+            threadId: "provider-group-1",
+            providerMessageId: id,
+            isSelf: false,
+            threadType: "group",
+            timestampMs: Date.parse(createdAt),
+            msgType: "webchat",
+          },
+        },
+      },
+    })
+    mocks.findMessage
+      .mockResolvedValueOnce(message("1", "account-1", "10"))
+      .mockResolvedValueOnce(message("2", "account-2", "11"))
+    await expect(
+      zaloAccountGroupReadService.senderIdentities({
+        ...input,
+        senders: [
+          { uid: "10", messageId: "1", createdAt },
+          { uid: "11", messageId: "2", createdAt },
+        ],
+      }),
+    ).resolves.toEqual(expectedIdentities)
+    expect(mocks.groupIdentities).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      inboxId: "inbox-1",
+      uids: ["10"],
+    })
   })
 
   it("reads a bounded page for a scoped Inbox reader with sending disabled", async () => {

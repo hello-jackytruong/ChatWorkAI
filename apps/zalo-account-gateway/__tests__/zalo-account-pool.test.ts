@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import type {
   AccountLease,
   AccountLeasePort,
+  AccountRuntimeScope,
   ZcaApiPort,
 } from "../src/runtime/ports"
 import { ZaloAccountPool } from "../src/runtime/zalo-account-pool"
@@ -16,6 +17,74 @@ const auth: ZaloAccountAuth = {
 }
 
 describe("ZaloAccountPool", () => {
+  it("reloads the selected account proxy on reconnect and keeps another QR on its own route", async () => {
+    vi.useFakeTimers()
+    const account = {
+      workspaceId: "workspace-1",
+      runtime: { kind: "account" as const, id: "account-1" },
+    }
+    const qr = {
+      workspaceId: "workspace-2",
+      runtime: { kind: "connect_session" as const, id: "session-2" },
+    }
+    const proxyFailures = new Error("Proxy refused the connection")
+    const loadProxy = vi.fn(({ runtime }: AccountRuntimeScope) =>
+      Promise.resolve(
+        runtime.id === account.runtime.id ? "https://proxy.example" : undefined,
+      ),
+    )
+    const login = vi.fn(() => Promise.reject(proxyFailures))
+    const loginQr = vi.fn(() => new Promise<ZcaApiPort>(() => undefined))
+    const create = vi.fn((_proxyUrl?: string) => ({ login, loginQr }))
+    const publishLifecycle = vi.fn()
+    const pool = new ZaloAccountPool({
+      clientFactory: { create },
+      loadProxy,
+      eventSink: {
+        publishAuthorization: vi.fn(),
+        publishDirectMessage: vi.fn(),
+        publishDirectStatus: vi.fn(),
+        publishDirectUndo: vi.fn(),
+        publishGroupActivity: vi.fn(),
+        publishLifecycle,
+      },
+      lease: {
+        acquire: vi.fn(async (_, ownerId) => ({ ownerId, fenceToken: "1" })),
+        renew: vi.fn(async () => true),
+        release: vi.fn(async () => true),
+      },
+      leaseRenewMs: 10_000,
+      leaseTtlMs: 30_000,
+      ownerId: "replica-a",
+      secretPort: {
+        load: vi.fn(async () => ({ auth, zaloUid: auth.zaloUid })),
+      },
+    })
+    try {
+      await pool.reconnect(account)
+      await pool.startQr(qr)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(loadProxy.mock.calls).toEqual([[account], [qr], [account]])
+      expect(create.mock.calls).toEqual([
+        ["https://proxy.example"],
+        [],
+        ["https://proxy.example"],
+      ])
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(loginQr).toHaveBeenCalledOnce()
+      expect(publishLifecycle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "closed",
+          diagnostics: expect.objectContaining({ errorCategory: "network" }),
+        }),
+        expect.anything(),
+      )
+    } finally {
+      await pool.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
   it("coalesces local starts and returns owned_elsewhere to a racing replica", async () => {
     let owner: string | null = null
     let fence = 0

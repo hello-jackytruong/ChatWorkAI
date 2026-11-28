@@ -9,6 +9,7 @@ import {
   type ZaloAccountGroupAdministrationResult,
   ZaloAccountPreDispatchError,
   zaloAccountGroupAdministrationReadSchema,
+  zaloAccountGroupMessageContextSchema,
   zaloAccountGroupRosterQuerySchema,
   zaloAccountGroupRosterSchema,
 } from "@chatbotx.io/sdk"
@@ -17,6 +18,7 @@ import type { ConversationMemberScope } from "../conversation/member-scope"
 import { notFoundException } from "../errors"
 import { parseZaloAccountSourceId } from "./message-projection"
 import { hiddenZaloAccountMessageIds } from "./message-visibility"
+import { zaloAccountProfileService } from "./profile.service"
 import { zaloAccountService } from "./service"
 import { zaloAccountCommandTransportService } from "./transport.service"
 
@@ -245,6 +247,84 @@ export const zaloAccountGroupReadService = {
     return result
   },
 
+  async senderIdentities(
+    input: InboxScope & {
+      senders: { uid: string; messageId: string; createdAt: string }[]
+    },
+  ) {
+    const { account, group } = await resolveInboxGroup(input)
+    const repository = await createMessageRepository()
+    const verified = await Promise.all(
+      input.senders.map(async ({ uid, messageId, createdAt }) => {
+        if (uid === account.zaloUid || uid === "0") {
+          return
+        }
+        const row = await repository.findById({
+          workspaceId: input.workspaceId,
+          conversationId: input.conversationId,
+          id: messageId,
+          createdAt: new Date(createdAt),
+        })
+        const source = parseZaloAccountSourceId(row?.sourceId)
+        const attributes = row?.contentAttributes?.zaloAccount as
+          | { group?: unknown }
+          | undefined
+        const sender = zaloAccountGroupMessageContextSchema.safeParse(
+          attributes?.group,
+        )
+        if (
+          !row ||
+          row.deletedAt ||
+          row.messageType !== "incoming" ||
+          row.contactInboxId !== group.contactInboxId ||
+          source?.accountId !== account.id ||
+          source.threadType !== "group" ||
+          source.threadId !== group.providerGroupId ||
+          !sender.success ||
+          sender.data.isSelf ||
+          sender.data.threadId !== group.providerGroupId ||
+          sender.data.senderId !== uid
+        ) {
+          return
+        }
+        return { uid, senderName: sender.data.senderName, row }
+      }),
+    )
+    const matches = verified.filter((identity) => identity !== undefined)
+    const hidden = matches.length
+      ? await hiddenZaloAccountMessageIds(
+          input.workspaceId,
+          matches.map(({ row }) => row),
+        )
+      : new Set<string>()
+    const available = matches.filter(({ row }) => !hidden.has(row.id))
+    const profiles = await zaloAccountProfileService.groupIdentities({
+      workspaceId: input.workspaceId,
+      accountId: account.id,
+      groupId: group.id,
+      inboxId: account.inboxId,
+      uids: available.map(({ uid }) => uid),
+    })
+    await assertCurrentInboxGroup(input, account, group)
+    const hiddenAfterRefresh = available.length
+      ? await hiddenZaloAccountMessageIds(
+          input.workspaceId,
+          available.map(({ row }) => row),
+        )
+      : new Set<string>()
+    const byUid = new Map(profiles.map((profile) => [profile.uid, profile]))
+    return available
+      .filter(({ row }) => !hiddenAfterRefresh.has(row.id))
+      .map(({ uid, senderName }) => {
+        const profile = byUid.get(uid)
+        return {
+          uid,
+          name: profile?.name || senderName || undefined,
+          avatarUrl: profile?.avatarUrl,
+        }
+      })
+  },
+
   async inboxMembers(input: InboxScope & { cursor?: string; limit?: number }) {
     const { cursor, limit } = zaloAccountGroupRosterQuerySchema.parse({
       cursor: input.cursor,
@@ -264,8 +344,30 @@ export const zaloAccountGroupReadService = {
     if (visibility !== "visible") {
       return { members: [], complete: false, visibility }
     }
+    const profiles = await zaloAccountProfileService.groupIdentities({
+      workspaceId: input.workspaceId,
+      accountId: account.id,
+      groupId: group.id,
+      inboxId: account.inboxId,
+      uids: result.members
+        .filter(
+          (member) => !(member.isSelf || (member.name && member.avatarUrl)),
+        )
+        .map(({ uid }) => uid),
+    })
+    if (profiles.length) {
+      await assertCurrentInboxGroup(input, account, group)
+    }
+    const byUid = new Map(profiles.map((profile) => [profile.uid, profile]))
     return zaloAccountGroupRosterSchema.parse({
-      members: result.members,
+      members: result.members.map((member) => {
+        const profile = byUid.get(member.uid)
+        return {
+          ...member,
+          name: member.name ?? profile?.name,
+          avatarUrl: member.avatarUrl ?? profile?.avatarUrl,
+        }
+      }),
       complete: result.complete,
       visibility,
       ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),

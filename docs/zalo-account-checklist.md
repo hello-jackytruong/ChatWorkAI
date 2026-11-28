@@ -10,6 +10,23 @@ Checklist lưu lại kết quả đối chiếu Zalo Account của ChatbotX vớ
 
 **Trạng thái:** `[x]` đã có nền tảng trong code, chưa đồng nghĩa đã kiểm chứng production · `[ ]` cần bổ sung hoặc hoàn thiện. Trạng thái được ghi nhận tại ngày nêu trên; kiểm tra lại source và kiểm chứng trước khi cập nhật checkbox.
 
+## Năm nhóm còn mở sau đối chiếu ZaloCRM ngày 29/11/2026
+
+Các dòng dưới đây theo dõi phần cần làm thêm so với nền hiện có. [Kế hoạch TDD và tiêu chí nghiệm thu](../plans/261128-1717-zalo-account-crm-parity-tdd/plan.md).
+
+- [ ] **P0 · Media và thu hồi** — Giữ ảnh, file và voice trên màn hình khi thêm/đổi/gỡ reaction. **P1** — Album gửi/nhận gọn, caption liền khối, thao tác từng ảnh hoặc lưu nhiều ảnh vào kho, giữ quyền truy cập nội dung thu hồi.
+  - [x] Pha 1 · Sự kiện reaction/receipt làm mới trạng thái mà không ghi đè metadata media đang hiển thị. Ca tái hiện thất bại trước khi sửa. 155 test realtime và chat store đạt sau khi bổ sung ca thu hồi, cùng với lượt kiểm tra gallery trước đó. Kiểm tra playback bằng trình duyệt với dữ liệu thật còn mở.
+  - [x] Pha 3 · Lưới album gọn, chống trùng ảnh có cùng ID provider và lưu ảnh vào kho theo quyền hiện có. Đã qua 44 test builder và 57 test business. Đo kích thước trong trình duyệt còn mở.
+- [ ] **P1 · Inbox và UI/UX** — Reply có tác giả và trích đoạn, hover/focus hiện action, người gửi và ngày giờ, chỉ hiện gửi/nhận ở tin gửi cuối. Nền xám, bộ lọc tài khoản, định dạng ngay trong composer, picker và render đủ alias emoji Zalo đã đối chiếu.
+  - [x] Pha 2 · Bong bóng, trích dẫn, trạng thái của tin gửi cuối, bộ lọc Zalo và định dạng tại ô soạn. Test định dạng chọn vùng, undo/redo và nhãn gửi cuối đã đạt. Bảng mã gồm 88 alias có nguồn phiên bản cố định. Kiểm chứng trực tiếp với Zalo và kiểm tra hiển thị trong trình duyệt còn mở.
+- [ ] **P1 · Realtime và phục hồi** — Bắt kịp nhóm sau offline trong giới hạn cửa sổ provider, hiển thị phần lịch sử còn thiếu, chống nhập trùng hoặc chạy automation lần hai.
+  - [x] Pha 5 · Nhập tối đa ba cửa sổ nhóm mỗi lần socket kết nối lại, checkpoint riêng cho nhập nhóm. Đã qua 15 test history. Lượt tự động ưu tiên hội thoại gần đây và báo kết quả một phần khi vượt giới hạn.
+- [ ] **P1–P2 · Danh bạ và hồ sơ** — Tải avatar nhóm theo lô và gửi danh thiếp bằng picker đúng account. Quét thành viên nhiều nhóm, duyệt ứng viên trùng và gộp có kiểm soát.
+  - [x] Pha 4 · Picker danh thiếp theo tài khoản và nạp ảnh/tên thành viên theo nhóm. Đã qua các suite picker, avatar cache, danh bạ và quyền. Quét ứng viên theo từng nhóm đã có luồng worker và tiếp tục kiểm tra UI/API. Duyệt/gộp hồ sơ có hội thoại DM trùng còn mở.
+- [ ] **P2 · Nhóm và tài khoản** — Cập nhật an toàn cài đặt nhóm, thao tác bình chọn và ghim/gỡ đúng loại tin. Dashboard uptime/hạn mức, proxy riêng và vận hành nhiều account cùng lúc.
+  - [x] Pha 6 · Gateway hỗ trợ bình chọn theo đúng nhóm đã chọn. 19 test quản trị gateway đạt. Phiên bản SDK hiện hành chưa cung cấp thao tác ghi ghim tin an toàn và hàm cập nhật cài đặt nhóm vẫn ép dữ liệu ngoài các trường có thể bảo toàn.
+  - [x] Pha 7 · Dashboard phân trang theo tài khoản, thống kê socket 24 giờ/7 ngày/30 ngày và tách thời gian thiếu mẫu. Redis cục bộ đã xác minh khoảng mở/đóng, khoảng thiếu mẫu, fence, hạn mức burst/ngày và khóa yêu cầu trùng. Có thao tác hàng loạt trả kết quả từng tài khoản và proxy mã hóa cho lần đăng nhập tiếp theo của tài khoản hiện có, gồm QR xác thực lại. 19 ca gateway đã qua, gồm fixture CONNECT với SDK thật trên Node 24. Kiểm chứng QR qua proxy trên Zalo thật và đo request trên trình duyệt thực tế còn mở.
+
 ## P0 · 1. Kết nối, socket và phiên đăng nhập
 
 **Cập nhật P0.1:** các dòng dưới đã có implementation và kiểm thử tự động theo [bằng chứng triển khai](../plans/261123-0459-zalo-account-connection-socket-session-tdd/reports/implementation.md), [business/PostgreSQL](../plans/261123-0459-zalo-account-connection-socket-session-tdd/reports/business-implementation.md), [runtime tests](../apps/zalo-account-gateway/__tests__/zalo-account-runtime.test.ts) và [status/UI tests](../apps/builder/__tests__/zalo-account-status-query.test.tsx). Ba checkbox nền tảng `[x]` giữ nguyên trạng thái đối chiếu ban đầu; các mục hoàn thiện P0.1 giữ `[ ]` đến khi kiểm chứng provider → DB/API → UI và restart staging theo quy tắc hoàn thành cuối checklist; không coi fixture, mock hay PostgreSQL local là live Zalo. Các nhóm/ưu tiên ngoài P0.1 giữ nguyên bản đối chiếu.
