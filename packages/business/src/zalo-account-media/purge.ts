@@ -2,7 +2,7 @@ import { mediaLibraryFileRepository } from "@chatbotx.io/database/repositories"
 import { uploader } from "@chatbotx.io/filesystem"
 import { ScheduleJobData, scheduleQueue } from "@chatbotx.io/worker-config"
 import { WorkspacePurgeIncompleteError } from "../errors"
-import { zaloLibraryImagePrefix } from "../media-library/zalo-image-source"
+import { zaloLibraryImagePrefix } from "../media-library/zalo-library-image-prefix"
 import { zaloAccountMediaService } from "./service"
 
 async function purgeLibraryCopies(workspaceId: string, deadlineAt: number) {

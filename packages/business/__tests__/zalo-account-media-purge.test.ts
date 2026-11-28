@@ -20,10 +20,6 @@ vi.mock("@chatbotx.io/filesystem", () => ({
     deleteObject: mocks.deleteObject,
   },
 }))
-vi.mock("../src/media-library/zalo-image-source", () => ({
-  zaloLibraryImagePrefix: (workspaceId: string) =>
-    `public/space/${workspaceId}/media-library/zalo-inbox/`,
-}))
 vi.mock("../src/zalo-account-media/service", () => ({
   zaloAccountMediaService: mocks,
 }))

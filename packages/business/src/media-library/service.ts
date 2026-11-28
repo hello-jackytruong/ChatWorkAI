@@ -27,8 +27,8 @@ import {
   resolveZaloLibraryImage,
   type ZaloLibraryImageScope,
   type ZaloLibraryImageTarget,
-  zaloLibraryImagePrefix,
 } from "./zalo-image-source"
+import { zaloLibraryImagePrefix } from "./zalo-library-image-prefix"
 
 type CreateFileInput = {
   workspaceId: string

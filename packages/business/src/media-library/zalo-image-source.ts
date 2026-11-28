@@ -15,9 +15,6 @@ export type ZaloLibraryImageTarget = {
   attachmentId: string
 }
 
-export const zaloLibraryImagePrefix = (workspaceId: string) =>
-  `public/space/${workspaceId}/media-library/zalo-inbox/`
-
 const PHOTO_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"])
 
 export async function resolveZaloLibraryImage(
