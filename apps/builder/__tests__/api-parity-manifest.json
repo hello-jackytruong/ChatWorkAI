@@ -572,6 +572,8 @@
     "contact-sync/contact-sync.action:saveContactSyncMappingsAction": "covered:contact-sync",
     "contact-sync/contact-sync.action:startContactSyncAction": "covered:contact-sync",
     "media-library/create-file.action:saveZaloImagesToMediaLibraryAction": "covered:media-library",
+    "zalo-accounts/proxy.action:updateZaloAccountProxyAction": "covered:zalo-accounts",
+    "zalo-accounts/proxy.action:getZaloAccountProxyAction": "covered:zalo-accounts",
     "zalo-accounts/dashboard.action:getZaloDashboardAction": "covered:zalo-accounts",
     "zalo-accounts/dashboard.action:runZaloBulkOperationsAction": "covered:zalo-accounts",
     "zalo-accounts/group-contact-scan.action:getGroupContactScanAction": "covered:zalo-accounts",
