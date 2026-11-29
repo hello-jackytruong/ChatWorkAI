@@ -1,9 +1,14 @@
+import asyncio
 import json
 import time
 from uuid import uuid4
 
 import pytest
-from test_workspace import wait_for_turn
+from test_workspace import (
+    expire_worker_lock_grace,
+    wait_for_turn,
+    wait_for_worker_interruption,
+)
 
 from workspace import WorkspaceChat
 from workspace_tools import make_workspace_tools
@@ -55,7 +60,13 @@ def test_crm_exposes_recipient_lookup_and_bound_tag_plan():
 
 
 class TagPlan:
+    def __init__(self, *, interrupt=False):
+        self.interrupt = interrupt
+
     def complete(self, message):
+        if self.interrupt:
+            self.interrupt = False
+            raise asyncio.CancelledError
         if message["role"] == "user":
             context = json.loads(message["content"])
             if context.get("completed_actions"):
@@ -94,11 +105,14 @@ class TagPlan:
 
 @pytest.mark.parametrize(
     "workspace,decision",
-    [(TagPlan(), mode) for mode in ("safe", "full", "cancel", "failed", "wrong_tag")],
+    [
+        (TagPlan(interrupt=mode == "full"), mode)
+        for mode in ("safe", "full", "cancel", "failed", "wrong_tag")
+    ],
     indirect=["workspace"],
 )
 def test_bound_tag_plan_uses_one_approval_and_only_the_created_tag(workspace, decision):
-    client, scope, requests, calls, _ = workspace
+    client, scope, requests, calls, engine = workspace
     identity = {
         "thread_id": str(uuid4()),
         **{k: scope[k] for k in ("user_id", "workspace_id")},
@@ -115,7 +129,10 @@ def test_bound_tag_plan_uses_one_approval_and_only_the_created_tag(workspace, de
         initial = c.post("/workspace/chat", json=payload)
         initial.raise_for_status()
         assert initial.json()["turns"][0]["execution_mode"] == mode
-        if mode == "safe":
+        if mode == "full":
+            job_id = initial.json()["turns"][0]["agentos_run_id"]
+            wait_for_worker_interruption(engine, job_id)
+        else:
             turn = wait_for_turn(c, identity, 1)[0]
             (step,) = turn["steps"]
             assert step["status"] == "pending"
@@ -149,22 +166,30 @@ def test_bound_tag_plan_uses_one_approval_and_only_the_created_tag(workspace, de
                 "/workspace/settle-write", json=target | settlement
             ).raise_for_status()
             assert c.post("/workspace/claim-write", json=target).status_code == 409
-    # Restart between manual decision and continuation. The new runtime must
-    # recover and apply the bound action without polling the history endpoint.
+    if mode == "full":
+        expire_worker_lock_grace(engine, job_id)
+    # Recovery must finish the plan in the background after restart.
     with client() as c:
+        if decision in {"wrong_tag", "failed"}:
+            turn = wait_for_turn(c, identity, 1)[0]
+            assert len(turn["steps"]) == 1
+            assert turn["status"] == (
+                "failed" if decision == "wrong_tag" else "answered"
+            )
+            return
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if decision in {"wrong_tag", "failed"}:
-                turn = wait_for_turn(c, identity, 1)[0]
-                assert len(turn["steps"]) == 1
-                assert turn["status"] == (
-                    "failed" if decision == "wrong_tag" else "answered"
-                )
-                return
-            if any("completed_actions" in str(body["messages"]) for body in requests):
+            if any(
+                len(json.loads(msg["content"]).get("completed_actions", [])) == 2
+                for msg in (body["messages"][-1] for body in requests)
+                if msg["role"] == "user"
+            ):
                 break
             time.sleep(0.1)
+        else:
+            pytest.fail("background recovery did not return both action receipts")
         turn = wait_for_turn(c, identity, 1)[0]
+        assert turn["status"] == "answered"
         assert [(s["tool"], s["status"]) for s in turn["steps"]] == [
             ("tags_create", "succeeded"),
             ("contacts_add_tags", "succeeded"),
@@ -174,7 +199,6 @@ def test_bound_tag_plan_uses_one_approval_and_only_the_created_tag(workspace, de
             "tagIds": ["93"],
         }
         assert turn["steps"][1]["result"]["parentStepId"] == turn["steps"][0]["id"]
-        assert any("completed_actions" in str(body["messages"]) for body in requests)
 
 
 class FolderOperations:
