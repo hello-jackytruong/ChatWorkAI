@@ -487,3 +487,57 @@ describe("POST /v1/contacts/import", () => {
     expect(procedure.route.description).toContain("409")
   })
 })
+
+test("recipient lookup returns only names and route IDs before crossing the public boundary", async () => {
+  const procedure = findProcedure("GET", "/v1/contacts")
+  listContacts.mockResolvedValueOnce({
+    data: [
+      {
+        id: "8",
+        fullName: "An",
+        email: "private",
+        contactNotes: [{ text: "secret" }],
+        conversation: { id: "12", unreadCount: 7 },
+        contactInboxes: [
+          {
+            id: "15",
+            inboxId: "18",
+            channel: "zaloAccount",
+            sourceId: "private-source",
+            inbox: { name: "Shop", secret: "private" },
+          },
+        ],
+      },
+    ],
+  })
+  const result = await procedure.handler?.({
+    context: { workspace: { id: "7" } },
+    input: { view: "recipients", keyword: "An", perPage: 3, withCount: false },
+  })
+  expect(result).toEqual({
+    view: "recipients",
+    data: [
+      {
+        id: "8",
+        fullName: "An",
+        conversation: { id: "12" },
+        contactInboxes: [
+          {
+            id: "15",
+            inboxId: "18",
+            channel: "zaloAccount",
+            inbox: { name: "Shop" },
+          },
+        ],
+      },
+    ],
+  })
+  expect(listContacts).toHaveBeenCalledWith(
+    expect.objectContaining({
+      keyword: "An",
+      perPage: 3,
+      withCount: false,
+      include: ["inboxes", "conversation"],
+    }),
+  )
+})

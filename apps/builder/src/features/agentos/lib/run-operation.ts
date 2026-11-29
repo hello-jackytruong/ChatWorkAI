@@ -1,8 +1,5 @@
-import { zaloAccountService } from "@chatbotx.io/business/zalo-account"
 import { zaloAccountCanonicalSendService } from "@chatbotx.io/business/zalo-account/canonical-send"
 import { projectZaloAccountRetainedMessage } from "@chatbotx.io/business/zalo-account/message-projection"
-import type { ContactInboxModel } from "@chatbotx.io/database/types"
-import { sha256Hex } from "@chatbotx.io/utils/crypto"
 import { ORPCError } from "@orpc/server"
 import { findMessage, listMessages } from "@/features/messages/queries"
 import type { PilotInput, PilotState } from "../schema"
@@ -13,6 +10,7 @@ import {
   pilotModel,
   requireWorkspaceOpenAIKey,
 } from "./model"
+import { confirmedChannelReceipt, recipientBinding } from "./recipient-binding"
 import { pilotRequest } from "./runtime"
 
 export async function readPilotSource(
@@ -53,17 +51,8 @@ function confirmedEvidence(result: {
   delivery?: string
   remainingUnknown?: boolean
 }): Delivery {
-  if (result.remainingUnknown || result.delivery === "partial") {
-    return { outcome: "unknown" }
-  }
-  const receipt = result.messageIds[0]
-  if (receipt) {
-    return { outcome: "applied", receipt: receipt.slice(0, 200) }
-  }
-  if (result.delivery === "accepted_without_id") {
-    return { outcome: "applied", receipt: "accepted_without_id" }
-  }
-  return { outcome: "unknown" }
+  const receipt = confirmedChannelReceipt(result)
+  return receipt ? { outcome: "applied", receipt } : { outcome: "unknown" }
 }
 
 type SendTarget = {
@@ -71,35 +60,6 @@ type SendTarget = {
   accountId: string
   contactInboxId: string
   commandId: string
-}
-
-async function recipientBinding(
-  workspaceId: string,
-  conversationId: string,
-  inbox: ContactInboxModel,
-) {
-  const account =
-    inbox.channel === "zaloAccount"
-      ? await zaloAccountService.findByInboxId({
-          workspaceId,
-          inboxId: inbox.inboxId,
-        })
-      : null
-  // A reconnect or identity correction can change the real recipient while
-  // retaining the ContactInbox primary key. Pin that binding when drafting.
-  const version = await sha256Hex(
-    JSON.stringify([
-      workspaceId,
-      conversationId,
-      inbox.id,
-      inbox.contactId,
-      inbox.inboxId,
-      inbox.channel,
-      inbox.sourceId,
-      account?.id ?? null,
-    ]),
-  )
-  return { accountId: account?.id, version }
 }
 
 async function inspect(target: SendTarget): Promise<Delivery | undefined> {

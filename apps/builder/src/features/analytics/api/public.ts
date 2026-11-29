@@ -31,12 +31,18 @@ import {
   waitingConversationsInput,
 } from "@/features/analytics/schema/workspace-conversations"
 import { buildSmartDelayNodeStats } from "@/features/flows/analytics/smart-delay-node-stats"
+import { readMessageEvidence } from "@/features/messages/queries/message-evidence"
+import {
+  inboundEvidenceInput,
+  messageEvidenceResponse,
+} from "@/features/messages/schema/evidence"
 import { mcpSpec } from "@/lib/orpc/mcp-annotations"
 import {
   possibleErrorsOnDeletingResource,
   possibleErrorsOnFindingResource,
   possibleErrorsOnListingResource,
 } from "@/lib/orpc/orpc-error-helper"
+import { conversationScopeForCaller } from "@/lib/public-api/member-scope"
 import { workspaceTokenAuthAPIForScope } from "@/orpc"
 import {
   agentResponseSeriesPublicResponse,
@@ -152,6 +158,32 @@ export const analyticsPublicRouter = {
           context.workspace.id,
           inboundRange(input),
         )),
+        timezone: context.workspace.timezone,
+      }
+    }),
+
+  latestInboundMessages: workspaceTokenAuthAPIForScope("inbox")
+    .route({
+      method: "GET",
+      path: "/v1/analytics/latest-inbound-messages",
+      summary: "List latest inbound customer messages",
+      description:
+        "Newest incoming customer messages first, even after staff or bot replies. Excludes comments and system activities. Requires workspace-wide conversation access. Returns bounded text, attachment types, recall state, IDs and timestamps for messages.get or messages.listEvidence. Multiple messages can belong to the same customer.",
+      tags: ["Analytics"],
+    })
+    .input(inboundEvidenceInput)
+    .output(messageEvidenceResponse)
+    .errors(possibleErrorsOnListingResource)
+    .handler(async ({ context, input }) => {
+      const scope = await conversationScopeForCaller(context)
+      if (scope && scope.chatScope !== "all") {
+        throw new ORPCError("FORBIDDEN")
+      }
+      return {
+        ...(await readMessageEvidence({
+          ...input,
+          workspaceId: context.workspace.id,
+        })),
         timezone: context.workspace.timezone,
       }
     }),

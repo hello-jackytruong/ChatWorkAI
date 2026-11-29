@@ -103,6 +103,24 @@ beforeEach(() => {
 })
 
 describe("real router: analytics public API scope wiring", () => {
+  test("requires the inbox token scope before reading workplace message excerpts", async () => {
+    findWorkspaceByTokenHash.mockResolvedValue(authResult(["analytics"]))
+    await expect(
+      call(
+        analyticsPublicRouter.latestInboundMessages,
+        { limit: 2 },
+        {
+          context: {
+            headers: new Headers({ Authorization: `Bearer ${TOKEN}` }),
+          },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Token is not authorized for the 'inbox' scope",
+    })
+  })
+
   test("a contacts-scoped token is denied the real GET /v1/analytics/contacts-count route with FORBIDDEN", async () => {
     findWorkspaceByTokenHash.mockResolvedValue(authResult(["contacts"]))
 

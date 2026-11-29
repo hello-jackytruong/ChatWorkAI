@@ -27,7 +27,7 @@ export async function POST(request: Request) {
   try {
     await authorizeWorkspaceAssistant(workspace_id, user_id)
     const agent = await resolveWorkspaceAgent(workspace_id, agent_id)
-    if (agent.id === agent_id) {
+    if (agent.id === agent_id && agent.mcpGroups.length > 0) {
       return Response.json(await issueJavisMcpToken(grant.data), { headers })
     }
   } catch {

@@ -58,6 +58,16 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Verify workspace chat, scoped MCP dispatch and channel acknowledgement
+        env:
+          AGENTOS_DB_HOST: 127.0.0.1
+          AGENTOS_DB_PORT: ${{ job.services.postgres.ports['5432'] }}
+          AGENTOS_DB_PASSWORD: synthetic-database-password-for-runtime-tests
+          AGENTOS_LOCAL_WORKSPACE_E2E: "1"
+          VITEST_MAX_WORKERS: "1"
+        run: |
+          export PATH="$RUNNER_TEMP/agentos-uv/bin:$PATH"
+          pnpm --filter builder exec vitest run __tests__/agentos-workspace-flow.test.ts
       - name: Verify Builder approval and channel replay against the runtime image
         run: bash apps/agentos/tests/local-flow.sh
 

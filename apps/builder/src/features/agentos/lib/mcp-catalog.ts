@@ -42,6 +42,18 @@ const readRoutes: readonly ReadRoute[] = [
     "analytics_filter_options",
     "analytics",
   ],
+  [
+    "/v1/analytics/latest-inbound-messages",
+    "analytics.latestInboundMessages",
+    "analytics_latest_inbound_messages",
+    "inbox",
+  ],
+  [
+    "/v1/conversations/{conversationId}/message-history",
+    "messages.listEvidence",
+    "messages_list_evidence",
+    "inbox",
+  ],
   ["/v1/contacts", "contacts.list", "contacts_list", "contacts"],
   ["/v1/contacts/{identifier}", "contacts.get", "contacts_get", "contacts"],
   [
@@ -77,6 +89,17 @@ const readRoutes: readonly ReadRoute[] = [
 ]
 
 const mutationRoutes = new Map<string, MutationRoute>([
+  [
+    "messages_create",
+    {
+      method: "POST",
+      path: "/v1/conversations/{conversationId}/messages",
+      operationId: "messages.create",
+      scope: "inbox",
+      fields: ["conversationId", "inboxId", "text", "clientId"],
+      required: ["conversationId", "inboxId", "text", "clientId"],
+    },
+  ],
   [
     "tags_create",
     {
@@ -161,6 +184,8 @@ const routes = new Map<string, JavisMcpRoute>([
     ],
   ),
 ])
+
+export const allowedMcpOperations = Array.from(routes.values())
 
 // The method and path come from the matched oRPC procedure, not the request URL.
 export function matchJavisMcpRoute(

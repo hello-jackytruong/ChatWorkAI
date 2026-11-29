@@ -45,7 +45,10 @@ function call(body: unknown, host = "builder:3000", secret = internalSecret) {
 beforeEach(() => {
   vi.restoreAllMocks()
   mocks.authorize.mockReset().mockResolvedValue({ userId: readGrant.user_id })
-  mocks.resolveAgent.mockReset().mockResolvedValue({ id: readGrant.agent_id })
+  mocks.resolveAgent.mockReset().mockResolvedValue({
+    id: readGrant.agent_id,
+    mcpGroups: ["read", "crm", "settings"],
+  })
 })
 
 test("issues a short-lived read bearer for the live member and agent", async () => {

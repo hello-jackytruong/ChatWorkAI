@@ -46,11 +46,17 @@ const { workspaceTokenAuthAPIForScope, capturedProcedures } = vi.hoisted(() => {
 
 vi.mock("@/orpc", () => ({ workspaceTokenAuthAPIForScope }))
 
+const contactInboxService = { findByIdForWorkspace: vi.fn() }
+const findAccount = vi.fn()
+vi.mock("@chatbotx.io/business/zalo-account", () => ({
+  zaloAccountService: { findByInboxId: findAccount },
+}))
 const conversationService = {
   findByOrFail: vi.fn(),
   resolveContactInboxForConversation: vi.fn(),
 }
 const messageService = {
+  listEvidence: vi.fn(),
   findByIdWithUrls: vi.fn(),
   createOutgoing: vi.fn(),
   resendOutgoing: vi.fn(),
@@ -69,6 +75,7 @@ vi.mock("@chatbotx.io/business", () => ({
     where: () => undefined,
   },
   conversationService,
+  contactInboxService,
   messageService,
   resolveTemplateParams,
 }))
@@ -302,6 +309,61 @@ describe("POST /v1/conversations/{conversationId}/messages", () => {
       "user",
     )
     expect(result).toEqual({ id: "msg-1" })
+  })
+
+  test("rechecks the signed recipient against the current inbox before a delegated send", async () => {
+    const fresh = {
+      id: "31",
+      inboxId: "51",
+      channel: "zaloAccount",
+      contactKind: "person",
+      contactId: "21",
+      sourceId: "alice",
+    }
+    const conv = { id: "11", contactId: "21", sourceId: null }
+    const input = {
+      conversationId: conv.id,
+      inboxId: "51",
+      clientId: "61",
+      text: "hello",
+    }
+    conversationService.findByOrFail.mockResolvedValue(conv)
+    conversationService.resolveContactInboxForConversation.mockResolvedValue(
+      fresh,
+    )
+    contactInboxService.findByIdForWorkspace.mockResolvedValue(fresh)
+    findAccount.mockResolvedValue({ id: "72" })
+    const { recipientBinding } = await import(
+      "@/features/agentos/lib/recipient-binding"
+    )
+    const { version } = await recipientBinding("ws-1", conv.id, fresh as never)
+    const delegated = {
+      ...context,
+      approvedIdempotencyKey: "one-use",
+      approvedRecipientVersion: version,
+    }
+    await procedure.handler?.({ context: delegated, input })
+    expect(messageService.createOutgoing).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approvedZaloAccountId: "72",
+        contactInbox: fresh,
+        input,
+      }),
+    )
+    contactInboxService.findByIdForWorkspace.mockResolvedValue({
+      ...fresh,
+      sourceId: "somebody-else",
+    })
+    await expect(
+      procedure.handler?.({ context: delegated, input }),
+    ).rejects.toThrow("Approved message recipient changed")
+    await expect(
+      procedure.handler?.({
+        context: { ...context, approvedIdempotencyKey: "one-use" },
+        input,
+      }),
+    ).rejects.toThrow("Approved message recipient changed")
+    expect(messageService.createOutgoing).toHaveBeenCalledTimes(1)
   })
 
   test("hands a product message to createOutgoing unchanged, on the requested inbox", async () => {
@@ -612,5 +674,22 @@ describe("POST /v1/conversations/{conversationId}/whatsapp-call-permission", () 
     )
     expect(requestCallPermission.mock.calls[0]?.[0]).not.toHaveProperty("user")
     expect(result).toEqual({ queued: true })
+  })
+})
+
+describe("GET /v1/conversations/{conversationId}/message-history", () => {
+  const endpoint = findProcedure(
+    "GET",
+    "/v1/conversations/{conversationId}/message-history",
+  )
+  test("checks access to the requested conversation before running its history query", async () => {
+    conversationService.findByOrFail.mockRejectedValueOnce(new Error("missing"))
+    await expect(
+      endpoint.handler?.({
+        context: { workspace: { id: "11" } },
+        input: { conversationId: "22", limit: 2 },
+      }),
+    ).rejects.toThrow("missing")
+    expect(messageService.listEvidence).not.toHaveBeenCalled()
   })
 })

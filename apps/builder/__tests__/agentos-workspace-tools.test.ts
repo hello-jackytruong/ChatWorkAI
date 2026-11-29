@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   resolveAgent: vi.fn(),
   findConversation: vi.fn(),
   listMessages: vi.fn(),
+  assertAccess: vi.fn(),
 }))
 
 vi.mock("@/features/agentos/lib/internal-auth", () => ({
@@ -19,11 +20,15 @@ vi.mock("@/features/agentos/lib/workspace-access", () => ({
 
 vi.mock("@chatbotx.io/business", () => ({
   conversationService: { findDMByContact: mocks.findConversation },
-  messageService: { listForConversation: mocks.listMessages },
+  messageService: { listEvidence: mocks.listMessages },
 }))
 
 vi.mock("@chatbotx.io/business/zalo-account/message-projection", () => ({
   projectZaloAccountRetainedMessage: (value: unknown) => value,
+}))
+
+vi.mock("@/lib/public-api/member-scope", () => ({
+  assertConversationAccessForCaller: mocks.assertAccess,
 }))
 
 vi.mock("@/lib/log", () => ({ logger: { error: vi.fn() } }))
@@ -67,9 +72,9 @@ describe("workspace AgentOS tool bridge", () => {
       role: "owner",
       workspace: { timezone: "Asia/Ho_Chi_Minh" },
     })
-    mocks.resolveAgent.mockResolvedValue({ id: "42" })
+    mocks.resolveAgent.mockResolvedValue({ id: "42", mcpGroups: ["read"] })
     mocks.findConversation.mockResolvedValue({ id: "33" })
-    mocks.listMessages.mockResolvedValue({ data: [], nextCursor: null })
+    mocks.listMessages.mockResolvedValue({ messages: [], next: null })
   })
 
   it("rejects requests from public hosts before looking up membership", async () => {
@@ -118,21 +123,10 @@ describe("workspace AgentOS tool bridge", () => {
   it("pages customer history with the same workspace, conversation and date limit", async () => {
     const start = "2026-11-29T00:00:00.000Z"
     const end = "2026-11-30T00:00:00.000Z"
-    const pageOne = [{ id: "420", createdAt: new Date(start), text: "first" }]
-    mocks.findConversation.mockResolvedValue({ id: "33" })
+    const next = { id: "420", createdAt: start }
     mocks.listMessages
-      .mockResolvedValueOnce({ data: pageOne, nextCursor: pageOne[0] })
-      .mockResolvedValueOnce({
-        data: [
-          { id: "419", createdAt: new Date(start), text: "boundary" },
-          {
-            id: "418",
-            createdAt: new Date("2026-11-28"),
-            text: "out of range",
-          },
-        ],
-        nextCursor: { id: "418", createdAt: new Date("2026-11-28") },
-      })
+      .mockResolvedValueOnce({ messages: [{ messageId: "420" }], next })
+      .mockResolvedValueOnce({ messages: [{ messageId: "419" }], next: null })
     const args = { contact_id: "31", from: start, to: end }
     const first = await call({ tool: "list_contact_messages", arguments: args })
     const { result: firstPage } = await first.json()
@@ -154,10 +148,32 @@ describe("workspace AgentOS tool bridge", () => {
       workspaceId: "12",
       conversationId: "33",
       limit: 20,
-      cursor: { id: "420", createdAt: new Date(start) },
+      from: start,
+      to: end,
+      before: next,
     })
   })
 
+  it("returns a safe field name for an invalid date and never echoes user input", async () => {
+    const response = await call({
+      arguments: { contact_id: "31", from: "private note" },
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      code: "invalid_arguments",
+      field: "from",
+    })
+  })
+
+  it("checks visibility of the resolved conversation before reading its messages", async () => {
+    mocks.assertAccess.mockRejectedValueOnce(new Error("denied"))
+    await call()
+    expect(mocks.assertAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ workspace: { id: "12" } }),
+      "33",
+    )
+    expect(mocks.listMessages).not.toHaveBeenCalled()
+  })
   it("reads date-filtered history only in the authorized workspace", async () => {
     const response = await call()
     expect(response.status).toBe(200)

@@ -315,7 +315,17 @@ The ChatWork application migration adds nullable `AIAgent.introduction` and
 `AIAgent.javisCanSend` with a database default of false. Existing agents start
 with Javis sending disabled. The agent assignment migration adds nullable
 `Workspace.javisAgentId` and `Inbox.autoReplyAgentId`. The deployment workflow
-applies both through its regular Builder database migration step.
+applies these through its regular Builder database migration step. Deploy
+the additive `configure_javis_mcp_groups` ChatWork migration before starting
+Builder with per-agent tools. Under **AI → Agents → Tools**, an administrator
+can enable workspace reads, CRM tags, settings and working hours, and customer
+sends separately. An agent with only the send group can look up recipients by
+name or contact ID. The `contacts.list` recipient view returns up to 20
+matches with their names, conversation IDs and named inbox routes. Reading
+profiles and conversation previews requires the read group. New agents start with all groups off. A pre-existing agent
+with a null selection retains the previous read, CRM and settings groups.
+Customer sends require an explicit selection. Clearing every group leaves
+ordinary chat available. Permissions are checked again on each delegated call.
 
 The release script derives a dedicated runtime database password from the raw
 Compose `POSTGRES_PASSWORD` and a service authentication secret from
@@ -338,8 +348,15 @@ AgentOS connects directly to the existing ChatWork MCP service at
 `http://mcp:3333/mcp/messages`. Builder issues a short-lived credential for
 the workspace member's read operations. Before each API call, Builder
 checks the member, workspace, agent and operation again. Only Builder can
-sign these credentials. The internal messages tool handles date-range
-retrieval, which the existing MCP message operation does not expose.
+sign these credentials. For recent customer messages, `analytics.latestInboundMessages`
+orders inbound messages across the workspace, including conversations staff
+have since answered. It requires workspace-wide conversation visibility.
+`messages.listEvidence` reads one authorized conversation, including staff
+replies. Both return a bounded excerpt, attachment types, recall state, the
+workspace timezone and distinct conversation, message, contact and inbox IDs.
+Pass the same dates and conversation with `nextCursor` to continue. Dates
+include the start and exclude the end. Use the original `createdAt`,
+`conversationId` and `messageId` with `messages.get` to reopen a source.
 
 The MCP service sends delegated Javis calls to its configured
 `CHATBOTX_API_URL`, `http://builder:3000/api` in production Compose. Public
@@ -404,11 +421,52 @@ is uncertain, check the resource in ChatWork before submitting another change.
 The current working-hours update endpoint replaces interval arrays. Javis
 checks the saved schedule before calling it. A concurrent change in the
 interval between the check and the write can still be overwritten.
+For a send in workspace chat, select an identified direct Zalo Account
+conversation. Review the recipient, inbox and exact text on the in-chat
+confirmation. An accepted MCP request is queued. A matching channel command
+and provider receipt allow the UI to show **Sent**. That receipt confirms
+channel acceptance. Recipient delivery and read receipts are separate events.
+When the outcome is unknown, leave the existing command for reconciliation.
+To suspend new sends, remove the send group from the agent. Review pending
+commands before any release rollback.
+
+For a local end-to-end run through the actual MCP server, from the repository
+root run `bash apps/agentos/tests/workspace-flow.sh`. It uses a disposable
+PostgreSQL cluster and controlled model, upstream API and channel responses.
+The AgentOS release test runs the same Vitest scenario against its disposable
+PostgreSQL service before deployment. It checks the separation between command
+acceptance and channel confirmation.
+
 The Inbox launcher and its actions for starting legacy runs and
 approving a customer send are retired. For earlier dispatches with uncertain
 outcomes, use the existing work ID, Agno run ID and channel command ID to
 reconcile against channel records.
 
-The AgentOS database and its backups store Javis threads, tool results, and
-earlier Inbox pilot records. Apply the workspace's retention policy to these
+The link and copy button under the agent selector identify the current Javis chat.
+Each new turn can use up to four prior turns from the same chat. The chat
+shows the recorded model request count and tool steps on new turns. Each turn
+admits up to eight tool steps and one write proposal. A repeated identical
+tool request is rejected. Model request counts vary with the work performed.
+The AgentOS bootstrap also installs an index for reconciling unresolved sends
+in its private database. Restarting the runtime resumes receipt checks.
+To save a preference, send a separate message such as `/remember use short replies`,
+`Remember to call me Mai`, or `Nhớ gọi tôi là anh`. **Memory** shows the saved
+preferences, source messages and last update times. Changes apply to subsequent
+requests across that member’s Javis chats and agents in the workspace. Each member
+can save 16 preferences of up to 320 characters each. Saving or correcting a
+preference happens in the same transaction as the chat receipt. Editing and
+deleting invalidate earlier conversational text for future model context. The
+original messages remain visible in chat history under its retention policy.
+
+For a browser regression check, run `apps/agentos/tests/workspace-browser.sh`
+from the repository. It needs the Builder dependencies, Node, uv, PostgreSQL
+client and server binaries, and agent-browser with Chromium installed. Set
+`AGENT_BROWSER_EXECUTABLE_PATH` to use a local Chrome executable. The test
+mounts the Builder chat UI, starts a disposable PostgreSQL cluster and uses
+controlled member identity, MCP, model and channel peers. It exercises chat
+links, inbound text and source IDs, memory changes and the send receipt. The
+database and browser session close when the test ends.
+
+The AgentOS database and its backups store member preferences, Javis threads,
+tool results, and earlier Inbox pilot records. Apply the workspace's retention policy to these
 records and their backups.

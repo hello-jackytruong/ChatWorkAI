@@ -35,11 +35,22 @@ export const agentosAPI = {
     .route({
       method: "POST",
       path: "/workspaces/{workspaceId}/javis/approve",
-      summary: "Approve the signed-in member's pending workspace change",
+      summary:
+        "Approve or cancel the signed-in member's pending workspace change",
     })
     .input(workspaceMcpApprovalInput)
     .use(workspaceAuthorizedMidddleware, (input) => input.workspaceId)
-    .output(z.object({ status: z.enum(["succeeded", "failed", "unknown"]) }))
+    .output(
+      z.object({
+        status: z.enum([
+          "succeeded",
+          "queued",
+          "failed",
+          "unknown",
+          "canceled",
+        ]),
+      }),
+    )
     .handler(({ input, context }) =>
       approveWorkspaceMcpWrite(input, {
         userId: context.user.id,

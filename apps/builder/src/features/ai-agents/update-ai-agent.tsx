@@ -5,6 +5,7 @@ import {
   type AIAgentProviderModels,
   aiAgentActionRulesSchema,
   aiMessageRoles,
+  resolveJavisMcpGroups,
 } from "@chatbotx.io/database/partials"
 import type { AIAgentModel } from "@chatbotx.io/database/types"
 import { InputField } from "@chatbotx.io/ui/components/form/input-field"
@@ -55,6 +56,7 @@ import {
   normalizeAIAgentActionRulesForForm,
 } from "./components/ai-actions-field"
 import { JavisAgentFields } from "./components/javis-agent-fields"
+import { JavisMcpGroupField } from "./components/javis-mcp-group-field"
 import { WebSearchAuthorizedDomainsField } from "./components/web-search-authorized-domains-field"
 import {
   buildOpenaiCompatibleAgentModels,
@@ -179,6 +181,9 @@ export function UpdateAIAgentDialog({
       setValue("maxOutputTokens", agent.maxOutputTokens)
       setValue("messages", agent.messages as UpdateAIAgentRequest["messages"])
       setValue("tools", agent.tools)
+      if (manageJavis) {
+        setValue("javisMcpGroups", resolveJavisMcpGroups(agent.javisMcpGroups))
+      }
       setValue("isRichResponse", agent.isRichResponse)
       setValue(
         "webSearchAuthorizedDomains",
@@ -192,7 +197,7 @@ export function UpdateAIAgentDialog({
         ),
       )
     }
-  }, [agent, openaiCompatibleIntegrations, setValue])
+  }, [agent, manageJavis, openaiCompatibleIntegrations, setValue])
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -382,6 +387,7 @@ export function UpdateAIAgentDialog({
             </div>
 
             <AIToolMultiSelect name="tools" />
+            {manageJavis && <JavisMcpGroupField />}
             <WebSearchAuthorizedDomainsField />
             <AIActionsField options={actionOptions} />
             <div>

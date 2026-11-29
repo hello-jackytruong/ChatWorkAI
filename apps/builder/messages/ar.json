@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "حدّد جهة الاتصال وصندوق رسائل Zalo Account المباشرة الخاص بها، ثم اطلب من Javis إعداد الرسالة مجددًا.",
+      "waitingChannel": "بانتظار تأكيد القناة",
+      "threadId": "معرّف المحادثة",
+      "memory": "الذاكرة",
+      "memoryEmpty": "لا توجد تفضيلات محفوظة حتى الآن.",
+      "memoryHint": "أرسل ‎/remember متبوعًا بتفضيل لاستخدامه في محادثات Javis في مساحة العمل هذه.",
+      "memorySaved": "تم حفظ التفضيل.",
+      "memoryTooLong": "الحد الأقصى 320 حرفًا لكل تفضيل.",
+      "memoryFull": "الذاكرة ممتلئة. احذف تفضيلًا لإضافة آخر.",
+      "memorySource": "الرسالة الأصلية",
+      "memoryError": "تعذر تحميل الذاكرة أو تحديثها. حاول مجددًا.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "طلبات النموذج: {models} · خطوات الأدوات: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "مستخدم"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "MCP الداخلي لـ ChatWork",
+      "read": "قراءة بيانات مساحة العمل",
+      "crm": "إدارة وسوم CRM",
+      "settings": "إدارة الإعدادات وساعات العمل",
+      "send": "إرسال رسائل صندوق الوارد",
+      "off": "معطّل"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

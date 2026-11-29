@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   connect: vi.fn(),
   call: vi.fn(),
   close: vi.fn(),
+  validateRecipient: vi.fn(),
 }))
 vi.mock("@/env", () => ({
   env: {
@@ -162,4 +163,108 @@ test("confirms an unchanged update even if PostgreSQL stored preview keys in ano
     },
     expect.any(Object),
   )
+})
+
+vi.mock("@/features/agentos/lib/workspace-send", () => ({
+  revalidateWorkspaceSend: m.validateRecipient,
+}))
+
+const sendArgs = {
+  conversationId: "42",
+  inboxId: "12",
+  clientId: "88",
+  text: "Hello",
+}
+const recipient = {
+  contactId: "41",
+  contactInboxId: "43",
+  conversationId: "42",
+  inboxId: "12",
+  accountId: "13",
+  version: "c".repeat(64),
+  name: "Alice",
+  inboxName: "Sales",
+  channel: "zaloAccount",
+}
+function approveSend() {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          tool: "messages_create",
+          agent_id: "2",
+          arguments: sendArgs,
+          current_state: recipient,
+        }),
+      )
+      .mockResolvedValue(new Response(null)),
+  )
+  return approveWorkspaceMcpWrite(input, actor)
+}
+test("MCP acceptance records the local message and waits for an independent channel receipt", async () => {
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["send"] })
+  m.validateRecipient.mockResolvedValue(recipient)
+  m.call.mockResolvedValue({
+    content: [
+      {
+        text: JSON.stringify({
+          id: "91",
+          conversationId: "42",
+          contactInboxId: "43",
+        }),
+      },
+    ],
+  })
+  await expect(approveSend()).resolves.toEqual({ status: "queued" })
+  expect(m.call).toHaveBeenCalledOnce()
+  expect(m.issue).toHaveBeenCalledWith(
+    expect.objectContaining({
+      mutation: expect.objectContaining({
+        recipientVersion: recipient.version,
+      }),
+    }),
+  )
+})
+test("refuses a changed recipient or a disabled send group before contacting MCP", async () => {
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["send"] })
+  m.validateRecipient.mockRejectedValue(new Error("account binding changed"))
+  await expect(approveSend()).resolves.toEqual({ status: "failed" })
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["read"] })
+  m.validateRecipient.mockResolvedValue(recipient)
+  await expect(approveSend()).resolves.toEqual({ status: "failed" })
+  expect(m.call).not.toHaveBeenCalled()
+})
+
+test("canceling an unclaimed proposal never issues credentials or calls MCP", async () => {
+  const post = vi.fn().mockResolvedValue(new Response(null))
+  vi.stubGlobal("fetch", post)
+  await expect(
+    approveWorkspaceMcpWrite({ ...input, decision: "cancel" }, actor),
+  ).resolves.toEqual({ status: "canceled" })
+  expect(post.mock.calls[0][0].pathname).toBe("/workspace/cancel-write")
+  expect(m.issue).not.toHaveBeenCalled()
+  expect(m.call).not.toHaveBeenCalled()
+})
+
+test.each([
+  [401, "INVALID_CHATBOT_TOKEN", "failed"],
+  [403, "FORBIDDEN", "failed"],
+  [404, "NOT_FOUND", "failed"],
+  [422, "invalidRequestData", "failed"],
+  [403, "provider_rejected", "unknown"],
+  [422, "UNKNOWN", "unknown"],
+])("classifies HTTP %s with Builder code %s as %s", async (status, code, expected) => {
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["send"] })
+  m.validateRecipient.mockResolvedValue(recipient)
+  m.call.mockResolvedValue({
+    isError: true,
+    content: [
+      {
+        text: `Error ${status}:\n${JSON.stringify({ defined: true, status, code, message: "fixture" })}`,
+      },
+    ],
+  })
+  await expect(approveSend()).resolves.toEqual({ status: expected })
 })

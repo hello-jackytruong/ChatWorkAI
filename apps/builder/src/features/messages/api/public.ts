@@ -1,4 +1,5 @@
 import {
+  contactInboxService,
   conversationService,
   messageService,
   resolveTemplateParams,
@@ -20,6 +21,11 @@ import { editMessage } from "@/features/messages/actions/edit-message.action"
 import { getWhatsappFlowResponseView } from "@/features/messages/lib/get-whatsapp-flow-response"
 import { sendWhatsappTemplateToConversation } from "@/features/messages/lib/send-whatsapp-template"
 import { listMessages } from "@/features/messages/queries"
+import { readMessageEvidence } from "@/features/messages/queries/message-evidence"
+import {
+  conversationEvidenceInput,
+  messageEvidenceResponse,
+} from "@/features/messages/schema/evidence"
 import { whatsappFlowResponseSchema } from "@/features/messages/schema/flow-response"
 import {
   changeMessageAttributesRequest,
@@ -81,6 +87,29 @@ type _EditMessagePublicResponseInSync =
 const _editMessagePublicResponseInSync: _EditMessagePublicResponseInSync = true
 
 export const messagesPublicRouter = {
+  listEvidence: workspaceTokenAuthAPI
+    .route({
+      method: "GET",
+      path: "/v1/conversations/{conversationId}/message-history",
+      summary: "Read bounded message excerpts from one conversation",
+      description:
+        "Chronological source references, newest first. Pass optional ISO date bounds and page using nextCursor with identical bounds. Recalled or hidden message contents are withheld. Use messages.get with the exact messageId, conversationId and createdAt to inspect an individual source.",
+      tags: ["Messages"],
+    })
+    .input(conversationEvidenceInput)
+    .output(messageEvidenceResponse)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(async ({ context, input }) => {
+      await assertConversationAccessForCaller(context, input.conversationId)
+      return {
+        ...(await readMessageEvidence({
+          ...input,
+          workspaceId: context.workspace.id,
+        })),
+        timezone: context.workspace.timezone,
+      }
+    }),
+
   requestWhatsappCallPermission: workspaceTokenAuthAPI
     .route({
       method: "POST",
@@ -268,7 +297,7 @@ export const messagesPublicRouter = {
 
       const inboxId =
         "inboxId" in input && input.inboxId ? input.inboxId : undefined
-      const contactInbox =
+      let contactInbox =
         await conversationService.resolveContactInboxForConversation({
           conversation,
           workspaceId,
@@ -283,12 +312,42 @@ export const messagesPublicRouter = {
       // workspace token has no user and sends unattributed, as before.
       const user = resolveSenderForCaller(context)
 
+      let approvedZaloAccountId: string | undefined
+      if (context.approvedIdempotencyKey) {
+        const { recipientBinding } = await import(
+          "@/features/agentos/lib/recipient-binding"
+        )
+        const current = await contactInboxService.findByIdForWorkspace({
+          id: contactInbox.id,
+          workspaceId,
+        })
+        if (!current || current.contactId !== conversation.contactId) {
+          throw notFoundException("Approved message recipient changed")
+        }
+        contactInbox = current
+        const binding = await recipientBinding(
+          workspaceId,
+          conversation.id,
+          contactInbox,
+        )
+        if (
+          !binding.accountId ||
+          binding.version !== context.approvedRecipientVersion ||
+          contactInbox.inboxId !== inboxId ||
+          contactInbox.contactKind !== "person" ||
+          conversation.sourceId !== null
+        ) {
+          throw notFoundException("Approved message recipient changed")
+        }
+        approvedZaloAccountId = binding.accountId
+      }
       return sendOutgoing({
         workspaceId,
         conversation,
         contactInbox,
         input,
         ...(user && { user }),
+        ...(approvedZaloAccountId && { approvedZaloAccountId }),
         sendFrom: "api",
       })
     }),

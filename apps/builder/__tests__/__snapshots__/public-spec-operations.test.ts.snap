@@ -464,6 +464,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
   },
   {
     "method": "GET",
+    "operationId": "analytics.latestInboundMessages",
+    "path": "/v1/analytics/latest-inbound-messages",
+  },
+  {
+    "method": "GET",
     "operationId": "analytics.macActiveContactCount",
     "path": "/v1/analytics/mac/active-count",
   },
@@ -2491,6 +2496,11 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "method": "GET",
     "operationId": "messages.list",
     "path": "/v1/conversations/{conversationId}/messages",
+  },
+  {
+    "method": "GET",
+    "operationId": "messages.listEvidence",
+    "path": "/v1/conversations/{conversationId}/message-history",
   },
   {
     "method": "POST",

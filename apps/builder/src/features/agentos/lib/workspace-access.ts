@@ -4,6 +4,7 @@ import {
   workspaceMemberService,
 } from "@chatbotx.io/business"
 import { isWorkspaceAdminMember } from "@chatbotx.io/business/workspace-member/predicates"
+import { resolveJavisMcpGroups } from "@chatbotx.io/database/partials"
 import { ORPCError } from "@orpc/server"
 import { javisOpenAIModel } from "@/features/ai-agents/lib/javis-model"
 import { assertWorkspaceNotBlocked } from "@/lib/workspace-quota"
@@ -39,6 +40,7 @@ function configuredAgent(
         id: agent.id,
         name: agent.name,
         modelId,
+        mcpGroups: resolveJavisMcpGroups(agent.javisMcpGroups),
         prompt: agent.prompt,
         introduction: agent.introduction,
       }

@@ -68,6 +68,26 @@ describe("Zalo Account message adapter", () => {
       contentAttributes: { zaloAccount: { mediaResources } },
     })
   })
+  it("refuses an approved reply when the channel account changed while the job was queued", async () => {
+    await expect(
+      sendMessage({
+        ctx,
+        data: {
+          contact: { id: "1", sourceId: "peer-1" },
+          message: {
+            id: "2",
+            clientId: "3",
+            text: "hello",
+            contentAttributes: {
+              zaloAccount: { approvedAccountId: "prior-account" },
+            },
+          },
+        },
+      } as never),
+    ).rejects.toThrow("approved Zalo Account changed")
+    expect(mocks.sendDirectAndWait).not.toHaveBeenCalled()
+  })
+
   it("routes reserved group anchors through group policy instead of direct UID sending", async () => {
     mocks.sendByProviderId.mockResolvedValue({
       messageIds: ["m1"],

@@ -1,9 +1,12 @@
 // @vitest-environment node
 
 import { ChatbotXException } from "@chatbotx.io/business/errors"
+import { SmartCoercionPlugin } from "@orpc/json-schema"
 import { OpenAPIHandler } from "@orpc/openapi/fetch"
+import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4"
 import { beforeEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
+import { listContactsPublicRequest } from "@/features/contacts/schema/public/crud"
 import { fingerprintInput } from "@/lib/idempotency/api-idempotency"
 import { base } from "@/middlewares/context"
 
@@ -572,7 +575,10 @@ describe("Javis delegation", () => {
       role: "admin",
       workspace: { id: grant.workspace_id, ownerId: "another-user" },
     })
-    resolveAgent.mockReset().mockResolvedValue({ id: grant.agent_id })
+    resolveAgent.mockReset().mockResolvedValue({
+      id: grant.agent_id,
+      mcpGroups: ["read", "crm", "settings"],
+    })
     findUser.mockReset().mockResolvedValue({
       id: grant.user_id,
       connectionAuthorizations: { fixture: "not exposed" },
@@ -674,6 +680,23 @@ describe("Javis delegation", () => {
     expect(next).not.toHaveBeenCalled()
   })
 
+  test("rejects a still-valid read grant after the agent MCP group is removed", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    resolveAgent.mockResolvedValueOnce({ id: grant.agent_id, mcpGroups: [] })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "GET",
+        undefined,
+        "/v1/tags",
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(next).not.toHaveBeenCalled()
+  })
+
   test("a manage grant has one operation and replaces client idempotency with the approval ID", async () => {
     const { access_token } = await issueJavisMcpToken({
       ...grant,
@@ -712,6 +735,57 @@ describe("Javis delegation", () => {
     const ctx = next.mock.calls.at(-1)?.[0]?.context
     expect(ctx?.approvedIdempotencyKey).toBe(approvalId)
   })
+  test("send-only REST delegation accepts a targeted lookup and denies profile access before dispatch", async () => {
+    resolveAgent.mockResolvedValue({ id: grant.agent_id, mcpGroups: ["send"] })
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    const list = vi.fn()
+    const router = {
+      list: base
+        .route({ method: "GET", path: "/v1/contacts" })
+        .use(workspaceTokenAuthMidddleware)
+        .input(
+          listContactsPublicRequest.extend({
+            view: z.literal("recipients").optional(),
+          }),
+        )
+        .handler(({ input }) => {
+          list(input)
+          return {}
+        }),
+    }
+    const handler = new OpenAPIHandler(router, {
+      plugins: [
+        new SmartCoercionPlugin({
+          schemaConverters: [new ZodToJsonSchemaConverter()],
+        }),
+      ],
+    })
+    const send = (query: string) =>
+      handler.handle(
+        new Request(`http://builder:3000/api/v1/contacts?${query}`, {
+          headers: contextHeaders(access_token),
+        }),
+        {
+          prefix: "/api",
+          context: { headers: contextHeaders(access_token) },
+        },
+      )
+    const query = "view=recipients&keyword=An&perPage=3&withCount=false"
+    expect((await send(query)).response?.status).toBe(200)
+    expect((await send("keyword=An")).response?.status).toBe(403)
+    expect(
+      (await send(query.replace("perPage=3", "perPage=51"))).response?.status,
+    ).toBe(403)
+    expect(
+      (await send(query.replace("keyword=An", "keyword=%20"))).response?.status,
+    ).toBe(403)
+    expect((await send(`${query}&page=2`)).response?.status).toBe(403)
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   test("REST parser presents path and body fields to the delegated mutation check", async () => {
     const { access_token } = await issueJavisMcpToken({
       ...grant,

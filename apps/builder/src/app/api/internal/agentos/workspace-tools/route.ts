@@ -10,9 +10,11 @@ import {
   workspaceToolRequest,
 } from "@/features/agentos/lib/workspace-tools"
 import { logger } from "@/lib/log"
+import { assertConversationAccessForCaller } from "@/lib/public-api/member-scope"
 
 export const runtime = "nodejs"
 
+const fields = new Set(["contact_id", "from", "to", "limit", "cursor"])
 const headers = { "Cache-Control": "no-store" }
 
 export async function POST(request: Request) {
@@ -20,11 +22,26 @@ export async function POST(request: Request) {
   if (denial) {
     return new Response(null, { status: denial, headers })
   }
-  const payload = workspaceToolRequest.safeParse(
-    await request.json().catch(() => null),
-  )
+  const raw = await request.json().catch(() => null)
+  if (
+    raw?.tool === "prepare_message" ||
+    raw?.tool === "inspect_message_delivery"
+  ) {
+    const { workspaceSendCallback } = await import(
+      "@/features/agentos/lib/workspace-send"
+    )
+    return workspaceSendCallback(raw)
+  }
+  const payload = workspaceToolRequest.safeParse(raw)
   if (!payload.success) {
-    return new Response(null, { status: 400, headers })
+    const path = payload.error.issues[0]?.path.at(-1)
+    return Response.json(
+      {
+        code: "invalid_arguments",
+        field: typeof path === "string" && fields.has(path) ? path : null,
+      },
+      { status: 400, headers },
+    )
   }
   const {
     workspace_id: workspaceId,
@@ -32,10 +49,11 @@ export async function POST(request: Request) {
     agent_id,
     run_id,
   } = payload.data
+  let member: Awaited<ReturnType<typeof authorizeWorkspaceAssistant>>
   try {
-    await authorizeWorkspaceAssistant(workspaceId, userId)
+    member = await authorizeWorkspaceAssistant(workspaceId, userId)
     const agent = await resolveWorkspaceAgent(workspaceId, agent_id)
-    if (agent.id !== agent_id) {
+    if (agent.id !== agent_id || !agent.mcpGroups.includes("read")) {
       return new Response(null, { status: 404, headers })
     }
   } catch {
@@ -44,7 +62,16 @@ export async function POST(request: Request) {
   try {
     const result = await withAuditContext(
       { workspaceId, userId, source: `javis:${run_id}` },
-      () => readWorkspaceContactMessages(workspaceId, payload.data.arguments),
+      () =>
+        readWorkspaceContactMessages(
+          workspaceId,
+          payload.data.arguments,
+          (id) =>
+            assertConversationAccessForCaller(
+              { member, workspace: { id: workspaceId } },
+              id,
+            ),
+        ),
     )
     return Response.json({ result }, { headers })
   } catch (error) {
@@ -52,7 +79,10 @@ export async function POST(request: Request) {
       // Return a machine-readable domain code. Error messages can contain
       // user-provided data, so they are not copied across the runtime boundary.
       return Response.json(
-        { error: error.code },
+        {
+          code: error.field === "cursor" ? "invalid_cursor" : error.code,
+          field: error.field && fields.has(error.field) ? error.field : null,
+        },
         { status: error.httpStatusCode ?? 400, headers },
       )
     }

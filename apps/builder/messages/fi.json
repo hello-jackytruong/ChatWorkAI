@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Valitse yhteystieto ja sen Zalo Account -yksityisviestien postilaatikko. Pyydä sitten Javisia valmistelemaan viesti uudelleen.",
+      "waitingChannel": "Odotetaan kanavan vahvistusta",
+      "threadId": "Keskustelun tunnus",
+      "memory": "Muisti",
+      "memoryEmpty": "Ei vielä tallennettuja asetuksia.",
+      "memoryHint": "Lähetä /remember ja sen perään toiveesi käyttääksesi sitä tämän työtilan Javis-keskusteluissa.",
+      "memorySaved": "Toive tallennettu.",
+      "memoryTooLong": "Toiveen enimmäispituus on 320 merkkiä.",
+      "memoryFull": "Muisti on täynnä. Poista yksi toive lisätäksesi uuden.",
+      "memorySource": "Alkuperäinen viesti",
+      "memoryError": "Muistia ei voitu ladata tai päivittää. Yritä uudelleen.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Mallikutsut: {models} · Työkaluvaiheet: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Käyttäjä"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Sisäinen ChatWork MCP",
+      "read": "Lue työtilan tietoja",
+      "crm": "Hallinnoi CRM-tunnisteita",
+      "settings": "Hallinnoi asetuksia ja työaikoja",
+      "send": "Lähetä viestejä postilaatikosta",
+      "off": "Pois käytöstä"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

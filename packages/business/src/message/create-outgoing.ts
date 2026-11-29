@@ -373,6 +373,7 @@ export const createOutgoing = async (props: {
    * the Error Log.
    */
   sendFrom: SendFrom
+  approvedZaloAccountId?: string
   /** Internal durable Zalo API preparation; never accepted from generic API input. */
   deliveryIdentity?: { id: string; createdAt: Date; commandId?: string }
   preparedAttachment?: UploadedFile
@@ -880,13 +881,19 @@ export const createOutgoing = async (props: {
           inboxId: contactInbox.inboxId,
         })
       )?.id
-    if (!accountId) {
+    if (
+      !accountId ||
+      (props.approvedZaloAccountId && props.approvedZaloAccountId !== accountId)
+    ) {
       throw notFoundException("Zalo Account not found")
     }
     contentAttributes = {
       ...contentAttributes,
       zaloAccount: {
         accountId,
+        ...(props.approvedZaloAccountId && {
+          approvedAccountId: props.approvedZaloAccountId,
+        }),
         sendAttempt: { status: "pending" },
         ...(zaloAccountContent
           ? {

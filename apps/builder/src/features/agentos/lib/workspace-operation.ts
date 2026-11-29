@@ -6,6 +6,8 @@ import {
   workspaceAssistantView,
 } from "../workspace-schema"
 import type { Actor } from "./access"
+import { allowedMcpOperations } from "./mcp-catalog"
+import { allowsJavisMcpTool } from "./mcp-tool-access"
 import { requireWorkspaceOpenAIKey } from "./model"
 import {
   authorizeWorkspaceAssistant,
@@ -46,7 +48,11 @@ export async function runWorkspaceAssistant(
       body: JSON.stringify({
         workspace_id: workspaceId,
         user_id: actor.userId,
-        ...(action !== "list" && { thread_id: input.threadId }),
+        ...("threadId" in input && { thread_id: input.threadId }),
+        ...(action === "history" &&
+          input.sourceTurnId && { source_turn_id: input.sourceTurnId }),
+        ...("memoryId" in input && { memory_id: input.memoryId }),
+        ...(action === "edit-memory" && { value: input.value }),
         ...(action === "chat" &&
           agent && {
             agent_id: agent.id,
@@ -54,6 +60,14 @@ export async function runWorkspaceAssistant(
             request_id: input.requestId,
             message: input.message,
             model_id: agent.modelId,
+            mcp_groups: agent.mcpGroups,
+            mcp_operations: allowedMcpOperations
+              .filter(
+                (route) =>
+                  route.tool !== "token_get" &&
+                  allowsJavisMcpTool(agent.mcpGroups, route.tool),
+              )
+              .map((route) => route.tool),
             agent_prompt: agent.prompt ?? "",
             introduction: agent.introduction ?? "",
             workspace_timezone: member.workspace.timezone,

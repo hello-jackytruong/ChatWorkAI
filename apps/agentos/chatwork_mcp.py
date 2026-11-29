@@ -19,7 +19,45 @@ class McpProtocolError(Exception):
 def classify_tool_error(text):
     # Tool error bodies may contain customer data or upstream credentials.
     if match := TOOL_HTTP_ERROR.match(text):
-        return {"code": "builder_http_error", "http_status": int(match[1])}
+        status = int(match[1])
+        diagnostic = {"code": "builder_http_error", "http_status": status}
+        if status not in (400, 422):
+            return diagnostic
+        try:
+            body = json.loads(text[match.end() :])
+        except ValueError:
+            return diagnostic
+        if not isinstance(body, dict):
+            return diagnostic
+        if (
+            body.get("code") == "validation"
+            and body.get("message") == "Invalid cursor for this message query."
+        ):
+            return {"code": "invalid_cursor", "http_status": status, "field": "cursor"}
+        if body.get("code") == "invalidRequestData":
+            diagnostic["code"] = "invalid_arguments"
+            details = body.get("data")
+            issues = details.get("issues") if isinstance(details, dict) else details
+            if isinstance(issues, list) and issues and isinstance(issues[0], dict):
+                path = issues[0].get("path")
+                if (
+                    isinstance(path, list)
+                    and path
+                    and path[-1]
+                    in (
+                        "from",
+                        "to",
+                        "limit",
+                        "cursor",
+                        "conversationId",
+                        "contactId",
+                        "messageId",
+                        "createdAt",
+                        "identifier",
+                    )
+                ):
+                    diagnostic["field"] = path[-1]
+        return diagnostic
     if text.startswith("Unknown tool:"):
         return {"code": "tool_not_found"}
     if text.startswith("Request failed:"):
@@ -105,6 +143,12 @@ class ChatWorkMcp:
         return token
 
     async def call(self, name, arguments):
+        return await self._rpc("call_tool", {"name": name, "arguments": arguments})
+
+    async def search(self, query):
+        return await self._rpc("search_tools", {"query": query, "limit": 20})
+
+    async def _rpc(self, tool, arguments):
         # A session belongs to this one delegation and is always closed. No
         # credentials or session IDs are serialized into AgentOS runs.
         headers = {
@@ -155,11 +199,8 @@ class ChatWorkMcp:
                     "id": 2,
                     "method": "tools/call",
                     "params": {
-                        "name": "call_tool",
-                        "arguments": {
-                            "name": name,
-                            "arguments": arguments,
-                        },
+                        "name": tool,
+                        "arguments": arguments,
                     },
                 },
             ) as response:

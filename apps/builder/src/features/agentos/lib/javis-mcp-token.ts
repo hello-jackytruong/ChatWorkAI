@@ -23,6 +23,7 @@ const javisMcpManageGrant = identity.extend({
   mutation: z.strictObject({
     operationId: z.string().min(1).max(128),
     approvalId: z.uuid(),
+    recipientVersion: z.string().regex(SHA256_HEX).optional(),
     inputHash: z.string().regex(SHA256_HEX),
   }),
 })

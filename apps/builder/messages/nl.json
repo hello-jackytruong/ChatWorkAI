@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Selecteer de contactpersoon en de inbox voor diens privéberichten in Zalo Account. Vraag Javis daarna om het bericht opnieuw op te stellen.",
+      "waitingChannel": "Wachten op bevestiging van het kanaal",
+      "threadId": "Chat-ID",
+      "memory": "Geheugen",
+      "memoryEmpty": "Er zijn nog geen voorkeuren opgeslagen.",
+      "memoryHint": "Stuur /remember gevolgd door een voorkeur om deze te gebruiken in je Javis-chats in deze werkruimte.",
+      "memorySaved": "Voorkeur opgeslagen.",
+      "memoryTooLong": "Gebruik maximaal 320 tekens per voorkeur.",
+      "memoryFull": "Het geheugen is vol. Verwijder een voorkeur om een nieuwe toe te voegen.",
+      "memorySource": "Bronbericht",
+      "memoryError": "Het geheugen kon niet worden geladen of bijgewerkt. Probeer het opnieuw.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Modelaanroepen: {models} · Gereedschapsstappen: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Gebruiker"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Interne ChatWork MCP",
+      "read": "Werkruimtegegevens lezen",
+      "crm": "CRM-tags beheren",
+      "settings": "Instellingen en werktijden beheren",
+      "send": "Berichten uit de inbox verzenden",
+      "off": "Uitgeschakeld"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

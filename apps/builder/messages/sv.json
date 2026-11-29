@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Välj kontakten och tillhörande inkorg för direktmeddelanden i Zalo Account. Be sedan Javis att förbereda meddelandet igen.",
+      "waitingChannel": "Väntar på kanalens bekräftelse",
+      "threadId": "Chatt-ID",
+      "memory": "Minne",
+      "memoryEmpty": "Inga sparade preferenser ännu.",
+      "memoryHint": "Skicka /remember följt av en preferens för att använda den i dina Javis-chattar i den här arbetsytan.",
+      "memorySaved": "Preferensen har sparats.",
+      "memoryTooLong": "Använd högst 320 tecken per preferens.",
+      "memoryFull": "Minnet är fullt. Ta bort en preferens för att lägga till en ny.",
+      "memorySource": "Ursprungligt meddelande",
+      "memoryError": "Det gick inte att läsa in eller uppdatera minnet. Försök igen.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Modellanrop: {models} · Verktygssteg: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -950,6 +962,14 @@
     "adminActivityLogs": "Administratörsaktivitetslogg"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Internt ChatWork MCP",
+      "read": "Läs arbetsytans data",
+      "crm": "Hantera CRM-taggar",
+      "settings": "Hantera inställningar och arbetstider",
+      "send": "Skicka meddelanden från inkorgen",
+      "off": "Inaktiverat"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

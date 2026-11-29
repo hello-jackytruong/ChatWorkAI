@@ -32,7 +32,8 @@ def oracle(payload):
 
 
 @pytest.fixture
-def workspace():
+def workspace(request):
+    peer = getattr(request, "param", None)
     if not os.environ.get("AGENTOS_TEST_POSTGRES"):
         pytest.skip("Requires the isolated chatwork_agentos test database")
     engine = create_engine(runtime_url(), pool_size=4, max_overflow=0)
@@ -50,6 +51,10 @@ def workspace():
         body = json.loads(request.content)
         requests.append(body)
         msg = body["messages"][-1]
+        if peer:
+            reply = peer.complete(msg)
+            if reply:
+                return httpx.Response(200, json=oracle(reply))
         if (
             msg["role"] == "tool"
             and "interrupt" in str(body["messages"])
@@ -57,9 +62,62 @@ def workspace():
         ):
             interrupted = True
             raise asyncio.CancelledError
+        if msg["role"] == "user":
+            context = json.loads(msg["content"])
+            if context["member_request"] == "What is my preference?":
+                preferences = context["member_preferences"]
+                answer = (
+                    "Preference from context: " + ", ".join(preferences)
+                    if preferences
+                    else "No saved preference."
+                )
+                return httpx.Response(200, json=oracle({"content": answer}))
         if "provider error" in msg["content"]:
             return httpx.Response(
                 400, json={"error": {"message": "fixture model rejected"}}
+            )
+        if msg["role"] != "tool" and "delivery status" in msg["content"]:
+            return httpx.Response(
+                200,
+                json=oracle(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "inspect",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_message_delivery",
+                                    "arguments": "{}",
+                                },
+                            }
+                        ]
+                    }
+                ),
+            )
+        if msg["role"] != "tool" and "send hello" in msg["content"]:
+            return httpx.Response(
+                200,
+                json=oracle(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "send-preview",
+                                "type": "function",
+                                "function": {
+                                    "name": "prepare_message",
+                                    "arguments": json.dumps(
+                                        {
+                                            "text": "Hello",
+                                            "conversation_id": "23",
+                                            "contact_id": "31",
+                                            "contact_inbox_id": "33",
+                                        }
+                                    ),
+                                },
+                            }
+                        ]
+                    }
+                ),
             )
         if msg["role"] != "tool" and "prepare tag" in msg["content"]:
             return httpx.Response(
@@ -103,8 +161,63 @@ def workspace():
     def builder(request):
         if request.url.host == "builder":
             assert request.headers["Authorization"] == "Bearer " + secret
-            assert request.url.path == "/api/internal/agentos/mcp-credential"
             body = json.loads(request.content)
+            if request.url.path == "/api/internal/agentos/workspace-tools":
+                args = body["arguments"]
+                if body["tool"] == "prepare_message":
+                    assert args == {
+                        "text": "Hello",
+                        "conversationId": "23",
+                        "contactId": "31",
+                        "contactInboxId": "33",
+                    }
+                    return httpx.Response(
+                        200,
+                        json={
+                            "result": {
+                                "proposed": {
+                                    "conversationId": "23",
+                                    "text": "Hello",
+                                    "clientId": "55",
+                                    "inboxId": "44",
+                                },
+                                "currentState": {
+                                    "contactInboxId": "33",
+                                    "contactId": "31",
+                                    "conversationId": "23",
+                                    "accountId": "40",
+                                    "inboxId": "44",
+                                    "channel": "zaloAccount",
+                                    "version": "a" * 64,
+                                    **(
+                                        peer.recipient_labels
+                                        if peer
+                                        else {
+                                            "name": "Customer",
+                                            "inboxName": "Support",
+                                        }
+                                    ),
+                                },
+                            }
+                        },
+                    )
+                assert body["tool"] == "inspect_message_delivery"
+                assert (
+                    args["clientId"] == "55"
+                    and args["recipient"]["contactInboxId"] == "33"
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "result": {
+                            "commandId": "55",
+                            "status": "succeeded",
+                            "receipt": "channel-ack-15",
+                            "messageId": "61",
+                        }
+                    },
+                )
+            assert request.url.path == "/api/internal/agentos/mcp-credential"
             assert {key: body[key] for key in scope} == scope
             assert body["access"] == "read"
             return httpx.Response(200, json={"access_token": "delegated-fixture"})
@@ -132,7 +245,10 @@ def workspace():
         call = payload["params"]["arguments"]
         calls.append(call)
         assert "_confirm" not in call["arguments"]
-        if call["name"] == "tags_create":
+        peer_data = peer.tool_result(call) if peer else None
+        if peer_data is not None:
+            result = {"content": [{"type": "text", "text": json.dumps(peer_data)}]}
+        elif call["name"] in {"tags_create", "messages_create"}:
             result = {
                 "isError": True,
                 "content": [
@@ -141,8 +257,8 @@ def workspace():
                         "text": json.dumps(
                             {
                                 "code": "CONFIRMATION_REQUIRED",
-                                "tool": "tags_create",
-                                "proposed": {"name": "QA tag"},
+                                "tool": call["name"],
+                                "proposed": call["arguments"],
                             }
                         ),
                     }
@@ -168,7 +284,7 @@ def workspace():
             create_app(
                 engine=engine,
                 secret=secret,
-                workspace_ids={scope["workspace_id"]},
+                workspace_ids={scope["workspace_id"], scope["workspace_id"] + "9"},
                 builder_url="http://builder",
                 model_factory=model,
                 private_transport=httpx.MockTransport(builder),
@@ -207,7 +323,9 @@ def test_workspace_turn_preserves_the_agent_and_model_used():
     }
     turn = WorkspaceRuntime.turn_view(row)
     assert (turn["agent_id"], turn["agent_name"], turn["model_id"]) == (
-        "51", "Operations", "gpt-4o-mini"
+        "51",
+        "Operations",
+        "gpt-4o-mini",
     )
 
     row["config"].pop("agent_name")
@@ -556,3 +674,309 @@ def test_workspace_write_preview_can_only_be_claimed_and_settled_once_by_owner(
         assert stored["result"]["outcome"] == {"id": "123"}
         assert stored["result"]["proposed"] == {"name": "QA tag"}
         assert len(calls) == 1
+
+
+def test_member_memory_is_explicit_owned_and_revisions_replace_stale_context(workspace):
+    client, scope, requests, _, _ = workspace
+    owner = {k: scope[k] for k in ("workspace_id", "user_id")}
+    source = str(uuid4())
+    new_thread = str(uuid4())
+    remember = {
+        **scope,
+        "thread_id": source,
+        "request_id": str(uuid4()),
+        "model_id": "offline",
+        "message": "Nhớ gọi tôi là anh",
+    }
+    with client() as c:
+        saved = c.post("/workspace/chat", json=remember).json()["turns"][0]
+        assert saved.get("memory_status") == "saved"
+        assert not requests
+        assert (
+            c.post("/workspace/chat", json=remember).json()["turns"][0]["id"]
+            == saved["id"]
+        )
+        (entry,) = c.post("/workspace/memory", json=owner).json()["memories"]
+        assert entry["value"] == "gọi tôi là anh"
+        assert (entry["sourceThreadId"], entry["sourceTurnId"]) == (source, saved["id"])
+        separate_workspace = owner | {"workspace_id": owner["workspace_id"] + "9"}
+        assert c.post("/workspace/memory", json=separate_workspace).json() == {
+            "memories": []
+        }
+        other = owner | {"user_id": "another-member"}
+        assert c.post("/workspace/memory", json=other).json() == {"memories": []}
+        assert (
+            c.post(
+                "/workspace/forget-memory", json=other | {"memory_id": entry["id"]}
+            ).status_code
+            == 404
+        )
+    with client() as c:
+
+        def ask(question):
+            req = remember | {
+                "thread_id": new_thread,
+                "agent_id": "93",
+                "request_id": str(uuid4()),
+                "message": question,
+            }
+            c.post("/workspace/chat", json=req).raise_for_status()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                c.post(
+                    "/workspace/history", json=owner | {"thread_id": new_thread}
+                ).raise_for_status()
+                if requests and question in str(requests[-1]["messages"]):
+                    return json.loads(requests[-1]["messages"][-1]["content"])
+                time.sleep(0.05)
+            pytest.fail("no provider request")
+
+        # More ordinary turns than the four-turn model history window.
+        for index in range(10):
+            c.post(
+                "/workspace/chat",
+                json=remember
+                | {"request_id": str(uuid4()), "message": f"Follow-up {index}"},
+            ).raise_for_status()
+            wait_for_turn(c, owner | {"thread_id": source}, index + 2)
+        first = ask("first query mentioning obsolete anh")
+        assert first["member_preferences"] == ["gọi tôi là anh"]
+        wait_for_turn(c, owner | {"thread_id": new_thread}, 1)
+        edit = owner | {"memory_id": entry["id"], "value": "gọi tôi là chị"}
+        assert c.post("/workspace/edit-memory", json=edit).status_code == 200
+        second = ask("second query")
+        assert second["member_preferences"] == ["gọi tôi là chị"]
+        assert "obsolete anh" not in str(second["previous_turns"])
+        wait_for_turn(c, owner | {"thread_id": new_thread}, 2)
+        assert (
+            c.post(
+                "/workspace/forget-memory", json=owner | {"memory_id": entry["id"]}
+            ).status_code
+            == 200
+        )
+        assert (
+            c.post("/workspace/chat", json=remember).json()["turns"][0]["id"]
+            == saved["id"]
+        )
+        third = ask("third query")
+        assert third["member_preferences"] == []
+        assert "gọi tôi là" not in str(third)
+        assert c.post("/workspace/memory", json=owner).json()["memories"] == []
+
+
+def test_send_reconciles_same_command_after_runtime_restart_without_redispatch(
+    workspace,
+):
+    client, scope, _, calls, _ = workspace
+    owner = {key: scope[key] for key in ("workspace_id", "user_id")}
+    identity = owner | {"thread_id": str(uuid4())}
+    with client() as c:
+        response = c.post(
+            "/workspace/chat",
+            json=identity
+            | {
+                "agent_id": scope["agent_id"],
+                "request_id": str(uuid4()),
+                "model_id": "offline",
+                "mcp_groups": ["send"],
+                "message": "send hello",
+            },
+        )
+        assert response.status_code == 200, response.text
+        turn = wait_for_turn(c, identity, 1)[0]
+        (step,) = turn["steps"]
+        assert step["status"] == "pending"
+        assert turn["text"] == ""
+        decision = identity | {"turn_id": turn["id"], "step_id": step["id"]}
+        claim = c.post("/workspace/claim-write", json=decision)
+        assert claim.json()["arguments"] == {
+            "conversationId": "23",
+            "text": "Hello",
+            "clientId": "55",
+            "inboxId": "44",
+        }
+        assert c.post("/workspace/claim-write", json=decision).status_code == 409
+        assert (
+            c.post(
+                "/workspace/settle-write", json=decision | {"status": "succeeded"}
+            ).status_code
+            == 409
+        )
+        assert (
+            c.post(
+                "/workspace/settle-write", json=decision | {"status": "unknown"}
+            ).status_code
+            == 200
+        )
+    with client() as c:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            (saved,) = c.post("/workspace/history", json=identity).json()["turns"][0][
+                "steps"
+            ]
+            if saved["status"] == "succeeded":
+                break
+            time.sleep(0.1)
+        assert saved["result"]["outcome"] == {
+            "commandId": "55",
+            "receipt": "channel-ack-15",
+            "messageId": "61",
+        }
+        assert saved["id"] == step["id"] and saved["status"] == "succeeded"
+        assert c.post("/workspace/claim-write", json=decision).status_code == 409
+        check = c.post(
+            "/workspace/chat",
+            json=identity
+            | {
+                "agent_id": scope["agent_id"],
+                "request_id": str(uuid4()),
+                "model_id": "offline",
+                "message": "delivery status",
+                "mcp_groups": ["read"],
+            },
+        )
+        assert check.status_code == 200
+        followup = wait_for_turn(c, identity, 2)[-1]
+        (read,) = followup["steps"]
+        assert read["tool"] == "get_message_delivery" and followup["text"] == ""
+        receipt = read["result"]["delivery"]
+        assert (
+            receipt["operationId"] == step["id"]
+            and receipt["receipt"] == "channel-ack-15"
+        )
+        assert receipt["recipient"] == {
+            "conversationId": "23",
+            "contactId": "31",
+            "contactInboxId": "33",
+            "channel": "zaloAccount",
+            "inboxId": "44",
+            "name": "Customer",
+            "inboxName": "Support",
+        }
+        from workspace_storage import latest_delivery
+
+        with workspace[4].connect() as conn:
+            row = (
+                conn.execute(
+                    workspace_turns.select().where(
+                        workspace_turns.c.id == followup["id"]
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert row["config"]["previous_turns"][-1]["delivery"] == receipt
+            assert (
+                latest_delivery(
+                    conn, followup["id"], owner | {"user_id": "different"}, step["id"]
+                )
+                is None
+            )
+            assert (
+                latest_delivery(
+                    conn, followup["id"], owner | {"workspace_id": "999"}, step["id"]
+                )
+                is None
+            )
+    assert [call["name"] for call in calls] == ["messages_create"]
+
+
+def test_cancelling_a_send_preview_closes_it_without_dispatch(workspace):
+    client, scope, _, calls, _ = workspace
+    identity = {key: scope[key] for key in ("workspace_id", "user_id")} | {
+        "thread_id": str(uuid4())
+    }
+    with client() as c:
+        c.post(
+            "/workspace/chat",
+            json=identity
+            | {
+                "agent_id": scope["agent_id"],
+                "request_id": str(uuid4()),
+                "model_id": "offline",
+                "mcp_groups": ["send"],
+                "message": "send hello",
+            },
+        ).raise_for_status()
+        turn = wait_for_turn(c, identity, 1)[0]
+        (step,) = turn["steps"]
+        decision = identity | {"turn_id": turn["id"], "step_id": step["id"]}
+        assert (
+            c.post(
+                "/workspace/cancel-write", json=decision | {"user_id": "other"}
+            ).status_code
+            == 404
+        )
+        assert c.post("/workspace/cancel-write", json=decision).status_code == 200
+        assert c.post("/workspace/claim-write", json=decision).status_code == 409
+        stored = c.post("/workspace/history", json=identity).json()["turns"][0][
+            "steps"
+        ][0]
+        assert stored["status"] == "canceled"
+    assert len(calls) == 1 and "_confirm" not in calls[0]["arguments"]
+
+
+def test_delivery_recovery_reads_the_partial_due_index(workspace):
+    client, _, _, _, engine = workspace
+    from workspace_delivery import pending_deliveries
+
+    with client(), engine.begin() as conn:
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        query = pending_deliveries({"11"}, datetime.now(UTC))
+        plan = conn.exec_driver_sql(
+            "EXPLAIN "
+            + str(
+                query.compile(
+                    dialect=engine.dialect, compile_kwargs={"literal_binds": True}
+                )
+            )
+        ).all()
+        assert "workspace_delivery_due" in str(plan)
+
+
+def test_memory_capacity_is_atomic_and_source_survives_the_history_window(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from workspace_memory import MAX_PREFERENCES, save_preference
+
+    client, scope, requests, _, engine = workspace
+    owner = {key: scope[key] for key in ("workspace_id", "user_id")}
+    thread_id = str(uuid4())
+    identity = owner | {"thread_id": thread_id}
+    chat = scope | {"thread_id": thread_id, "model_id": "offline"}
+    with client() as c:
+
+        def remember(message):
+            response = c.post(
+                "/workspace/chat",
+                json=chat | {"request_id": str(uuid4()), "message": message},
+            )
+            response.raise_for_status()
+            return response.json()["turns"][0]
+
+        assert remember("/remember " + "x" * 321)["memory_status"] == "too_long"
+        source = remember("/remember call me Ann")
+        updated = remember("Remember to call me Mai")
+        (entry,) = c.post("/workspace/memory", json=owner).json()["memories"]
+        assert entry["sourceTurnId"] == updated["id"]
+        assert entry["value"] == "to call me Mai"
+
+        def add(index):
+            with engine.begin() as conn:
+                return save_preference(
+                    conn, owner, f"unique {index}", thread_id, source["id"]
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as writers:
+            statuses = list(writers.map(add, range(MAX_PREFERENCES + 1)))
+        assert statuses.count("saved") == MAX_PREFERENCES - 1
+        assert remember("Remember another preference")["memory_status"] == "full"
+        for _ in range(51):
+            remember("/remember to call me Mai")
+        recent = c.post("/workspace/history", json=identity).json()["turns"]
+        assert updated["id"] not in {turn["id"] for turn in recent}
+        recalled = c.post(
+            "/workspace/history", json=identity | {"source_turn_id": updated["id"]}
+        ).json()["turns"]
+        assert recalled[0]["id"] == updated["id"]
+        assert not requests

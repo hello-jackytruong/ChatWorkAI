@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Pilih kontak dan kotak masuk pesan langsung Zalo Account mereka, lalu minta Javis menyiapkan pesan kembali.",
+      "waitingChannel": "Menunggu konfirmasi kanal",
+      "threadId": "ID obrolan",
+      "memory": "Memori",
+      "memoryEmpty": "Belum ada preferensi tersimpan.",
+      "memoryHint": "Kirim /remember diikuti preferensi untuk menggunakannya di obrolan Javis Anda di ruang kerja ini.",
+      "memorySaved": "Preferensi disimpan.",
+      "memoryTooLong": "Gunakan maksimal 320 karakter per preferensi.",
+      "memoryFull": "Memori penuh. Hapus satu preferensi untuk menambahkan yang baru.",
+      "memorySource": "Pesan sumber",
+      "memoryError": "Gagal memuat atau memperbarui memori. Coba lagi.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Permintaan model: {models} · Langkah alat: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Pengguna"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "MCP internal ChatWork",
+      "read": "Baca data ruang kerja",
+      "crm": "Kelola tag CRM",
+      "settings": "Kelola pengaturan dan jam kerja",
+      "send": "Kirim pesan dari kotak masuk",
+      "off": "Nonaktif"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",
