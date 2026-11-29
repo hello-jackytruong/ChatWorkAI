@@ -31,11 +31,10 @@ export type BaseContext = ResponseHeadersPluginContext & {
   workspace?: WorkspaceModel
   apiToken?: RequestApiToken
   /**
-   * Set only for a mobile JWT principal: the caller's real membership of
-   * `workspace`. Its presence is what switches the `/v1` handlers from
-   * workspace-level (API token / MCP) behavior to member-scoped behavior —
-   * contact/conversation scope, per-user attribution. Never set for workspace
-   * API tokens or MCP OAuth, which stay workspace-level and unscoped.
+   * The caller's real workspace membership for a mobile or Javis principal.
+   * Public handlers use it for contact/conversation scope and personal
+   * attribution. Workspace API tokens and MCP OAuth retain their existing
+   * workspace-level access.
    */
   member?: WorkspaceMemberModel
   /** Mobile member scope resolved once per request, including inbox-team ids. */
@@ -48,6 +47,8 @@ export type BaseContext = ResponseHeadersPluginContext & {
    * keys to it.
    */
   apiCredentialId?: string
+  /** Trusted, one-time approval key for a Javis mutation. */
+  approvedIdempotencyKey?: string
 }
 
 export const base = os.$context<BaseContext>()

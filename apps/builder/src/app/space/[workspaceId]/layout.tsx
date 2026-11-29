@@ -31,6 +31,8 @@ import { TokenRefreshErrorDialog } from "@/components/token-refresh-error-dialog
 import { WorkspaceDeletionTabSync } from "@/components/workspace-deletion-tab-sync"
 import { WorkspaceRealtimeShell } from "@/components/workspace-realtime-shell"
 import { isCloud } from "@/env"
+import { isPilotWorkspace } from "@/features/agentos/lib/config"
+import { canManageJavis } from "@/features/ai-agents/lib/javis-admin-access"
 import { AnalyticsApiProvider } from "@/features/analytics/components/analytics-api-provider"
 import { CouponTopicStoreProvider } from "@/features/coupons/provider/coupon-topic-store-context"
 import { getTenantSettings } from "@/features/tenant/utils"
@@ -170,6 +172,14 @@ export default async function WorkspaceLayout({
           callHistoryNavVisible={realtimeGates.callHistoryNavVisible}
           canAccessManage={canAccessManage}
           isSuperAdmin={superAdmin}
+          javisVisible={
+            !scheduledForDeletion &&
+            isPilotWorkspace(workspaceId) &&
+            canManageJavis({
+              isSupportSession,
+              workspaceMember: targetWorkspaceMember,
+            })
+          }
           permissions={targetWorkspaceMember.permissions}
           quota={quotaSummary}
           scheduledForDeletion={scheduledForDeletion}

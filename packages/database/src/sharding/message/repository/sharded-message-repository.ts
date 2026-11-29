@@ -1563,6 +1563,53 @@ export class ShardedMessageRepository implements IMessageRepository {
     return deleted
   }
 
+  async listInboundContactInboxIds({
+    workspaceId,
+    from,
+    to,
+    limit,
+  }: {
+    workspaceId: string
+    from: Date
+    to: Date
+    limit: number
+  }): Promise<string[]> {
+    const writeShard = await this.shardManager.getWriteShardInfo(workspaceId)
+    const shards = this.mergeWriteShard(
+      await this.getShardsForRange(from, to),
+      writeShard,
+    )
+    const ids = new Set<string>()
+    for (const { shard } of shards) {
+      const rows = await this.shardManager.withShardClientForRead(
+        shard,
+        async (client) =>
+          client
+            .selectDistinct({ id: messageModel.contactInboxId })
+            .from(messageModel)
+            .where(
+              and(
+                eq(messageModel.workspaceId, workspaceId),
+                eq(messageModel.messageType, "incoming"),
+                eq(messageModel.type, "message"),
+                eq(messageModel.senderType, "contact"),
+                isNull(messageModel.deletedAt),
+                gte(messageModel.createdAt, from),
+                lt(messageModel.createdAt, to),
+              ),
+            )
+            .limit(limit),
+      )
+      for (const row of rows) {
+        ids.add(row.id)
+      }
+      if (ids.size >= limit) {
+        break
+      }
+    }
+    return [...ids].slice(0, limit)
+  }
+
   async listIncomingTextsByContactInbox({
     contactInboxId,
     limit,

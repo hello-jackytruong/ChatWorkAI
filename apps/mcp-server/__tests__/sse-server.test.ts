@@ -383,6 +383,8 @@ describe("createRequestListener", () => {
     )
     const headers = {
       accept: "application/json, text/event-stream",
+      authorization: "Bearer javis.delegated-test",
+      "x-workspace-id": "41",
       "content-type": "application/json",
     }
 
@@ -407,6 +409,21 @@ describe("createRequestListener", () => {
       const sessionId = initResponse.headers.get("mcp-session-id")
       expect(sessionId).toBeTruthy()
 
+      const foreignWorkspace = await fetch(`${requestServer.url}/sse`, {
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        }),
+        headers: {
+          ...headers,
+          "mcp-session-id": sessionId ?? "",
+          "x-workspace-id": "42",
+        },
+        method: "POST",
+      })
+      expect(foreignWorkspace.status).toBe(404)
+      await foreignWorkspace.text()
+
       const followUp = await fetch(`${requestServer.url}/sse`, {
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -419,6 +436,25 @@ describe("createRequestListener", () => {
 
       expect(followUp.status).toBe(202)
       expect(createMcpServer).toHaveBeenCalledTimes(1)
+      const sessionHeaders = { ...headers, "mcp-session-id": sessionId ?? "" }
+      const mismatched = await fetch(`${requestServer.url}/sse`, {
+        headers: { ...sessionHeaders, authorization: "Bearer other" },
+        method: "DELETE",
+      })
+      expect(mismatched.status).toBe(404)
+      await mismatched.text()
+      const closed = await fetch(`${requestServer.url}/sse`, {
+        headers: sessionHeaders,
+        method: "DELETE",
+      })
+      expect(closed.status).toBe(200)
+      await closed.text()
+      const repeated = await fetch(`${requestServer.url}/sse`, {
+        headers: sessionHeaders,
+        method: "DELETE",
+      })
+      expect(repeated.status).toBe(404)
+      await repeated.text()
     } finally {
       await requestServer.close()
     }

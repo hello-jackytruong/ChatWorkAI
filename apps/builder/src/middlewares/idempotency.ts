@@ -25,7 +25,8 @@ export const apiIdempotencyMiddleware = os
   .$context<BaseContext & { apiCredentialId: string }>()
   .middleware(
     async ({ context, next, path, procedure }, input: unknown, output) => {
-      const rawKey = context.headers.get(IDEMPOTENCY_KEY_HEADER)
+      const approvalKey = context.approvedIdempotencyKey
+      const rawKey = approvalKey ?? context.headers.get(IDEMPOTENCY_KEY_HEADER)
       if (rawKey === null) {
         return await next()
       }
@@ -57,6 +58,11 @@ export const apiIdempotencyMiddleware = os
         return output(claim.output)
       }
       if (claim.kind === "unprotected") {
+        if (approvalKey) {
+          throw new ORPCError("SERVICE_UNAVAILABLE", {
+            message: "Unable to record the approved change safely",
+          })
+        }
         return await next()
       }
       if (claim.kind === "fingerprintMismatch") {
@@ -64,6 +70,12 @@ export const apiIdempotencyMiddleware = os
       }
       if (claim.kind === "inFlight") {
         throw idempotencyError("idempotencyKeyConflict")
+      }
+
+      if (approvalKey) {
+        // Keep the claim until it expires after the delegated bearer. Javis
+        // records the outcome separately and cannot replay an approved change.
+        return await next()
       }
 
       let result: Awaited<ReturnType<typeof next>>

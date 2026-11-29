@@ -1,7 +1,11 @@
 // @vitest-environment node
 
 import { ChatbotXException } from "@chatbotx.io/business/errors"
+import { OpenAPIHandler } from "@orpc/openapi/fetch"
 import { beforeEach, describe, expect, test, vi } from "vitest"
+import { z } from "zod"
+import { fingerprintInput } from "@/lib/idempotency/api-idempotency"
+import { base } from "@/middlewares/context"
 
 const {
   findWorkspaceByTokenHash,
@@ -13,6 +17,9 @@ const {
   resolvePrincipal,
   verifyMcpAccessToken,
   withAuditContext,
+  authorizeJavis,
+  resolveAgent,
+  findUser,
 } = vi.hoisted(() => ({
   findWorkspaceByTokenHash: vi.fn(),
   isWorkspaceScheduledForDeletion: vi.fn().mockReturnValue(false),
@@ -21,6 +28,9 @@ const {
   isAtLimit: vi.fn().mockResolvedValue(false),
   assertApiNotRateLimited: vi.fn().mockResolvedValue(undefined),
   resolvePrincipal: vi.fn().mockResolvedValue({ kind: "invalidToken" }),
+  authorizeJavis: vi.fn(),
+  resolveAgent: vi.fn(),
+  findUser: vi.fn(),
   verifyMcpAccessToken: vi.fn().mockResolvedValue(null),
   withAuditContext: vi.fn(
     async (
@@ -32,6 +42,7 @@ const {
 
 vi.mock("@chatbotx.io/business", () => ({
   workspaceApiTokenService: { findWorkspaceByTokenHash },
+  userService: { findById: findUser },
   mcpOAuthService: { resolvePrincipal },
   isWorkspaceScheduledForDeletion,
   userQuotaService: { getAccessState },
@@ -52,7 +63,17 @@ vi.mock("@/lib/rate-limit/guest-rate-limit", () => ({
   getGuestClientIp: () => "203.0.113.9",
 }))
 
-vi.mock("@/env", () => ({ isCloud: () => true }))
+vi.mock("@/env", () => ({
+  isCloud: () => true,
+  env: {
+    AGENTOS_INTERNAL_SECRET: "local-test-javis-service-credential",
+    BETTER_AUTH_SECRET: "local-test-builder-signing-secret",
+  },
+}))
+vi.mock("@/features/agentos/lib/workspace-access", () => ({
+  authorizeWorkspaceAssistant: authorizeJavis,
+  resolveWorkspaceAgent: resolveAgent,
+}))
 
 vi.mock("@/lib/auth/auth", () => ({ auth: {} }))
 vi.mock("@chatbotx.io/auth/mcp-resource", () => ({
@@ -62,6 +83,9 @@ vi.mock("@chatbotx.io/auth/mcp-resource", () => ({
 
 const { workspaceTokenAuthMidddleware } = await import(
   "@/middlewares/workspace-token-auth"
+)
+const { issueJavisMcpToken } = await import(
+  "@/features/agentos/lib/javis-mcp-token"
 )
 const { hashToken } = await import(
   "@chatbotx.io/business/workspace-api-token/credentials"
@@ -77,18 +101,25 @@ const callMiddleware = (
   method: string | undefined,
   url?: string,
   path?: string,
+  input?: unknown,
 ) =>
   (
-    workspaceTokenAuthMidddleware as unknown as (opts: {
-      context: { headers: Headers; url?: string }
-      next: typeof next
-      procedure: { "~orpc": { route: { method?: string; path?: string } } }
-    }) => Promise<unknown>
-  )({
-    context: { headers, url },
-    next,
-    procedure: { "~orpc": { route: { method, path } } },
-  })
+    workspaceTokenAuthMidddleware as unknown as (
+      opts: {
+        context: { headers: Headers; url?: string }
+        next: typeof next
+        procedure: { "~orpc": { route: { method?: string; path?: string } } }
+      },
+      input?: unknown,
+    ) => Promise<unknown>
+  )(
+    {
+      context: { headers, url },
+      next,
+      procedure: { "~orpc": { route: { method, path } } },
+    },
+    input,
+  )
 
 const authResult = (permission: "full" | "read_only" = "full") => ({
   workspace: { id: "ws-1", ownerId: "owner-1" },
@@ -516,4 +547,207 @@ test.each([
     callMiddleware(headers, "POST", undefined, path),
   ).rejects.toMatchObject({ code: "FORBIDDEN" })
   expect(next).not.toHaveBeenCalled()
+})
+
+describe("Javis delegation", () => {
+  const grant = {
+    workspace_id: "11",
+    user_id: "member-1",
+    agent_id: "22",
+    run_id: "1e5fef16-de60-4426-b964-e7ad0676bd98",
+  }
+  const approvalId = "ae0fb952-f52d-44ac-b515-b926eef2ef09"
+  const contextHeaders = (token: string, workspaceId = "11") =>
+    new Headers({
+      authorization: `Bearer ${token}`,
+      "x-workspace-id": workspaceId,
+      "idempotency-key": "untrusted",
+    })
+
+  beforeEach(() => {
+    authorizeJavis.mockReset().mockResolvedValue({
+      id: "membership",
+      userId: grant.user_id,
+      workspaceId: grant.workspace_id,
+      role: "admin",
+      workspace: { id: grant.workspace_id, ownerId: "another-user" },
+    })
+    resolveAgent.mockReset().mockResolvedValue({ id: grant.agent_id })
+    findUser.mockReset().mockResolvedValue({
+      id: grant.user_id,
+      connectionAuthorizations: { fixture: "not exposed" },
+    })
+  })
+
+  test("reauthorizes the actual member and audits their identity for a read", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    await callMiddleware(
+      contextHeaders(access_token),
+      "GET",
+      undefined,
+      "/v1/tags",
+    )
+    expect(authorizeJavis).toHaveBeenCalledWith("11", "member-1")
+    expect(resolveAgent).toHaveBeenCalledWith("11")
+    expect(withAuditContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: grant.user_id,
+        source: `javis:${grant.run_id}`,
+        workspaceId: "11",
+      }),
+      expect.any(Function),
+    )
+    const ctx = next.mock.calls.at(-1)?.[0]?.context
+    expect(ctx).toMatchObject({
+      workspace: { id: "11" },
+      member: { userId: "member-1" },
+      user: { id: "member-1" },
+      apiToken: { permission: "read_only" },
+    })
+    expect(ctx?.user).not.toHaveProperty("connectionAuthorizations")
+    expect(findWorkspaceByTokenHash).not.toHaveBeenCalled()
+  })
+
+  test("rejects a different workspace, disallowed operation, and query-token transport", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token, "12"),
+        "GET",
+        undefined,
+        "/v1/tags",
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "POST",
+        undefined,
+        "/v1/tags",
+        { name: "x" },
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      callMiddleware(
+        new Headers(),
+        "GET",
+        `https://example.test/api/v1/tags?token=${access_token}`,
+        "/v1/tags",
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_CHATBOT_TOKEN" })
+    expect(authorizeJavis).not.toHaveBeenCalled()
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  test("rechecks live membership and selected agent on previously issued grants", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    authorizeJavis.mockRejectedValueOnce(new Error("membership removed"))
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "GET",
+        undefined,
+        "/v1/tags",
+      ),
+    ).rejects.toThrow("membership removed")
+    resolveAgent.mockResolvedValueOnce({ id: "changed" })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "GET",
+        undefined,
+        "/v1/tags",
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  test("a manage grant has one operation and replaces client idempotency with the approval ID", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "manage",
+      mutation: {
+        operationId: "tags.create",
+        approvalId,
+        inputHash: await fingerprintInput({ name: "test tag" }),
+      },
+    })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "PUT",
+        undefined,
+        "/v1/tags/{id}",
+        { id: "13", name: "other" },
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "POST",
+        undefined,
+        "/v1/tags",
+        { name: "x", unexpected: true },
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await callMiddleware(
+      contextHeaders(access_token),
+      "POST",
+      undefined,
+      "/v1/tags",
+      { name: "test tag" },
+    )
+    const ctx = next.mock.calls.at(-1)?.[0]?.context
+    expect(ctx?.approvedIdempotencyKey).toBe(approvalId)
+  })
+  test("REST parser presents path and body fields to the delegated mutation check", async () => {
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "manage",
+      mutation: {
+        operationId: "workingHours.update",
+        approvalId,
+        inputHash: await fingerprintInput({ id: "72", name: "Morning" }),
+      },
+    })
+    const changed = vi.fn()
+    const router = {
+      update: base
+        .route({ method: "PATCH", path: "/v1/working-hours/{id}" })
+        .use(workspaceTokenAuthMidddleware)
+        .input(z.object({ id: z.string(), name: z.string() }))
+        .handler(({ input }) => {
+          changed(input)
+          return input
+        }),
+    }
+    const handler = new OpenAPIHandler(router)
+    const headers = contextHeaders(access_token)
+    headers.set("content-type", "application/json")
+    const send = (id: string, name: string) =>
+      handler.handle(
+        new Request(`http://builder:3000/api/v1/working-hours/${id}`, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ name }),
+        }),
+        { prefix: "/api", context: { headers: contextHeaders(access_token) } },
+      )
+    expect((await send("72", "Later")).response?.status).toBe(403)
+    expect((await send("73", "Morning")).response?.status).toBe(403)
+    expect((await send("72", "Morning")).response?.status).toBe(200)
+    expect(changed).toHaveBeenCalledExactlyOnceWith({
+      id: "72",
+      name: "Morning",
+    })
+  })
 })

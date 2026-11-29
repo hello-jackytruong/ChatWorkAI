@@ -17,11 +17,19 @@ import {
   flowService,
   inboxService,
   smartDelayService,
+  workspaceConversationInsights,
 } from "@chatbotx.io/business"
 import { notFoundException } from "@chatbotx.io/business/errors"
+import { hasWorkspacePermission } from "@chatbotx.io/business/workspace-member/permissions"
 import type { FlowNode } from "@chatbotx.io/flow-config"
 import { invalidateCacheByTags, withCache } from "@chatbotx.io/redis"
-import type { z } from "zod"
+import { ORPCError } from "@orpc/server"
+import { z } from "zod"
+import {
+  inboundRange,
+  inboundRangeInput,
+  waitingConversationsInput,
+} from "@/features/analytics/schema/workspace-conversations"
 import { buildSmartDelayNodeStats } from "@/features/flows/analytics/smart-delay-node-stats"
 import { mcpSpec } from "@/lib/orpc/mcp-annotations"
 import {
@@ -91,7 +99,97 @@ const toLinkContact = (
   occurredAt: row.occurredAt,
 })
 
+function assertAllContactsAccess(permissions?: Record<string, unknown>) {
+  if (permissions && !hasWorkspacePermission(permissions, "contacts")) {
+    throw new ORPCError("FORBIDDEN")
+  }
+}
+
 export const analyticsPublicRouter = {
+  uniqueContactProfilesCount: workspaceTokenAuthAPI
+    .route({
+      method: "GET",
+      path: "/v1/analytics/unique-contact-profiles-count",
+      summary: "Count unique workspace customer profiles",
+      description:
+        "Counts person contact records once, even if they are linked to multiple inboxes.",
+      tags: ["Analytics"],
+    })
+    .input(z.object({}))
+    .output(z.object({ count: z.number() }))
+    .handler(async ({ context }) => {
+      assertAllContactsAccess(context.member?.permissions)
+      return {
+        count: await workspaceConversationInsights.countContactProfiles(
+          context.workspace.id,
+        ),
+      }
+    }),
+
+  inboundContactsByChannel: workspaceTokenAuthAPI
+    .route({
+      method: "GET",
+      path: "/v1/analytics/inbound-contacts-by-channel",
+      summary: "Count unique customers sending direct messages by channel",
+      description:
+        "Counts person contact profiles with inbound direct messages in the half-open interval [from,to), at most 31 days. A linked customer counts once in total and once in each channel they used.",
+      tags: ["Analytics"],
+    })
+    .input(inboundRangeInput)
+    .output(
+      z.object({
+        from: z.string(),
+        to: z.string(),
+        total: z.number(),
+        channels: z.array(z.object({ channel: z.string(), count: z.number() })),
+        timezone: z.string(),
+      }),
+    )
+    .handler(async ({ context, input }) => {
+      assertAllContactsAccess(context.member?.permissions)
+      return {
+        ...(await workspaceConversationInsights.inbound(
+          context.workspace.id,
+          inboundRange(input),
+        )),
+        timezone: context.workspace.timezone,
+      }
+    }),
+
+  waitingConversations: workspaceTokenAuthAPIForScope("inbox")
+    .route({
+      method: "GET",
+      path: "/v1/analytics/waiting-conversations",
+      summary: "List conversations pending human reply",
+      description:
+        "Returns the oldest open reply windows first. Optionally restricts customers to those who sent a direct message during the same reporting interval as analytics.inboundContactsByChannel.",
+      tags: ["Analytics"],
+    })
+    .input(waitingConversationsInput)
+    .output(
+      z.object({
+        conversations: z.array(
+          z.object({
+            id: z.string(),
+            contactId: z.string(),
+            name: z.string().nullable(),
+            since: z.iso.datetime().nullable(),
+          }),
+        ),
+        total: z.number(),
+        truncated: z.boolean(),
+      }),
+    )
+    .handler(async ({ context, input }) => {
+      assertAllContactsAccess(context.member?.permissions)
+      const { from, to, limit } = input
+      return await workspaceConversationInsights.waiting(
+        context.workspace.id,
+        limit,
+        from && to ? inboundRange({ from, to }) : undefined,
+      )
+    }),
+
   filterOptions: workspaceTokenAuthAPI
     .route({
       method: "GET",

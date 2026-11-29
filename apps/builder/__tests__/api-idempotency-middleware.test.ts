@@ -75,6 +75,7 @@ type Middleware = (
   options: {
     context: {
       apiCredentialId?: string
+      approvedIdempotencyKey?: string
       headers: Headers
       resHeaders?: Headers
     }
@@ -94,6 +95,50 @@ describe("apiIdempotencyMiddleware", () => {
     mocks.claim.mockResolvedValue({ kind: "claimed", claimId: "claim-1" })
     mocks.complete.mockResolvedValue(undefined)
     mocks.release.mockResolvedValue(undefined)
+  })
+
+  test("approved Javis requests fail closed if protection is unavailable", async () => {
+    const next = vi.fn()
+    mocks.claim.mockResolvedValueOnce({ kind: "unprotected" })
+    await expect(
+      middleware(
+        {
+          context: {
+            headers: new Headers({ "Idempotency-Key": "approved-key" }),
+            apiCredentialId: "javis:fixture",
+            approvedIdempotencyKey: "approved-key",
+          },
+          next,
+          path: ["tags", "create"],
+          procedure: { "~orpc": { route: { method: "POST" } } },
+        },
+        { name: "test tag" },
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" })
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  test("an approved Javis change keeps its claim when the outcome is unknown", async () => {
+    const next = vi.fn().mockRejectedValue(new Error("failure after write"))
+    await expect(
+      middleware(
+        {
+          context: {
+            headers: new Headers({ "Idempotency-Key": "approved-key" }),
+            apiCredentialId: "javis:fixture",
+            approvedIdempotencyKey: "approved-key",
+          },
+          next,
+          path: ["tags", "create"],
+          procedure: { "~orpc": { route: { method: "POST" } } },
+        },
+        { name: "test tag" },
+        vi.fn(),
+      ),
+    ).rejects.toThrow("failure after write")
+    expect(next).toHaveBeenCalledOnce()
+    expect(mocks.release).not.toHaveBeenCalled()
   })
 
   test("skips requests without a key", async () => {

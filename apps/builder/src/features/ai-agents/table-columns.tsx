@@ -92,17 +92,10 @@ export function getAIAgentsColumns({
             id: "javis",
             header: t("aiAgent.javisModel"),
             cell: ({ row }: { row: Row<AIAgentModel> }) => (
-              <div className="grid gap-1 text-sm">
-                <span>
-                  {javisOpenAIModel(row.original.models) ??
-                    t("agentos.modelRequired")}
-                </span>
-                <span className="text-muted-foreground">
-                  {row.original.javisCanSend
-                    ? t("aiAgent.approvalRequired")
-                    : t("aiAgent.readOnly")}
-                </span>
-              </div>
+              <span className="text-sm">
+                {javisOpenAIModel(row.original.models) ??
+                  t("agentos.modelRequired")}
+              </span>
             ),
             enableSorting: false,
           },
