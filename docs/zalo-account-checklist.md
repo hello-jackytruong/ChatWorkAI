@@ -231,7 +231,7 @@ hiển thị trên tài khoản Zalo thật.
 
 ## P1 · 9. Đồng bộ lịch sử và bắt kịp sau offline
 
-**Hoàn thiện Inbox · Pha 4:** Test trạng thái phân trang giữ lý do giới hạn hoặc phản hồi provider thiếu cursor. Trang lặp kết thúc lượt và xóa cursor đã dùng. Tự bắt kịp nhóm sau reconnect vẫn chưa triển khai.
+**Hoàn thiện Inbox · Pha 4:** Test trạng thái phân trang giữ lý do giới hạn hoặc phản hồi provider thiếu cursor. Trang lặp kết thúc lượt và xóa cursor đã dùng. Đã có tự bắt kịp nhóm sau reconnect với số nhóm và cửa sổ giới hạn. Test fixture bao phủ việc tiếp tục sang nhóm kế tiếp.
 
 **Pha 2 · Kiểm thử cục bộ:** đã có phân trang có giới hạn, checkpoint bền vững, đồng bộ thủ công cho các hội thoại đã có liên kết và đường nhập tin lịch sử độc lập. Inbox báo số tin đã xử lý, media đã đưa vào hàng đợi và trạng thái một phần. Lần chạy không khẳng định đã có toàn bộ lịch sử Zalo. Cần xác nhận cửa sổ nhóm, thứ tự cursor DM và receipt/reaction lịch sử trên Zalo thật.
 
@@ -493,3 +493,12 @@ Repo tham khảo local: `/Volumes/DevSSD/Work/GitHub/ZaloCRM`. Các đường d�
 - `backend/src/modules/zalo/presence-service.ts`: presence, cache và last online.
 - `backend/src/modules/zalo/group-routes.ts` và `group-moderation-routes.ts`: quản trị nhóm.
 - `backend/src/modules/zalo/nick-metrics-service.ts` và `frontend/src/composables/use-zalo-accounts-dashboard.ts`: chỉ số, trạng thái live và dashboard account.
+
+## Sửa trạng thái và bố cục Inbox · 29/11/2026
+
+- [x] Socket và lịch sử: dùng cùng quy tắc xác minh mẫu socket trong Quản trị nhóm và chi tiết tài khoản. Hiện nguyên nhân đã ghi cho từng lượt đồng bộ cá nhân/nhóm. Catch-up tiếp tục sang nhóm kế tiếp khi trang vừa đọc chỉ chạm giới hạn cửa sổ. 79 test đích qua.
+- [x] Album và trình xem: đọc metadata album dạng snake_case và camelCase, gửi ảnh cùng lô bằng SDK và bổ sung metadata thiếu khi tải lại lịch sử có định danh ảnh khớp. Lưu ảnh trong modal. Mở lại hội thoại để thấy album cũ vừa được bổ sung metadata từ lịch sử. 149 test đích qua.
+- [x] Tin ghim nhóm: nhận diện ghim/bỏ ghim từ sự kiện SDK, làm mới thanh ghim và hiện loại media đã tải khi không có đoạn chữ. 54 test đích qua, trong đó có ca kiểm thử giao diện thanh ghim và nhãn hệ thống.
+- [ ] Đối chiếu lần đồng bộ 0 trang và bản tin “Tin nhắn Zalo chưa được hỗ trợ” đã báo với bằng chứng của chính lượt chạy hoặc payload gốc. Các đường xử lý mới đã được kiểm thử bằng fixture.
+- [x] Chatbot nhóm: mặc định tắt, hỗ trợ chỉ khi được nhắc hoặc mọi tin chữ đủ điều kiện. Giữ ưu tiên keyword/flow, đối chiếu quyền gửi và revision AI trước khi gửi, dùng lại ID tin khi job chạy lại. Avatar nhóm bỏ emoji/ký hiệu ở đầu trước khi lấy chữ. Test đích builder, worker và business đã qua.
+- [x] Inbox: nền dùng chung, bubble nhận tách nền ở hai theme, metadata theo cụm, thanh thao tác cùng trục, bộ lọc gọn hơn. Fixture Chrome đo ba nút cùng tâm dọc, cỡ 28 px và lưới ảnh 3×2 ở hai kích thước. Test hồi quy Builder đã qua.

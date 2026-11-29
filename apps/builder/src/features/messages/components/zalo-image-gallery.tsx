@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@chatbotx.io/ui/components/ui/dialog"
 import { cn } from "@chatbotx.io/ui/lib/utils"
+import { isNumericId } from "@chatbotx.io/utils"
 import {
   CheckIcon,
   ChevronLeft,
@@ -31,6 +32,10 @@ import {
 import type { MessageResourceWithRelations } from "../schema/resource"
 
 type Message = MessageResourceWithRelations
+export type RenderZaloGalleryActions = (
+  message: Message,
+  onReply?: () => void,
+) => ReactNode
 type Slot = {
   key: string
   message: Message
@@ -85,7 +90,7 @@ export function ZaloImageGallery({
   caption?: ReactNode
   timestamp?: ReactNode
   highlightedId?: string
-  renderActions?: (message: Message) => ReactNode
+  renderActions?: RenderZaloGalleryActions
   renderEvidence?: (message: Message) => ReactNode
   onViewSaved?: (message: Message) => void
   saveImages?: SaveZaloGalleryImages
@@ -113,10 +118,21 @@ export function ZaloImageGallery({
   const trigger = useRef<HTMLElement>(null)
   const swipe = useRef<number | null>(null)
   const slots: Slot[] = items.flatMap((message) => {
-    const attachments = isRedacted(message)
+    let attachments = isRedacted(message)
       ? []
       : (message.attachments?.filter(({ fileType }) => fileType === "image") ??
         [])
+    // A single outgoing insert mints numeric attachment IDs in composer order.
+    // Shard reads may return the same attachment rows in a different order.
+    if (
+      message.messageType === "outgoing" &&
+      attachments.length > 1 &&
+      attachments.every(({ id }) => isNumericId(id))
+    ) {
+      attachments = attachments.toSorted(
+        (a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id),
+      )
+    }
     if (!attachments.length) {
       return [{ key: message.id, message }]
     }
@@ -234,9 +250,6 @@ export function ZaloImageGallery({
         >
           {slots.slice(0, PREVIEW_LIMIT).map((slot, index) => {
             const { message } = slot
-            const image = saveImages ? saveTarget(slot) : undefined
-            const selectable =
-              choosing && image && !saved.has(image.attachmentId)
             const showActions =
               hasIndividualProviderTarget(slot) &&
               slots[index - 1]?.message.id !== message.id
@@ -264,23 +277,16 @@ export function ZaloImageGallery({
                   ) : (
                     <Preview
                       onSelect={(button) => {
-                        if (selectable) {
-                          toggle(image.attachmentId)
-                          return
-                        }
                         trigger.current = button
                         select(slot)
                       }}
-                      pressed={
-                        selectable ? chosen.has(image.attachmentId) : undefined
-                      }
                       single={slots.length === 1}
                       slot={slot}
                     />
                   )}
                 </div>
                 {showActions && renderActions && (
-                  <div className="absolute inset-e-1 top-1 flex max-w-[calc(100%-0.5rem)] flex-wrap items-center justify-end rounded-md bg-background/90 opacity-0 shadow-sm transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 [@media(hover:none)]:opacity-100">
+                  <div className="pointer-events-none absolute inset-e-1 top-1 inline-flex max-w-[calc(100%-0.5rem)] flex-wrap items-center justify-end rounded-md bg-background/90 opacity-0 shadow-sm transition-opacity group-focus-within/tile:pointer-events-auto group-focus-within/tile:opacity-100 group-hover/tile:pointer-events-auto group-hover/tile:opacity-100">
                     {renderActions(message)}
                   </div>
                 )}
@@ -302,70 +308,6 @@ export function ZaloImageGallery({
           >
             +{slots.length - PREVIEW_LIMIT}
           </Button>
-        )}
-        {targets.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 px-1.5 py-1">
-            {choosing ? (
-              <>
-                <Button
-                  disabled={saving || !picked.length}
-                  onClick={() => save(picked)}
-                  size="sm"
-                  variant="ghost"
-                >
-                  {t("mediaLibrary.saveSelectedPhotos")}
-                </Button>
-                <Button
-                  onClick={() => setChoosing(false)}
-                  size="sm"
-                  variant="ghost"
-                >
-                  {t("actions.cancel")}
-                </Button>
-              </>
-            ) : (
-              <>
-                {targets.length > 1 && (
-                  <Button
-                    disabled={!remaining.length || saving}
-                    onClick={() => setChoosing(true)}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    {t("mediaLibrary.selectPhotos")}
-                  </Button>
-                )}
-                <Button
-                  disabled={!remaining.length || saving}
-                  onClick={() => save(remaining)}
-                  size="sm"
-                  variant="ghost"
-                >
-                  {targets.length > 1
-                    ? t("mediaLibrary.saveAllPhotos")
-                    : t("mediaLibrary.savePhoto")}
-                </Button>
-              </>
-            )}
-            {retries.length > 0 && (
-              <Button
-                disabled={saving}
-                onClick={() => save(retries)}
-                size="sm"
-                variant="ghost"
-              >
-                {t("mediaLibrary.retryFailedPhotos")}
-              </Button>
-            )}
-            {summary && (
-              <p
-                className="basis-full text-muted-foreground text-xs"
-                role="status"
-              >
-                {t("mediaLibrary.savedPhotosCount", summary)}
-              </p>
-            )}
-          </div>
         )}
         {(caption || timestamp) && (
           <div
@@ -496,6 +438,9 @@ export function ZaloImageGallery({
                       size="sm"
                       variant="outline"
                     >
+                      {chosen.has(activeTarget.attachmentId) && (
+                        <CheckIcon aria-hidden />
+                      )}
                       {t("mediaLibrary.select")}
                     </Button>
                   )}
@@ -523,13 +468,77 @@ export function ZaloImageGallery({
                 </Button>
               )}
             </div>
+            {(targets.length > 1 || retries.length > 0 || summary) && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {choosing && (
+                  <>
+                    <Button
+                      disabled={saving || !picked.length}
+                      onClick={() => save(picked)}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      {t("mediaLibrary.saveSelectedPhotos")}
+                    </Button>
+                    <Button
+                      onClick={() => {
+                        setChoosing(false)
+                        setChosen(new Set())
+                      }}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      {t("actions.cancel")}
+                    </Button>
+                  </>
+                )}
+                {!choosing && targets.length > 1 && (
+                  <>
+                    <Button
+                      disabled={!remaining.length || saving}
+                      onClick={() => setChoosing(true)}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      {t("mediaLibrary.selectPhotos")}
+                    </Button>
+                    <Button
+                      disabled={!remaining.length || saving}
+                      onClick={() => save(remaining)}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      {t("mediaLibrary.saveAllPhotos")}
+                    </Button>
+                  </>
+                )}
+                {retries.length > 0 && (
+                  <Button
+                    disabled={saving}
+                    onClick={() => save(retries)}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    {t("mediaLibrary.retryFailedPhotos")}
+                  </Button>
+                )}
+                {summary && (
+                  <p
+                    className="basis-full text-muted-foreground text-xs"
+                    role="status"
+                  >
+                    {t("mediaLibrary.savedPhotosCount", summary)}
+                  </p>
+                )}
+              </div>
+            )}
             {(renderActions || renderEvidence) && (
               <div
-                className="group flex min-w-0 flex-wrap items-center justify-center gap-1"
+                className="group flex min-w-0 flex-wrap items-center justify-center gap-1 [&_button]:opacity-100"
                 key={active.message.id}
               >
                 {hasIndividualProviderTarget(active) &&
-                  renderActions?.(active.message)}
+                  renderActions?.(active.message, () => select())}
                 {renderEvidence?.(active.message)}
               </div>
             )}
@@ -573,11 +582,9 @@ function Preview({
   slot,
   single,
   onSelect,
-  pressed,
 }: {
   slot: Slot
   single: boolean
-  pressed?: boolean
   onSelect: (button: HTMLButtonElement) => void
 }) {
   const t = useTranslations()
@@ -619,18 +626,12 @@ function Preview({
   return (
     <button
       aria-label={attachment.name || t("fields.image.label")}
-      aria-pressed={pressed}
       className="grid w-full cursor-zoom-in place-content-center overflow-hidden bg-muted text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       data-attachment-id={attachment.id}
       onClick={(event) => onSelect(event.currentTarget)}
       style={{ aspectRatio: ratio }}
       type="button"
     >
-      {pressed && (
-        <span className="absolute start-1 top-1 z-10 rounded-full bg-primary p-0.5 text-primary-foreground">
-          <CheckIcon aria-hidden className="size-4" />
-        </span>
-      )}
       {showPreview && (
         <Image
           alt=""

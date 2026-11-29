@@ -110,6 +110,19 @@
       "refresh": "Zalo-profiel vernieuwen"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "Geschiedenis synchroniseren",
       "accountScope": "Synchroniseer de beschikbare geschiedenis voor dit account.",
       "conversationScope": "Synchroniseer de beschikbare geschiedenis voor dit gesprek.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "De groepsfoto is bijgewerkt.",
       "settingsUpdated": "De groepsinstellingen zijn bijgewerkt.",
       "linkUpdated": "De groepslink is bijgewerkt.",
-      "topicUpdated": "Het groepsonderwerp is bijgewerkt."
+      "topicUpdated": "Het groepsonderwerp is bijgewerkt.",
+      "messagePinned": "Een bericht is vastgezet.",
+      "messageUnpinned": "Een bericht is losgemaakt."
     },
     "nativeReplies": {
       "title": "Zalo-antwoorden",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "AI-chatbot",
+      "unavailable": "AI-antwoorden vereisen een standaardagent en toestemming om groepsberichten te verzenden en ontvangen.",
+      "saveFailed": "De chatbotinstelling kon niet worden opgeslagen."
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

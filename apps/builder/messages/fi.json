@@ -110,6 +110,19 @@
       "refresh": "Päivitä Zalo-profiili"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "Historian synkronointi",
       "accountScope": "Synkronoi tämän tilin käytettävissä oleva historia.",
       "conversationScope": "Synkronoi tämän keskustelun käytettävissä oleva historia.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "Ryhmän kuva päivitettiin.",
       "settingsUpdated": "Ryhmän asetukset päivitettiin.",
       "linkUpdated": "Ryhmän linkki päivitettiin.",
-      "topicUpdated": "Ryhmän aihe päivitettiin."
+      "topicUpdated": "Ryhmän aihe päivitettiin.",
+      "messagePinned": "Viesti kiinnitettiin.",
+      "messageUnpinned": "Viestin kiinnitys poistettiin."
     },
     "nativeReplies": {
       "title": "Zalo-vastaukset",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "Tekoälychatbotti",
+      "unavailable": "Tekoälyvastaukset edellyttävät oletusagenttia sekä oikeutta lähettää ja vastaanottaa ryhmäviestejä.",
+      "saveFailed": "Chatbotin asetusta ei voitu tallentaa."
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

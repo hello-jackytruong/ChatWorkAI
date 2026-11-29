@@ -28,3 +28,20 @@ it("shows the lead pinned preview and the number of additional pins without inte
   expect(html).toContain("+1")
   expect(html).toContain("pinnedMessages.partial")
 })
+
+it("shows an availability message when Zalo reports a partial pin list without local rows", () => {
+  const html = renderToStaticMarkup(
+    <ZaloPinnedMessagesStrip items={[]} partial />,
+  )
+  expect(html).toContain("pinnedMessages.partial")
+})
+
+it("shows the locally available attachment kind for a pin without text", () => {
+  const html = renderToStaticMarkup(
+    <ZaloPinnedMessagesStrip
+      items={[{ messageId: "1", preview: null }]}
+      previewFor={(id) => (id === "1" ? "Image" : undefined)}
+    />,
+  )
+  expect(html).toContain("Image")
+})

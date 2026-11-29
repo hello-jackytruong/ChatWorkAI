@@ -110,6 +110,19 @@
       "refresh": "Zalo profilini yenile"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "Geçmişi eşitleme",
       "accountScope": "Bu hesabın mevcut geçmişini eşitleyin.",
       "conversationScope": "Bu konuşmanın mevcut geçmişini eşitleyin.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "Grup fotoğrafı güncellendi.",
       "settingsUpdated": "Grup ayarları güncellendi.",
       "linkUpdated": "Grup bağlantısı güncellendi.",
-      "topicUpdated": "Grup konusu güncellendi."
+      "topicUpdated": "Grup konusu güncellendi.",
+      "messagePinned": "Bir mesaj sabitlendi.",
+      "messageUnpinned": "Bir mesajın sabitlemesi kaldırıldı."
     },
     "nativeReplies": {
       "title": "Zalo yanıtları",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "Yapay zekâ sohbet botu",
+      "unavailable": "Yapay zekâ yanıtları için varsayılan bir ajan ve grup mesajlarını gönderme ve alma izinleri gerekir.",
+      "saveFailed": "Sohbet botu ayarı kaydedilemedi."
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

@@ -46,7 +46,11 @@ export const getZaloGroupInboxAction = workspaceActionClient
           restrictToTeamIds: memberScope.teamIds,
         }),
       })
-      const resource = zaloAccountGroupResource.parse(stored)
+      const [aiMode, hasAiAgent] = await Promise.all([
+        zaloAccountGroupService.getAiMode(stored),
+        zaloAccountGroupService.workspaceHasDefaultAiAgent(workspaceId),
+      ])
+      const resource = zaloAccountGroupResource.parse({ ...stored, aiMode })
       const [projected] = await withZaloGroupResources(workspaceId, [
         resource,
       ]).catch(() => [resource])
@@ -68,6 +72,7 @@ export const getZaloGroupInboxAction = workspaceActionClient
           ctx.workspaceMemberPermissions,
           "superAdmin",
         ),
+        hasAiAgent,
         richSendEnabled: isZaloAccountRichSendEnabled(accountId),
         status: account.status,
         gatewayAvailable: account.gatewayAvailable,
@@ -76,7 +81,8 @@ export const getZaloGroupInboxAction = workspaceActionClient
           account.gatewayAvailable &&
           account.groupMessagingEnabled &&
           group.accessible &&
-          group.sendEnabled,
+          group.sendEnabled &&
+          stored.nativeDetails?.capabilities?.sendMessages !== false,
         tags,
         nativeTagIds: await zaloAccountLabelService.listMappedTagIds({
           workspaceId,

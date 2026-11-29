@@ -1,3 +1,4 @@
+import type { ZaloAccountGroupAudience } from "@chatbotx.io/sdk"
 import { Queue } from "bullmq"
 import { z } from "zod"
 import {
@@ -41,6 +42,7 @@ export const AIJobAction = {
   processConversationSource: "processConversationSource",
   processConversationSourceEmbedding: "processConversationSourceEmbedding",
   processAutomatedResponse: "processAutomatedResponse",
+  processZaloAccountGroupAi: "processZaloAccountGroupAi",
   processHandoffReentry: "processHandoffReentry",
   commentAIReply: "commentAIReply",
   commentModeration: "commentModeration",
@@ -86,6 +88,25 @@ const aiJobProcessAutomatedResponseSchema = z.object({
     messageId: z.string().min(1),
   }),
 })
+
+const aiJobProcessZaloAccountGroupAiSchema = z.object({
+  type: z.literal(AIJobAction.processZaloAccountGroupAi),
+  data: z.object({
+    workspaceId: z.string().min(1),
+    agentId: z.string().min(1),
+    messageId: z.string().min(1),
+    messageCreatedAt: z.iso.datetime(),
+    // The Zalo handler validates the provider-specific contract before use.
+    groupAudience: z.custom<ZaloAccountGroupAudience>(
+      (value) =>
+        value != null && typeof value === "object" && !Array.isArray(value),
+    ),
+  }),
+})
+
+export type AIJobProcessZaloAccountGroupAi = z.infer<
+  typeof aiJobProcessZaloAccountGroupAiSchema
+>
 
 const aiJobProcessHandoffReentrySchema = z.object({
   type: z.literal(AIJobAction.processHandoffReentry),
@@ -204,6 +225,7 @@ export const aiJobDataSchema = z.discriminatedUnion("type", [
   aiJobProcessConversationSourceSchema,
   aiJobProcessConversationSourceEmbeddingSchema,
   aiJobProcessAutomatedResponseSchema,
+  aiJobProcessZaloAccountGroupAiSchema,
   aiJobProcessHandoffReentrySchema,
   aiJobCommentAIReplySchema,
   aiJobCommentModerationSchema,

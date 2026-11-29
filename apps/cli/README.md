@@ -1730,6 +1730,7 @@ chatbotx zalo-accounts tags list <accountId> <groupId>
 chatbotx zalo-accounts tags update <accountId> <groupId> --commandId <stable-id> --tagIds '["tag-id"]' --assigned <true|false>
 chatbotx zalo-account-set-group-messaging <accountId> --enabled <true|false>
 chatbotx zalo-account-update-group-policy <accountId> <groupId> --receiveEnabled <true|false> --sendEnabled <true|false> --automationMode <disabled|mentionOnly|all>
+chatbotx zalo-account-update-group-policy <accountId> <groupId> --aiMode <disabled|mentionOnly|all>
 ```
 
 For enrolled accounts, the direct and group send commands also accept

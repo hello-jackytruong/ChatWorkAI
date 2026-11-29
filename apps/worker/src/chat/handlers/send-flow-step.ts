@@ -1361,6 +1361,7 @@ export const sendChatMessage = async (
     metadata,
     isBulkBroadcast,
     flowOrigin,
+    zaloGroupAiDelivery,
   } = props
   const isBulkOutbound = isBulkOutboundMetadata(metadata, isBulkBroadcast)
 
@@ -1392,6 +1393,9 @@ export const sendChatMessage = async (
   }
 
   if (!(text || url)) {
+    return
+  }
+  if (props.groupAudience?.origin === "ai" && (!zaloGroupAiDelivery || url)) {
     return
   }
 
@@ -1459,12 +1463,25 @@ export const sendChatMessage = async (
       createdAt: new Date(),
     }
 
-    const persistedMessage = attachmentInput
-      ? await messageService.createWithAttachments({
-          message: messageInput,
-          attachments: [attachmentInput],
+    const aiDelivery = zaloGroupAiDelivery
+      ? await messageService.createWithStableIdentity({
+          ...messageInput,
+          id: zaloGroupAiDelivery.id,
+          createdAt: new Date(zaloGroupAiDelivery.createdAt),
         })
-      : await messageService.create(messageInput)
+      : undefined
+    if (aiDelivery?.result.sourceId) {
+      return
+    }
+    let persistedMessage = aiDelivery?.result
+    if (!persistedMessage) {
+      persistedMessage = attachmentInput
+        ? await messageService.createWithAttachments({
+            message: messageInput,
+            attachments: [attachmentInput],
+          })
+        : { ...(await messageService.create(messageInput)), attachments: [] }
+    }
 
     const message = await resolveMessageAttachmentUrls(persistedMessage, {
       workspaceId: conversation.workspaceId,
@@ -1511,12 +1528,12 @@ export const sendChatMessage = async (
             : {}),
         },
         0,
-        // This function catches every failure below and never rethrows, so no
-        // retry follows: the send error must be recorded now.
+        // This handler settles delivery errors here. The AI delivery keeps
+        // the same message identity if the worker stalls and is restarted.
         false,
       ),
     ]
-    if (!isBulkOutbound) {
+    if (!isBulkOutbound && aiDelivery?.isNew !== false) {
       queueMessageCreatedEvent(
         conversation.workspaceId,
         message,

@@ -159,6 +159,27 @@ class MessageService extends BaseService {
     return await repo.create(message)
   }
 
+  async createWithStableIdentity(
+    message: CreateMessageInput & { id: string; createdAt: Date },
+  ): Promise<{ result: MessageWithAttachments; isNew: boolean }> {
+    const repo = await createMessageRepository()
+    // An older retry can land after the workspace rotates to a new live shard.
+    const existing = await repo.findById({
+      id: message.id,
+      workspaceId: message.workspaceId,
+      conversationId: message.conversationId,
+      createdAt: message.createdAt,
+      primaryAndFailOnError: true,
+    })
+    if (existing) {
+      if (existing.contactInboxId !== message.contactInboxId) {
+        throw new Error("Stable message identity conflict")
+      }
+      return { result: existing, isNew: false }
+    }
+    return await repo.createWithStableIdentity(message, [])
+  }
+
   async createWithAttachments(props: {
     attachments: Omit<CreateAttachmentInput, "messageCreatedAt" | "messageId">[]
     message: CreateMessageInput

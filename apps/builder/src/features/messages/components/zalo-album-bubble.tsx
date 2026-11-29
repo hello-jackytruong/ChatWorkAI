@@ -1,19 +1,20 @@
 "use client"
 
 import { cn } from "@chatbotx.io/ui/lib/utils"
-import { format } from "date-fns"
 import type { ReactNode } from "react"
 import type { ZaloProfileTarget } from "@/features/zalo-accounts/components/zalo-profile-details"
 import { zaloMessageLabel } from "../lib/zalo-message-label"
 import type { MessageResourceWithRelations } from "../schema/resource"
-import { MessageBubble, zaloBubbleDetailsClass } from "./message-bubble"
+import { MessageBubble } from "./message-bubble"
 import { ZaloEmojiText } from "./zalo-emoji-text"
 import {
+  type RenderZaloGalleryActions,
   type SaveZaloGalleryImages,
   ZaloImageGallery,
 } from "./zalo-image-gallery"
 import {
   type ZaloInboxPresentation,
+  ZaloMessageTime,
   ZaloSenderAvatar,
   ZaloSenderName,
 } from "./zalo-sender"
@@ -32,7 +33,7 @@ export function ZaloAlbumBubble({
 }: {
   items: Message[]
   highlightedId?: string
-  renderActions?: (message: Message) => ReactNode
+  renderActions?: RenderZaloGalleryActions
   renderEvidence?: (message: Message) => ReactNode
   profileScope?: Omit<ZaloProfileTarget, "memberUid">
   presentation?: ZaloInboxPresentation
@@ -58,6 +59,19 @@ export function ZaloAlbumBubble({
     Math.max(...items.map((message) => new Date(message.createdAt).getTime())),
   )
 
+  const timePresentation = presentation ?? {
+    groupStart: true,
+    groupEnd: true,
+    showDelivery: false,
+  }
+  const timestamp = (
+    <ZaloMessageTime
+      createdAt={createdAt}
+      direction={direction}
+      presentation={timePresentation}
+    />
+  )
+
   return (
     <MessageBubble className="group" variant={direction}>
       {presentation?.sender && (
@@ -69,11 +83,11 @@ export function ZaloAlbumBubble({
       )}
       <div
         className={cn(
-          "flex w-72 min-w-0 max-w-[84%] flex-col gap-1",
+          "relative flex w-72 min-w-0 max-w-[84%] flex-col gap-1",
           direction === "right" && "items-end",
         )}
       >
-        {presentation?.groupStart && presentation.sender && (
+        {presentation?.groupStart && presentation.sender?.isGroup && (
           <ZaloSenderName
             profileScope={profileScope}
             sender={presentation.sender}
@@ -94,19 +108,9 @@ export function ZaloAlbumBubble({
           renderActions={renderActions}
           renderEvidence={renderEvidence}
           saveImages={saveImages}
-          timestamp={
-            <time
-              className={cn(
-                "text-muted-foreground text-xs",
-                zaloBubbleDetailsClass,
-              )}
-              dateTime={createdAt.toISOString()}
-              suppressHydrationWarning
-            >
-              {presentation?.timestamp ?? format(createdAt, "HH:mm")}
-            </time>
-          }
+          timestamp={timePresentation.groupEnd ? timestamp : undefined}
         />
+        {!timePresentation.groupEnd && timestamp}
       </div>
     </MessageBubble>
   )

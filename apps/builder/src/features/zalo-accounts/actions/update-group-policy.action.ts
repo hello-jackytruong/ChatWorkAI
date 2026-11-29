@@ -1,6 +1,7 @@
 "use server"
 
 import { zaloAccountGroupService } from "@chatbotx.io/business/zalo-account"
+import { zaloAccountGroupAiModeSchema } from "@chatbotx.io/sdk"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 import { workspaceIdAndIdRequestParams } from "@/features/common/schema"
@@ -16,6 +17,7 @@ export const updateZaloAccountGroupPolicyAction = workspaceActionClient
       sendEnabled: z.boolean().optional(),
       receiveEnabled: z.boolean().optional(),
       automationMode: z.enum(["disabled", "mentionOnly", "all"]).optional(),
+      aiMode: zaloAccountGroupAiModeSchema.optional(),
     }),
   )
   .action(
@@ -29,6 +31,9 @@ export const updateZaloAccountGroupPolicyAction = workspaceActionClient
           sendEnabled: parsedInput.sendEnabled,
           receiveEnabled: parsedInput.receiveEnabled,
           automationMode: parsedInput.automationMode,
+          ...(parsedInput.aiMode === undefined
+            ? {}
+            : { aiMode: parsedInput.aiMode }),
         }),
       )
     },

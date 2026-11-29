@@ -143,6 +143,8 @@ export type ChatJobSendChatMessage = {
   type: typeof ChatJobAction.sendChatMessage
   data: {
     groupAudience?: ZaloAccountGroupAudience
+    /** Stable outgoing identity so retries reuse the same Zalo provider command. */
+    zaloGroupAiDelivery?: { id: string; createdAt: string }
     conversation: ConversationModel
     contactInbox?: ContactInboxModel
     text?: string

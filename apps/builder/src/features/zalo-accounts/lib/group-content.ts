@@ -30,6 +30,8 @@ const groupEventLabels = {
   settingsUpdated: "groupEvents.settingsUpdated",
   linkUpdated: "groupEvents.linkUpdated",
   topicUpdated: "groupEvents.topicUpdated",
+  messagePinned: "groupEvents.messagePinned",
+  messageUnpinned: "groupEvents.messageUnpinned",
 } as const satisfies Record<
   Exclude<ZaloAccountGroupEvent["kind"], "refresh">,
   string

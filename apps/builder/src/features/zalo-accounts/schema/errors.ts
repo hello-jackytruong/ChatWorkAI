@@ -3,6 +3,10 @@ export const zaloAccountErrors = {
     message: "Zalo group policy changed; queued work was fenced",
     status: 409,
   },
+  zaloGroupAiUnavailable: {
+    message: "Zalo group AI requires a default agent and group messaging",
+    status: 409,
+  },
   zaloGroupSendDisabled: {
     message: "Zalo group sending is disabled",
     status: 409,

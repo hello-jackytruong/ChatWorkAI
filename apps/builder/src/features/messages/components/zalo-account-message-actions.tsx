@@ -43,12 +43,14 @@ type Operation = "hide" | "recall" | "deleteOnZalo" | "deleteChatOnZalo"
 export function ZaloAccountMessageActions({
   workspaceId,
   message,
+  messageDetails,
   deleteChatOnly = false,
   inspect,
   forward,
 }: {
   workspaceId: string
   message: MessageResourceWithRelations
+  messageDetails?: string
   deleteChatOnly?: boolean
   inspect?: ZaloMessageInspect
   forward?: { inboxId: string; open: () => void }
@@ -74,6 +76,7 @@ export function ZaloAccountMessageActions({
       forward={forward}
       hasProviderIdentity={Boolean(ref)}
       message={message}
+      messageDetails={messageDetails}
       workspaceId={workspaceId}
     />
   )
@@ -81,6 +84,7 @@ export function ZaloAccountMessageActions({
 function Actions({
   workspaceId,
   message,
+  messageDetails,
   accountId,
   deleteChatOnly,
   canInspect,
@@ -89,6 +93,7 @@ function Actions({
 }: {
   workspaceId: string
   message: MessageResourceWithRelations
+  messageDetails?: string
   accountId: string
   deleteChatOnly: boolean
   canInspect: boolean
@@ -322,6 +327,11 @@ function Actions({
             }
           />
           <DropdownMenuContent align="start" className="w-60">
+            {messageDetails && (
+              <p className="border-b px-2 py-1.5 text-muted-foreground text-xs">
+                {messageDetails}
+              </p>
+            )}
             {appliesToWholeMessage && (
               <p className="border-b px-2 py-1.5 text-muted-foreground text-xs">
                 {t("gallery.wholeMessage")}

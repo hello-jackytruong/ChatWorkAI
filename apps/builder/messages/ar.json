@@ -110,6 +110,19 @@
       "refresh": "تحديث ملف Zalo الشخصي"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "مزامنة السجل",
       "accountScope": "مزامنة السجل المتاح لهذا الحساب.",
       "conversationScope": "مزامنة السجل المتاح لهذه المحادثة.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "حُدّثت صورة المجموعة.",
       "settingsUpdated": "حُدّثت إعدادات المجموعة.",
       "linkUpdated": "حُدّث رابط المجموعة.",
-      "topicUpdated": "حُدّث موضوع المجموعة."
+      "topicUpdated": "حُدّث موضوع المجموعة.",
+      "messagePinned": "تم تثبيت رسالة.",
+      "messageUnpinned": "تم إلغاء تثبيت رسالة."
     },
     "nativeReplies": {
       "title": "ردود Zalo",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "روبوت الدردشة الذكي",
+      "unavailable": "يتطلب الرد بالذكاء الاصطناعي وكيلاً افتراضياً وصلاحيات الإرسال والاستقبال في المجموعة.",
+      "saveFailed": "تعذر حفظ إعداد روبوت الدردشة."
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

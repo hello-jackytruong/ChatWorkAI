@@ -110,6 +110,19 @@
       "refresh": "Zalo プロフィールを更新"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "履歴の同期",
       "accountScope": "このアカウントで利用できる履歴を同期します。",
       "conversationScope": "この会話で利用できる履歴を同期します。",
@@ -179,7 +192,9 @@
       "avatarUpdated": "グループ写真が更新されました。",
       "settingsUpdated": "グループ設定が更新されました。",
       "linkUpdated": "グループリンクが更新されました。",
-      "topicUpdated": "グループのトピックが更新されました。"
+      "topicUpdated": "グループのトピックが更新されました。",
+      "messagePinned": "メッセージがピン留めされました。",
+      "messageUnpinned": "メッセージのピン留めが解除されました。"
     },
     "nativeReplies": {
       "title": "Zalo の返信",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "AIチャットボット",
+      "unavailable": "AIの返信には、デフォルトのエージェントとグループメッセージの送受信権限が必要です。",
+      "saveFailed": "チャットボットの設定を保存できませんでした。"
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

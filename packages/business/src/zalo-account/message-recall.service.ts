@@ -9,6 +9,7 @@ import {
   type CreateMessageInput,
   contactInboxRepository,
   createMessageRepository,
+  type IMessageRepository,
   integrationZaloAccountGroupRepository,
   type MessageWithAttachments,
   zaloAccountMessageRecallRepository as recalls,
@@ -21,7 +22,10 @@ import {
   RealtimeEventType,
   routeForConversation,
 } from "@chatbotx.io/realtime-protocol"
-import type { ZaloAccountThreadEvent } from "@chatbotx.io/sdk"
+import {
+  type ZaloAccountThreadEvent,
+  zaloAccountAlbumSchema,
+} from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
 import { dispatchAuditRecordSafely } from "../audit/dispatcher"
 import {
@@ -71,6 +75,40 @@ export type ZaloAccountSavedMessageInput = {
 const sourceOf = (target: Target) =>
   `za:${encodeURIComponent(target.accountId)}:${target.threadType}:${encodeURIComponent(target.threadId)}:${encodeURIComponent(target.providerMessageId)}`
 const unavailable = () => notFoundException("Zalo Account message not found")
+
+async function fillExistingAlbum(
+  repository: IMessageRepository,
+  message: CreateMessageInput,
+  existing: MessageWithAttachments,
+): Promise<MessageWithAttachments> {
+  const sourceId = message.sourceId
+  const incoming = message.contentAttributes?.zaloAccount as
+    | { album?: unknown }
+    | undefined
+  const stored = existing.contentAttributes?.zaloAccount as
+    | { album?: unknown }
+    | undefined
+  const album = zaloAccountAlbumSchema.safeParse(incoming?.album).data
+  if (
+    !(album && sourceId) ||
+    sourceId !== existing.sourceId ||
+    stored?.album !== undefined ||
+    existing.attachments.length !== 1 ||
+    existing.attachments[0]?.fileType !== "image"
+  ) {
+    return existing
+  }
+  const patched = await repository.fillZaloAccountAlbumExact({
+    workspaceId: message.workspaceId,
+    conversationId: message.conversationId,
+    contactInboxId: message.contactInboxId,
+    sourceId,
+    id: existing.id,
+    createdAt: existing.createdAt,
+    album,
+  })
+  return patched ? { ...existing, ...patched } : existing
+}
 
 async function pointerRecall(
   workspaceId: string,
@@ -548,7 +586,14 @@ export const zaloAccountMessageRecallService = {
               maxCandidates: 2,
             })
             if (existing.message) {
-              return { message: existing.message, isNew: false }
+              return {
+                message: await fillExistingAlbum(
+                  repository,
+                  input.message,
+                  existing.message,
+                ),
+                isNew: false,
+              }
             }
             if (existing.complete) {
               const created = await repository.createWithStableIdentity(
@@ -708,13 +753,30 @@ export const zaloAccountMessageRecallService = {
             maxCandidates: 2,
           })
           if (existing.message) {
-            return { message: existing.message, isNew: false }
+            return {
+              message: await fillExistingAlbum(
+                repository,
+                input.message,
+                existing.message,
+              ),
+              isNew: false,
+            }
           }
           if (!existing.complete) {
             throw new Error("Zalo historical source lookup is incomplete")
           }
         }
-        return await input.persist()
+        const result = await input.persist()
+        return result.isNew
+          ? result
+          : {
+              ...result,
+              message: await fillExistingAlbum(
+                repository,
+                input.message,
+                result.message,
+              ),
+            }
       }
       if (!(row.messageId && row.messageCreatedAt)) {
         row = await recalls.bindPointer({

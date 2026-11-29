@@ -1,10 +1,5 @@
 "use client"
 
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-} from "@chatbotx.io/ui/components/ui/avatar"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import {
   Select,
@@ -13,7 +8,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@chatbotx.io/ui/components/ui/select"
-import { UsersRoundIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useAction } from "next-safe-action/hooks"
 import { useId, useState } from "react"
@@ -28,6 +22,7 @@ import {
 import { ZaloGroupAdministrationSheet } from "./zalo-group-administration-sheet"
 import { ZaloGroupAvatar } from "./zalo-group-avatar"
 import { ZaloGroupInboxRoster } from "./zalo-group-inbox-roster"
+import { ZaloGroupProfileAvatar } from "./zalo-group-profile-avatar"
 import { ZaloTagOrigin } from "./zalo-tag-origin"
 
 const roleLabels = {
@@ -79,15 +74,15 @@ export function ZaloGroupPanel({
         {group?.accessible && query.data?.rosterVersion && !group.avatarUrl ? (
           <ZaloGroupAvatar
             group={{ ...audience, conversationId }}
+            name={group?.name}
             workspaceId={workspaceId}
           />
         ) : (
-          <Avatar className="size-10">
-            {group?.avatarUrl && <AvatarImage alt="" src={group.avatarUrl} />}
-            <AvatarFallback>
-              <UsersRoundIcon aria-hidden="true" className="size-5" />
-            </AvatarFallback>
-          </Avatar>
+          <ZaloGroupProfileAvatar
+            className="size-10"
+            name={group?.name}
+            src={group?.avatarUrl}
+          />
         )}
         <div className="min-w-0">
           <h3 className="wrap-break-word font-medium">{name}</h3>

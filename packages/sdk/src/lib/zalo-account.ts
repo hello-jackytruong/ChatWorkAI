@@ -1066,6 +1066,15 @@ export const zaloAccountGroupMessageSchema =
 export type ZaloAccountGroupMessage = z.infer<
   typeof zaloAccountGroupMessageSchema
 >
+export const zaloAccountGroupAiModeSchema = z.enum([
+  "disabled",
+  "mentionOnly",
+  "all",
+])
+export type ZaloAccountGroupAiMode = z.infer<
+  typeof zaloAccountGroupAiModeSchema
+>
+
 export const zaloAccountGroupAudienceSchema = z
   .object({
     kind: z.literal("zaloAccountGroup"),
@@ -1077,9 +1086,14 @@ export const zaloAccountGroupAudienceSchema = z
     conversationId: z.string().min(1),
     accountPolicyEpoch: z.number().int().nonnegative(),
     groupPolicyEpoch: z.number().int().nonnegative(),
-    origin: z.enum(["inbox", "api", "automation"]),
+    origin: z.enum(["inbox", "api", "automation", "ai"]),
+    aiRevision: z.string().min(1).max(200).optional(),
+    senderId: z.string().min(1).max(200).optional(),
   })
   .strict()
+  .refine(({ origin, aiRevision, senderId }) =>
+    origin === "ai" ? !!aiRevision && !!senderId : !(aiRevision || senderId),
+  )
 export type ZaloAccountGroupAudience = z.infer<
   typeof zaloAccountGroupAudienceSchema
 >
@@ -1155,6 +1169,8 @@ export const zaloAccountGroupEventSchema = z.union([
         "settingsUpdated",
         "linkUpdated",
         "topicUpdated",
+        "messagePinned",
+        "messageUnpinned",
       ]),
       identity: z.string().regex(/^[a-f0-9]{64}$/),
       timestampMs: providerTimestampMsSchema.positive(),
@@ -1788,6 +1804,7 @@ export const zaloAccountCommandEnvelopeSchema = z.discriminatedUnion("kind", [
       kind: z.literal("send_group"),
       accountPolicyEpoch: z.number().int().nonnegative(),
       groupPolicyEpoch: z.number().int().nonnegative(),
+      aiRevision: z.string().min(1).max(200).optional(),
       route: zaloAccountTransportRouteSchema.pipe(
         z.object({
           kind: z.literal("account"),

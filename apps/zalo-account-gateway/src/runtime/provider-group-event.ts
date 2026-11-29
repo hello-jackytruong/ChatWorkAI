@@ -4,7 +4,7 @@ import {
   zaloAccountGroupEventSchema,
   zaloAccountGroupSettingsSchema,
 } from "@chatbotx.io/sdk"
-import { type GroupEvent, GroupEventType } from "zca-js"
+import { type GroupEvent, GroupEventType, GroupTopicType } from "zca-js"
 
 const kinds: Partial<
   Record<GroupEventType, Exclude<ZaloAccountGroupEvent["kind"], "refresh">>
@@ -141,9 +141,17 @@ export function normalizeProviderGroupEvent(
           }),
         )
       : undefined
+  let timelineKind = kind
+  if (pin?.type === GroupTopicType.Message) {
+    if (event.type === GroupEventType.NEW_PIN_TOPIC) {
+      timelineKind = "messagePinned"
+    } else if (event.type === GroupEventType.UNPIN_TOPIC) {
+      timelineKind = "messageUnpinned"
+    }
+  }
   const parsed = zaloAccountGroupEventSchema.safeParse({
     providerGroupId,
-    kind,
+    kind: timelineKind,
     identity: createHash("sha256")
       .update(
         JSON.stringify([

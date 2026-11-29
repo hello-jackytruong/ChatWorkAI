@@ -1,3 +1,4 @@
+import type { ZaloAccountAlbum } from "@chatbotx.io/sdk"
 import type {
   ZaloAccountLifecycle,
   ZaloAccountRecallScanCursor,
@@ -424,6 +425,10 @@ export interface IMessageRepository {
     workspaceId: string,
     createdAt: Date,
   ): Promise<{ conversationId: string; id: string }[]>
+  fillZaloAccountAlbumExact(
+    params: ZaloAccountExactTarget & { album: ZaloAccountAlbum },
+  ): Promise<MessageModel | null>
+
   fillZaloAccountOriginalExact(
     params: ZaloAccountExactTarget & {
       message: CreateMessageInput

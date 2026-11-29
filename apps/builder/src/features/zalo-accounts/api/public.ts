@@ -195,18 +195,18 @@ export const zaloAccountsPublicRouter = {
     .input(groupScopeInput.extend({ id: groupIdSchema }))
     .output(zaloAccountGroupResource)
     .errors(possibleErrorsOnFindingResource)
-    .handler(
-      async ({ context, input }) =>
-        (
-          await withZaloGroupResources(context.workspace.id, [
-            await zaloAccountGroupService.get({
-              workspaceId: context.workspace.id,
-              accountId: input.accountId,
-              id: input.id,
-            }),
-          ])
-        )[0] as z.infer<typeof zaloAccountGroupResource>,
-    ),
+    .handler(async ({ context, input }) => {
+      const group = await zaloAccountGroupService.get({
+        workspaceId: context.workspace.id,
+        accountId: input.accountId,
+        id: input.id,
+      })
+      const aiMode = await zaloAccountGroupService.getAiMode(group)
+      const [result] = await withZaloGroupResources(context.workspace.id, [
+        { ...group, aiMode },
+      ])
+      return result as z.infer<typeof zaloAccountGroupResource>
+    }),
 
   syncGroups: workspaceTokenAuthAPI
     .route({

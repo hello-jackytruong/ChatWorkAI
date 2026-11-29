@@ -129,6 +129,7 @@ export const zaloAccountGroupInboxRepository = {
     }) => Promise<void>
   }) {
     const history = input.history === true
+    const sourceId = `za:${encodeURIComponent(input.accountId)}:group:${encodeURIComponent(input.message.threadId)}:${encodeURIComponent(input.message.providerMessageId)}`
     const recallTarget = {
       ...input,
       threadType: "group" as const,
@@ -276,6 +277,22 @@ export const zaloAccountGroupInboxRepository = {
         identity.discardedAt ||
         !identity.payload
       ) {
+        if (
+          identity?.persistedAt &&
+          !identity.discardedAt &&
+          input.message.album
+        ) {
+          const repository = await createMessageRepository()
+          await repository.fillZaloAccountAlbumExact({
+            workspaceId: input.workspaceId,
+            conversationId: input.conversationId,
+            contactInboxId: input.contactInboxId,
+            sourceId,
+            id: identity.messageId,
+            createdAt: identity.messageCreatedAt,
+            album: input.message.album,
+          })
+        }
         return {
           isNew: false as const,
           historyResult: identity?.persistedAt
@@ -342,6 +359,20 @@ export const zaloAccountGroupInboxRepository = {
         primaryAndFailOnError: true,
       })
       const alreadyPersisted = Boolean(message)
+      if (message && !localMessage && payload.album) {
+        const patched = await repo.fillZaloAccountAlbumExact({
+          workspaceId: input.workspaceId,
+          conversationId: input.conversationId,
+          contactInboxId: input.contactInboxId,
+          sourceId,
+          id: message.id,
+          createdAt: message.createdAt,
+          album: payload.album,
+        })
+        if (patched) {
+          message = { ...message, ...patched }
+        }
+      }
       if (recall && !recall.messageId) {
         await zaloAccountMessageRecallRepository.bindPointer({
           ...recallTarget,

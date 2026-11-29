@@ -110,6 +110,19 @@
       "refresh": "刷新 Zalo 资料"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "同步历史记录",
       "accountScope": "同步此账号可用的历史记录。",
       "conversationScope": "同步此会话可用的历史记录。",
@@ -179,7 +192,9 @@
       "avatarUpdated": "群组照片已更新。",
       "settingsUpdated": "群组设置已更新。",
       "linkUpdated": "群组链接已更新。",
-      "topicUpdated": "群组主题已更新。"
+      "topicUpdated": "群组主题已更新。",
+      "messagePinned": "已置顶一条消息。",
+      "messageUnpinned": "已取消置顶一条消息。"
     },
     "nativeReplies": {
       "title": "Zalo 回复",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "AI 聊天机器人",
+      "unavailable": "AI 回复需要默认智能体以及收发群消息的权限。",
+      "saveFailed": "无法保存聊天机器人设置。"
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

@@ -5,14 +5,16 @@ import {
   AvatarFallback,
   AvatarImage,
 } from "@chatbotx.io/ui/components/ui/avatar"
-import { UsersRoundIcon } from "lucide-react"
 import { useKnownZaloGroupIdentities } from "../queries/use-group-identities"
+import { ZaloGroupProfileAvatar } from "./zalo-group-profile-avatar"
 
 export function ZaloGroupAvatar({
   workspaceId,
   group,
+  name,
 }: {
   workspaceId: string
+  name?: string
   group: { accountId: string; groupId: string; conversationId: string }
 }) {
   const identities = useKnownZaloGroupIdentities(workspaceId, group)
@@ -22,12 +24,11 @@ export function ZaloGroupAvatar({
 
   if (images.length < 2) {
     return (
-      <Avatar className="size-10">
-        <AvatarImage alt="" src={images[0]?.identity.avatarUrl} />
-        <AvatarFallback>
-          <UsersRoundIcon aria-hidden className="size-5" />
-        </AvatarFallback>
-      </Avatar>
+      <ZaloGroupProfileAvatar
+        className="size-10"
+        name={name}
+        src={images[0]?.identity.avatarUrl}
+      />
     )
   }
 

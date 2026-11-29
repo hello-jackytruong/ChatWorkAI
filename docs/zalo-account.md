@@ -154,13 +154,19 @@ provider preview while the existing worker archives the original. Reopening a
 conversation prefers the private R2/S3 object when it is ready. The original
 photo URL remains encrypted in the asset record.
 
-Albums use provider layout positions and show up to nine thumbnail tiles. Open
-any tile to browse the full album. In the Inbox, save an individual photo,
-select several, or save the album to the workspace Media Library. A photo must
-already be archived or stored by the workspace. If a photo is still archiving,
-retry it when it is available. Saved photos remain in the library under its
-own permissions and deletion lifecycle. The retained-content viewer continues
-to provide the separate, audited access path for recalled or hidden messages.
+Albums use provider layout positions and show up to nine thumbnail tiles. A
+history replay can supply missing album positions for an existing photo when
+its exact provider message ID matches. Reopen the conversation to see the
+recovered album after a history replay. Photos without a confirmed layout stay
+in their own bubbles. When a composer send contains a batch of photos, Zalo
+receives the photos together and gets the caption as a separate send.
+
+Open any tile to browse the full album. From the viewer, save an individual
+photo, select several, or save the album to the workspace Media Library. A
+photo must already be archived or stored by the workspace. If a photo is still
+archiving, retry it from the viewer when it is available. Saved photos remain in
+the library under its own permissions and deletion lifecycle. The retained-content
+viewer provides audited access to recalled or hidden messages.
 
 Agents can call `mediaLibrary.saveZaloImages` with up to 12 attachment pointers
 from one Zalo conversation per request. The action needs the `inbox` and
@@ -231,6 +237,20 @@ preserved. Only the supported reply, tag and Wait flow subset can execute for
 a group. Operational endpoints can still suspend Inbox group traffic. Policy
 epochs fence earlier queued work, and provider admission checks the current
 membership, permissions and rate limits before sending.
+
+The Inbox group header has a separate AI chatbot setting. It defaults to
+`disabled`. A workspace administrator can choose `mentionOnly` for an exact
+mention of the connected account or `all` for eligible incoming text. The
+group must allow receiving and sending, and the workspace needs a default AI
+agent. A matching keyword or flow takes priority. The AI sees the triggering
+group message and the agent's prompt, with tools, contact variables and
+conversation history excluded. It replies in the original group thread.
+Changing the AI setting invalidates queued AI replies for that group.
+
+Read `aiMode` with `GET /v1/zalo-accounts/{accountId}/groups/{id}` and change
+it with the existing `PATCH /connections/zalo-account/{accountId}/groups/{groupId}/policy`.
+The CLI flag is `--aiMode`. MCP exposes the same field through the existing
+confirmed group policy tool.
 
 Public operations:
 
@@ -411,7 +431,9 @@ automation, customer activity, or MAC. Media uses the existing background archiv
 Start or resume imports one bounded page. `canResume` indicates whether another
 attempt can use the retained checkpoint. `complete` means this run reached the
 end of the data Zalo returned for its scope. The pinned group API accepts no
-cursor and can return only one window. The reported message count covers
+cursor and can return only one window. The page count includes accepted pages,
+including valid empty pages. A timeout before the checkpoint leaves that count
+unchanged. The reported message count covers
 accepted message identities in persisted pages, including messages already
 stored from realtime delivery. `skipped` covers entries outside the eligible
 Inbox scope or entries that cannot be imported. The cursor can advance past
@@ -426,6 +448,10 @@ The same reconnect job can read up to three recent eligible group conversations.
 Group catch-up uses a separate checkpoint and preserves the latest manual or direct
 run. Account history status reports group catch-up separately and shows a partial
 result when the provider or batch limit leaves history outside the available window.
+An accepted partial group window allows the remaining groups in the batch to run.
+A socket change stops the batch and preserves the pages accepted before the change.
+The group catch-up checkpoint progresses on eligible reconnects. Start and resume
+in account settings apply to the direct-history run.
 Group catch-up reuses the same historical ingest path and does not trigger automations.
 
 Workspace administrators can start a group contact scan from group administration.

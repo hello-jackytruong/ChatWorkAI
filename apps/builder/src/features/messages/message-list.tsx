@@ -66,7 +66,10 @@ import { canPrivateReplyToComment } from "./lib/private-reply"
 import { enqueueSend, isSendQueueLocked } from "./lib/send-queue"
 import { buildZaloConversationRows } from "./lib/zalo-conversation-rows"
 import { zaloMessageLabel } from "./lib/zalo-message-label"
-import { getZaloAccountAttributes } from "./lib/zalo-rich-message"
+import {
+  getZaloAccountAttributes,
+  isZaloStickerMessage,
+} from "./lib/zalo-rich-message"
 import { createMessageWithRoutingBypassRequest } from "./schema/mutation"
 import type { MessageResourceWithRelations } from "./schema/resource"
 
@@ -93,6 +96,10 @@ export function MessageList({
         timeStyle: "short",
         timeZone,
       }),
+    [locale, timeZone],
+  )
+  const shortTimestampFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { timeStyle: "short", timeZone }),
     [locale, timeZone],
   )
 
@@ -765,13 +772,16 @@ export function MessageList({
     return true
   }
 
-  const renderZaloActions = (target: MessageResourceWithRelations) => {
+  const renderZaloActions = (
+    target: MessageResourceWithRelations,
+    onReply?: () => void,
+  ) => {
     if (!zaloInboxes.has(target.contactInboxId)) {
       return null
     }
     const changeReaction = activityFor(target)?.changeReaction
     return (
-      <>
+      <div className="inline-flex shrink-0 items-center">
         {target.type === "message" &&
           getZaloGroupMessage(target.contentAttributes)?.msgType !==
             "group.poll" &&
@@ -781,7 +791,10 @@ export function MessageList({
             <Button
               aria-label={t("zaloAccount.reply")}
               className="size-7 self-center"
-              onClick={() => setReplyToMessage(target)}
+              onClick={() => {
+                setReplyToMessage(target)
+                onReply?.()
+              }}
               size="icon"
               type="button"
               variant="ghost"
@@ -808,9 +821,15 @@ export function MessageList({
           }}
           key={`${workspaceId}:${target.conversationId}:${target.id}:${new Date(target.createdAt).toISOString()}`}
           message={target}
+          messageDetails={[
+            senderFor(target)?.name,
+            timestampFormatter.format(new Date(target.createdAt)),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           workspaceId={workspaceId}
         />
-      </>
+      </div>
     )
   }
 
@@ -867,12 +886,7 @@ export function MessageList({
     // `min-h-0`: Virtuoso's scroller is `height: 100%`, so without it this item
     // is floored at the full list height and pushes the composer below the fold
     // instead of scrolling inside itself.
-    <div
-      className={cn(
-        "relative flex min-h-0 flex-1 flex-col px-3",
-        activeChannel === "zaloAccount" && "border-y bg-muted dark:bg-muted/45",
-      )}
-    >
+    <div className="relative flex min-h-0 flex-1 flex-col border-y bg-neutral-100 px-3 dark:bg-neutral-950">
       {timelineSlot &&
         activeConversationId &&
         activeInbox?.channel === "zaloAccount" &&
@@ -910,12 +924,40 @@ export function MessageList({
             onSelect={(id) =>
               highlightMessage({ id, conversationId: activeConversationId })
             }
+            previewFor={(id) => {
+              const index = rowIndexByMessage.get(id)
+              const message =
+                index === undefined
+                  ? undefined
+                  : rows[index]?.items.find((item) => item.id === id)
+              if (!message || message.deletedAt || zaloMessageLabel(message)) {
+                return
+              }
+              if (isZaloStickerMessage(message)) {
+                return t("zaloAccount.sticker")
+              }
+              if (
+                message.attachments?.some(
+                  ({ fileType }) => fileType === "image",
+                )
+              ) {
+                return t("fields.image.label")
+              }
+              if (message.attachments?.length) {
+                return t("messages.sentAttachments", {
+                  count: message.attachments.length,
+                })
+              }
+            }}
             revision={
-              messages.findLast(
-                (message) =>
-                  getZaloGroupEventLabel(message, true) ===
-                  "groupEvents.topicUpdated",
-              )?.id
+              messages.findLast((message) => {
+                const label = getZaloGroupEventLabel(message, true)
+                return (
+                  label === "groupEvents.topicUpdated" ||
+                  label === "groupEvents.messagePinned" ||
+                  label === "groupEvents.messageUnpinned"
+                )
+              })?.id
             }
             workspaceId={workspaceId}
           />
@@ -978,6 +1020,10 @@ export function MessageList({
                 groupStart: !(sameDay(previous) && sameSender(previous)),
                 groupEnd: !(sameDay(next) && sameSender(next)),
                 showDelivery: latestOutgoing === message,
+                shortTimestamp:
+                  lastAt && !Number.isNaN(lastAt.getTime())
+                    ? shortTimestampFormatter.format(lastAt)
+                    : undefined,
                 timestamp:
                   lastAt && !Number.isNaN(lastAt.getTime())
                     ? timestampFormatter.format(lastAt)
@@ -1010,7 +1056,7 @@ export function MessageList({
                 </time>
               )}
               {row.album ? (
-                <div className={presentation?.groupEnd ? "pb-2.5" : "pb-1"}>
+                <div className={presentation?.groupEnd ? "pb-2" : "pb-0.5"}>
                   <ZaloAlbumBubble
                     highlightedId={highlightedId}
                     items={row.items}
@@ -1026,8 +1072,8 @@ export function MessageList({
                 <div
                   className={cn(
                     !presentation && "pb-1.5",
-                    presentation?.groupEnd && "pb-2.5",
-                    presentation && !presentation.groupEnd && "pb-1",
+                    presentation?.groupEnd && "pb-2",
+                    presentation && !presentation.groupEnd && "pb-0.5",
                     highlightedId === message.id &&
                       "rounded-lg ring-2 ring-primary",
                   )}
