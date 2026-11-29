@@ -9,10 +9,24 @@ import httpx
 MCP_PROTOCOL = "2025-11-25"
 RESPONSE_LIMIT = 256_000
 EVENT_SEPARATOR = re.compile(rb"\r?\n\r?\n")
+TOOL_HTTP_ERROR = re.compile(r"^Error ([45][0-9]{2}):")
 
 
 class McpProtocolError(Exception):
     """An unavailable or malformed ChatWork MCP response."""
+
+
+def classify_tool_error(text):
+    # Tool error bodies may contain customer data or upstream credentials.
+    if match := TOOL_HTTP_ERROR.match(text):
+        return {"code": "builder_http_error", "http_status": int(match[1])}
+    if text.startswith("Unknown tool:"):
+        return {"code": "tool_not_found"}
+    if text.startswith("Request failed:"):
+        return {"code": "builder_connection_failed"}
+    if text.startswith("Request timed out"):
+        return {"code": "builder_timeout"}
+    return {"code": "mcp_tool_error"}
 
 
 async def read_rpc(response, expected_id):
@@ -172,7 +186,7 @@ class ChatWorkMcp:
                         raise McpProtocolError(
                             "ChatWork MCP did not return JSON"
                         ) from None
-                    payload = None
+                    payload = classify_tool_error(item["text"])
             return bool(result.get("isError")), payload
         finally:
             # Transport cleanup must not replace a successful tool outcome.

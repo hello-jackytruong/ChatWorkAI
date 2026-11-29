@@ -12,6 +12,7 @@ const NUMERIC_ID_PATTERN = /^\d+$/u
 const MAX_BARE_ID_LENGTH = 10
 const PREFIXED_IDENTIFIER_PATTERN = /^(id|email|phone):/u
 const TRAILING_COLON_PATTERN = /:$/u
+const TRAILING_SLASH_PATTERN = /\/$/u
 
 /**
  * Contact-facing tools accept a prefixed identifier (`id:123`,
@@ -305,7 +306,11 @@ export async function executeTool(
     }
   }
 
-  const url = `${tool.baseUrl}${path}${buildQueryString(queryParams)}`
+  const delegated = credentials.token?.startsWith("javis.")
+  // Builder's public spec can advertise HTTPS even when the private API is
+  // HTTP. A delegated bearer only goes to the configured API, never the spec's origin.
+  const baseUrl = delegated ? env.CHATBOTX_API_URL : tool.baseUrl
+  const url = `${baseUrl.replace(TRAILING_SLASH_PATTERN, "")}${path}${buildQueryString(queryParams)}`
   const sendBody =
     !NO_BODY_METHODS.has(tool.method) && tool.bodyParamNames.length > 0
 
@@ -322,6 +327,7 @@ export async function executeTool(
             : {}),
         },
         method: tool.method,
+        ...(delegated ? { redirect: "error" as const } : {}),
       },
       env.CHATBOTX_HTTP_TIMEOUT_MS,
     )

@@ -17,6 +17,7 @@ MCP_READ_TOOLS = {
     "count_contacts": "analytics_unique_contact_profiles_count",
     "count_inbound_contacts": "analytics_inbound_contacts_by_channel",
     "list_waiting_conversations": "analytics_waiting_conversations",
+    "list_recent_conversations": "conversations_list",
     "search_contacts": "contacts_list",
     "list_contact_messages": "contacts_list_messages",
     "list_tags": "tags_list",
@@ -151,7 +152,14 @@ def make_workspace_tools(
                 mcp_args = to_mcp_args(name, args)
                 failed, result = await mcp.call(MCP_READ_TOOLS[name], mcp_args)
                 if failed:
-                    result = {"error": "ChatWork MCP rejected this tool request."}
+                    result = {
+                        "error": "ChatWork MCP rejected this tool request.",
+                        **{
+                            key: result[key]
+                            for key in ("code", "http_status")
+                            if isinstance(result, dict) and key in result
+                        },
+                    }
                 else:
                     result = project_read_result(name, result)
                     status = "succeeded"
@@ -224,6 +232,10 @@ def make_workspace_tools(
     async def search_contacts(query: str, limit: int | None = None):
         """Find matching contact records. If several records match, ask which one the member means."""
         return await call("search_contacts", query=query, limit=limit)
+
+    async def list_recent_conversations(limit: int = 10):
+        """Inspect recent conversations and their last visible messages. The list is ordered by conversation activity and can include staff or bot replies. Identify the latest customer sender among messages actually inspected."""
+        return await call("list_recent_conversations", limit=limit)
 
     async def list_contact_messages(
         contact_id: str,
@@ -306,6 +318,7 @@ def make_workspace_tools(
         count_contacts,
         count_inbound_contacts,
         list_waiting_conversations,
+        list_recent_conversations,
         search_contacts,
         list_contact_messages,
         list_tags,
@@ -321,6 +334,8 @@ def make_workspace_tools(
 
 
 def to_mcp_args(name, args):
+    if name == "list_recent_conversations":
+        return {"view": "compact", "perPage": max(1, min(args["limit"], 20))}
     if name == "search_contacts":
         return {
             "keyword": args["query"],
@@ -344,6 +359,29 @@ def to_mcp_args(name, args):
 
 
 def project_read_result(name, result):
+    if name == "list_recent_conversations":
+        conversations = []
+        for item in result["data"]:
+            messages = item.get("messages") or []
+            if not messages:
+                continue
+            message = messages[0]
+            contact = item.get("contact") or {}
+            conversations.append(
+                {
+                    "id": item["id"],
+                    "contactName": contact.get("fullName"),
+                    "lastMessage": {
+                        key: message[key]
+                        for key in ("id", "createdAt", "senderType", "messageType")
+                        if key in message
+                    },
+                }
+            )
+        return {
+            "conversations": conversations,
+            "truncated": bool(result.get("nextCursor")),
+        }
     if name == "search_contacts":
         return {
             "contacts": [

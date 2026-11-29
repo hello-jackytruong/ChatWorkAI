@@ -330,6 +330,10 @@ checks the member, workspace, agent and operation again. Only Builder can
 sign these credentials. The internal messages tool handles date-range
 retrieval, which the existing MCP message operation does not expose.
 
+The MCP service sends delegated Javis calls to its configured
+`CHATBOTX_API_URL`, `http://builder:3000/api` in production Compose. Public
+OpenAPI origin settings such as `FORCE_PUBLIC_HTTPS` do not change this target.
+
 After all candidate services pass readiness, the deploy runs a callback probe
 from inside AgentOS before updating the active release pointer. The private
 Builder routes must return HTTP 401 for an unauthenticated empty JSON request
