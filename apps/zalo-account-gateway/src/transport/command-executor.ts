@@ -832,6 +832,7 @@ export class ZaloAccountCommandExecutor {
         ...poolCommand,
         accountPolicyEpoch: command.accountPolicyEpoch,
         groupPolicyEpoch: command.groupPolicyEpoch,
+        ...(command.aiRevision ? { aiRevision: command.aiRevision } : {}),
         groupId: command.groupId,
         message: command.message,
       })

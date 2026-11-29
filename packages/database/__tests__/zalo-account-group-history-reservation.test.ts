@@ -5,8 +5,10 @@ const m = vi.hoisted(() => ({
   payload: {} as Record<string, unknown>,
   writes: vi.fn(),
   findMessage: vi.fn(),
+  fillAlbum: vi.fn(),
   remove: vi.fn(),
   replayed: false,
+  published: false,
   select: vi.fn(),
 }))
 
@@ -43,6 +45,7 @@ vi.mock("../src/repositories/message", () => ({
   createMessageRepository: async () => ({
     createWithStableIdentity: m.writes,
     findById: m.findMessage,
+    fillZaloAccountAlbumExact: m.fillAlbum,
   }),
 }))
 vi.mock("../src/repositories/workspace", () => ({
@@ -92,6 +95,7 @@ const input = {
 beforeEach(() => {
   vi.resetAllMocks()
   m.replayed = false
+  m.published = false
   m.findMessage.mockResolvedValue(null)
   const account = { groupMessagingEnabled: true, groupPolicyEpoch: 1 }
   const group = {
@@ -106,14 +110,53 @@ beforeEach(() => {
     .mockResolvedValueOnce([group])
     .mockResolvedValueOnce([account])
     .mockResolvedValueOnce([group])
-    .mockImplementationOnce(async () => [
-      m.replayed
-        ? {
+    .mockImplementationOnce(() => {
+      if (m.published) {
+        return [
+          {
             ...m.payload,
-            payload: { historyImported: true, historyReplayed: true },
-          }
-        : m.payload,
-    ])
+            messageId: "live",
+            publishedAt: new Date(),
+            persistedAt: new Date(),
+            payload: null,
+          },
+        ]
+      }
+      return [
+        m.replayed
+          ? {
+              ...m.payload,
+              payload: { historyImported: true, historyReplayed: true },
+            }
+          : m.payload,
+      ]
+    })
+})
+
+it("enriches a published group photo with explicit album evidence from a history replay", async () => {
+  m.published = true
+  const album = { layoutId: "native", index: 5, itemCount: 6 }
+  const message = {
+    ...input.message,
+    msgType: "chat.photo",
+    album,
+    attachments: [
+      { kind: "image" as const, url: "https://example.test/photo.jpg" },
+    ],
+  }
+  await expect(
+    zaloAccountGroupInboxRepository.persist({ ...input, message }),
+  ).resolves.toMatchObject({ isNew: false, historyResult: "existing" })
+  expect(m.fillAlbum).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: input.workspaceId,
+    conversationId: input.conversationId,
+    contactInboxId: input.contactInboxId,
+    sourceId: "za:a:group:provider-group:42",
+    id: "live",
+    createdAt: new Date(input.message.timestampMs),
+    album,
+  })
+  expect(m.writes).not.toHaveBeenCalled()
 })
 
 it("releases a fresh quiet reservation if no primary could begin the shard write", async () => {

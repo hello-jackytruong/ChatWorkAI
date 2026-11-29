@@ -3,6 +3,7 @@ import {
   distributedLock as redisDistributedLock,
   withCache,
 } from "@chatbotx.io/redis"
+import type { ZaloAccountAlbum } from "@chatbotx.io/sdk"
 import {
   and,
   desc,
@@ -2135,6 +2136,51 @@ export class ShardedMessageRepository implements IMessageRepository {
       eq(messageModel.id, input.id),
       matchesCreatedAt(messageModel.createdAt, input.createdAt),
     )
+  }
+
+  async fillZaloAccountAlbumExact(
+    input: ZaloAccountExactTarget & { album: ZaloAccountAlbum },
+  ): Promise<MessageModel | null> {
+    const primary = await this.shardManager.getShardForWrite(input.workspaceId)
+    const update = async (client: MessageShardDatabaseClient) => {
+      const [row] = await client
+        .update(messageModel)
+        .set({
+          contentAttributes: sql`jsonb_set(COALESCE(${messageModel.contentAttributes}, '{}'::jsonb), '{zaloAccount}', COALESCE(${messageModel.contentAttributes}->'zaloAccount', '{}'::jsonb) || jsonb_build_object('album', ${JSON.stringify(input.album)}::jsonb), true)`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            this.zaloAccountExactWhere(input),
+            sql`${messageModel.contentAttributes} #> '{zaloAccount,album}' IS NULL`,
+            sql`(SELECT array_agg(${attachmentModel.fileType}::text)
+              FROM ${attachmentModel}
+              WHERE ${attachmentModel.workspaceId} = ${messageModel.workspaceId}
+                AND ${attachmentModel.messageId} = ${messageModel.id}
+                AND ${attachmentModel.messageCreatedAt} = ${messageModel.createdAt}) = ARRAY['image']`,
+          ),
+        )
+        .returning()
+      return (row as MessageModel | undefined) ?? null
+    }
+    const current = await update(primary)
+    if (current) {
+      return current
+    }
+    const ranges = await this.getShardsForRange(
+      input.createdAt,
+      input.createdAt,
+    )
+    for (const range of ranges) {
+      const client = await this.shardManager.getShardClient(range.shard)
+      if (client !== primary) {
+        const historical = await update(client)
+        if (historical) {
+          return historical
+        }
+      }
+    }
+    return null
   }
 
   async applyZaloAccountLifecycleExact(

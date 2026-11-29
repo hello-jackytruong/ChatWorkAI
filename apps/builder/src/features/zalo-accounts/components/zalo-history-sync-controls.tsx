@@ -3,7 +3,7 @@
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslations } from "next-intl"
-import { useEffect, useId, useRef } from "react"
+import { type ReactNode, useEffect, useId, useRef } from "react"
 import {
   getZaloHistorySyncStatusAction,
   resumeZaloHistorySyncAction,
@@ -18,16 +18,91 @@ type HistoryTarget = {
   | { conversationId?: undefined; contactInboxId?: undefined }
 )
 
-function issueLabel(error: string) {
+type HistoryStatus = NonNullable<
+  NonNullable<
+    Awaited<ReturnType<typeof getZaloHistorySyncStatusAction>>
+  >["data"]
+>
+type HistoryRun = NonNullable<HistoryStatus["run"]>
+
+function issueLabel(error: string | undefined) {
   switch (error) {
+    case "busy":
+      return "busy"
+    case "interrupted":
+      return "interrupted"
+    case "invalid_provider_page":
+      return "invalidProviderPage"
     case "page_limit":
       return "pageLimit"
-    case "repeated_page":
+    case "persistence_incomplete":
+      return "persistenceIncomplete"
+    case "provider_unavailable":
+      return "providerUnavailable"
     case "repeated_cursor":
+      return "repeatedCursor"
+    case "repeated_page":
       return "repeatedPage"
+    case "socket_changed":
+      return "socketChanged"
+    case "timeout":
+      return "timeout"
     default:
-      return "issue"
+      return "reasonUnknown"
   }
+}
+
+function HistoryResult({
+  title,
+  run,
+  groupCatchup = false,
+  action,
+}: {
+  title: string
+  run: HistoryRun
+  groupCatchup?: boolean
+  action?: ReactNode
+}) {
+  const t = useTranslations("zaloAccount.historySync")
+  const emptyCatchup =
+    groupCatchup && run.status === "complete" && run.pages === 0
+  const emptyPage =
+    run.status === "complete" && run.pages > 0 && run.messages === 0
+  const stateLabel = {
+    pending: "pending",
+    running: "running",
+    partial: "partial",
+    complete: "complete",
+    failed: "failed",
+  } as const
+  let label = t(stateLabel[run.status])
+  if (emptyCatchup) {
+    label = t("noEligibleGroups")
+  } else if (emptyPage) {
+    label = t("emptyPage")
+  }
+  return (
+    <div className="space-y-1" role="status">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="font-medium">{title}</h4>
+        {action}
+      </div>
+      <p className="text-muted-foreground text-xs">{label}</p>
+      <p className="text-muted-foreground text-xs">
+        {t("counts", {
+          pages: run.pages,
+          messages: run.messages,
+          media: run.mediaQueued,
+          skipped: run.skipped,
+        })}
+      </p>
+      {(run.error || run.status === "failed") && (
+        <p className="text-muted-foreground text-xs">
+          {t(issueLabel(run.error))}
+        </p>
+      )}
+    </div>
+  )
 }
 
 function stillSyncing(status: string | undefined) {
@@ -144,13 +219,6 @@ function HistorySync({
     queryClient,
     workspaceId,
   ])
-  const stateLabel = {
-    pending: "pending",
-    running: "running",
-    partial: "partial",
-    complete: "complete",
-    failed: "failed",
-  } as const
   const apply = () => {
     if (sending.current) {
       return
@@ -162,6 +230,21 @@ function HistorySync({
     }
     change.mutate(attempt.current)
   }
+  const action = query.data?.enabled &&
+    !query.isError &&
+    !stillSyncing(run?.status) && (
+      <Button
+        disabled={change.isPending}
+        onClick={apply}
+        size="sm"
+        type="button"
+        variant="secondary"
+      >
+        {run?.canResume
+          ? t(run.status === "failed" ? "retry" : "resume")
+          : t("start")}
+      </Button>
+    )
   return (
     <section
       aria-labelledby={heading}
@@ -171,19 +254,7 @@ function HistorySync({
         <h3 className="font-medium" id={heading}>
           {t("title")}
         </h3>
-        {query.data?.enabled && !stillSyncing(run?.status) && (
-          <Button
-            disabled={change.isPending}
-            onClick={apply}
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            {run?.canResume
-              ? t(run.status === "failed" ? "retry" : "resume")
-              : t("start")}
-          </Button>
-        )}
+        {!run && action}
       </div>
       <p className="text-muted-foreground text-xs">
         {conversationId ? t("conversationScope") : t("accountScope")}
@@ -210,39 +281,19 @@ function HistorySync({
           {t("requestError")}
         </p>
       )}
-      {groupCatchup && (
-        <div className="space-y-1" role="status">
-          <p>{t("groupCatchup")}</p>
-          <p className="text-muted-foreground text-xs">
-            {t(stateLabel[groupCatchup.status])}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {t("counts", {
-              pages: groupCatchup.pages,
-              messages: groupCatchup.messages,
-              media: groupCatchup.mediaQueued,
-              skipped: groupCatchup.skipped,
-            })}
-          </p>
-        </div>
-      )}
       {run && (
-        <div className="space-y-1" role="status">
-          <p>{t(stateLabel[run.status])}</p>
-          <p className="text-muted-foreground text-xs">
-            {t("counts", {
-              pages: run.pages,
-              messages: run.messages,
-              media: run.mediaQueued,
-              skipped: run.skipped,
-            })}
-          </p>
-          {run.error && run.status !== "failed" && (
-            <p className="text-muted-foreground text-xs">
-              {t(issueLabel(run.error))}
-            </p>
-          )}
-        </div>
+        <HistoryResult
+          action={action}
+          run={run}
+          title={t(conversationId ? "conversationHistory" : "directHistory")}
+        />
+      )}
+      {groupCatchup && (
+        <HistoryResult
+          groupCatchup
+          run={groupCatchup}
+          title={t("groupCatchup")}
+        />
       )}
     </section>
   )

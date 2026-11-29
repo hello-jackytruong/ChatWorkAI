@@ -1,5 +1,8 @@
 import { encryptUtils } from "@chatbotx.io/encryption"
-import type { ZaloAccountCommandEnvelope } from "@chatbotx.io/sdk"
+import {
+  type ZaloAccountCommandEnvelope,
+  zaloAccountTransportKeys,
+} from "@chatbotx.io/sdk"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ZaloAccountCommandTransport } from "../src/zalo-account/transport.service"
 
@@ -32,6 +35,29 @@ describe("ZaloAccountCommandTransport", () => {
     outcome: "confirmed",
     profileQr: { imageUrl: "https://qr.zalo.me/test-result?token=fixture" },
   }
+
+  it("reports the history command deadline without treating it as a provider rejection", async () => {
+    const leaseKey = zaloAccountTransportKeys.lease({
+      workspaceId: "w",
+      runtime: { kind: "account", id: "a" },
+    })
+    redis.get.mockImplementation(async (key) =>
+      key === leaseKey ? "owner-1:9" : null,
+    )
+
+    await expect(
+      transport.historyPageAndWait({
+        commandId: "history-1",
+        workspaceId: "w",
+        accountId: "a",
+        inboxId: "i",
+        history: { threadType: "user" },
+        ttlMs: 5000,
+        waitTimeoutMs: 1,
+      }),
+    ).resolves.toMatchObject({ status: "failed", error: "history_timeout" })
+    expect(redis.eval).toHaveBeenCalledOnce()
+  })
 
   it("decrypts a native result only under the exact command and account scope", async () => {
     const aad = JSON.stringify([

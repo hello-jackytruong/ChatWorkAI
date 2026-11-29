@@ -1,4 +1,7 @@
-import { zaloAccountRuntimeStatusSchema } from "@chatbotx.io/sdk"
+import {
+  zaloAccountGroupAiModeSchema,
+  zaloAccountRuntimeStatusSchema,
+} from "@chatbotx.io/sdk"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 
@@ -31,6 +34,7 @@ export const zaloAccountGroupResource = z
     sendEnabled: z.boolean(),
     receiveEnabled: z.boolean(),
     automationMode: z.enum(["disabled", "mentionOnly", "all"]),
+    aiMode: zaloAccountGroupAiModeSchema.optional(),
     contactInboxId: z.string().nullable(),
     conversationId: z.string().nullable(),
     accessible: z.boolean(),

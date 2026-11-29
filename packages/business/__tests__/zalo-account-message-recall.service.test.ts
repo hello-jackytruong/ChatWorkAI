@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   media: vi.fn(),
   bindMediaAliases: vi.fn(),
   createStable: vi.fn(),
+  fillAlbum: vi.fn(),
   locate: vi.fn(),
   observed: vi.fn(),
   lock: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
   createMessageRepository: async () => ({
     reconcileOutgoingSourceId: m.reconcile,
     createWithStableIdentity: m.createStable,
+    fillZaloAccountAlbumExact: m.fillAlbum,
     locateZaloAccountTarget: m.locate,
     findById: m.message,
     applyZaloAccountLifecycleExact: m.exact,
@@ -210,6 +212,41 @@ describe("quiet direct history identity", () => {
     ).resolves.toEqual({
       status: "existing",
       message: existing,
+    })
+    expect(m.createStable).not.toHaveBeenCalled()
+  })
+
+  it("fills only the confirmed album metadata on the existing photo during history replay", async () => {
+    const existing = {
+      ...historical,
+      id: "live",
+      contentAttributes: { zaloAccount: { historyImported: false } },
+      attachments: [{ ...attachment, fileType: "image" }],
+    }
+    const album = { layoutId: "native", index: 5, itemCount: 6 }
+    const patched = {
+      ...existing,
+      contentAttributes: { zaloAccount: { historyImported: false, album } },
+    }
+    m.locate.mockResolvedValueOnce({ message: existing, complete: true })
+    m.fillAlbum.mockResolvedValueOnce(patched)
+    await expect(
+      service.persistHistoryOriginal({
+        ...importInput(),
+        message: {
+          ...historical,
+          contentAttributes: { zaloAccount: { album } },
+        },
+      }),
+    ).resolves.toEqual({ status: "existing", message: patched })
+    expect(m.fillAlbum).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: historical.workspaceId,
+      conversationId: historical.conversationId,
+      contactInboxId: historical.contactInboxId,
+      sourceId: historical.sourceId,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      album,
     })
     expect(m.createStable).not.toHaveBeenCalled()
   })

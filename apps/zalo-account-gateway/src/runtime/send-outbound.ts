@@ -100,9 +100,10 @@ const quoteOf = (quote: NonNullable<ZaloAccountOutboundMessage["quote"]>) => ({
 const sendParts = async (
   parts: SendPart[],
   beforeDispatch?: () => Promise<void>,
+  expectedFinalPartCount?: number,
 ): Promise<ProviderSendResult> => {
   const confirmed: string[] = []
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     let dispatched = false
     try {
       await beforeDispatch?.()
@@ -113,7 +114,17 @@ const sendParts = async (
           "Zalo Account provider acknowledgement has no message ID",
         )
       }
-      confirmed.push(...ids)
+      const distinctIds = [...new Set(ids)].filter(
+        (id) => !confirmed.includes(id),
+      )
+      confirmed.push(...distinctIds)
+      if (
+        expectedFinalPartCount !== undefined &&
+        index === parts.length - 1 &&
+        distinctIds.length !== expectedFinalPartCount
+      ) {
+        throw new Error("Zalo Account provider acknowledgement is incomplete")
+      }
     } catch (error) {
       if (!confirmed.length) {
         throw error
@@ -121,12 +132,12 @@ const sendParts = async (
       return {
         delivery: "partial",
         remainingUnknown: dispatched,
-        messageIds: [...new Set(confirmed)],
+        messageIds: confirmed,
         sentCount: confirmed.length,
       }
     }
   }
-  return { messageIds: [...new Set(confirmed)], sentCount: confirmed.length }
+  return { messageIds: confirmed, sentCount: confirmed.length }
 }
 
 const prepareAttachments = async (
@@ -254,16 +265,33 @@ export const sendOutbound = async (
         "Zalo Account replies with an attachment require a caption",
       )
     }
+    const attachmentPayload = {
+      msg: "",
+      ...(format.urgency === undefined ? {} : { urgency: format.urgency }),
+    }
+    if (
+      !quote &&
+      attachments.length > 1 &&
+      attachments.every(({ filename }) => CAPTION_IMAGE.test(filename))
+    ) {
+      // The provider creates an album only when given the photos together.
+      // Confirm the separate caption before dispatching the native photo batch.
+      return await sendParts(
+        [
+          ...(msg ? [sendMessage(payload)] : []),
+          sendMessage({ ...attachmentPayload, attachments }),
+        ],
+        beforeDispatch,
+        attachments.length,
+      )
+    }
     return await sendParts(
       [
         ...(msg ? [sendMessage(payload)] : []),
         ...attachments.map((attachment) =>
           sendMessage({
-            msg: "",
+            ...attachmentPayload,
             attachments: [attachment],
-            ...(format.urgency === undefined
-              ? {}
-              : { urgency: format.urgency }),
           }),
         ),
       ],

@@ -116,6 +116,7 @@ import { ZaloRichCard } from "./zalo-rich-card"
 import { ZaloRichClip } from "./zalo-rich-clip"
 import {
   type ZaloInboxPresentation,
+  ZaloMessageTime,
   ZaloSenderAvatar,
   ZaloSenderName,
 } from "./zalo-sender"
@@ -217,7 +218,9 @@ export const MessageItem = (props: MessageItemProps) => {
   )
 
   const variants: Record<"left" | "right" | "full", string> = {
-    left: "px-4 py-3 rounded-xl bg-secondary",
+    left: guestDisplay
+      ? "px-4 py-3 rounded-xl bg-secondary"
+      : "rounded-xl border bg-card px-4 py-3 text-card-foreground",
     right: "px-4 py-3 rounded-xl bg-primary text-primary-foreground",
     full: "text-center w-full text-muted-foreground",
   }
@@ -346,13 +349,11 @@ export const MessageItem = (props: MessageItemProps) => {
       displayAttachments?.some(({ fileType }) => fileType === "image"),
   )
   const groupedTimestamp = presentation?.timestamp && variant !== "full" && (
-    <time
-      className={cn("text-muted-foreground text-xs", zaloBubbleDetailsClass)}
-      dateTime={createdAt.toISOString()}
-      suppressHydrationWarning
-    >
-      {presentation.timestamp}
-    </time>
+    <ZaloMessageTime
+      createdAt={createdAt}
+      direction={variant}
+      presentation={presentation}
+    />
   )
   const quotePreview = !isDeleted && (
     <>
@@ -430,17 +431,19 @@ export const MessageItem = (props: MessageItemProps) => {
       )}
       <div
         className={cn(
-          "flex min-w-0 max-w-[70%] flex-col gap-1",
+          "relative flex min-w-0 max-w-[70%] flex-col gap-1",
           !presentation && "min-h-11",
           variant === "full" && "mx-auto",
         )}
       >
-        {presentation?.sender && (
-          <ZaloSenderName
-            profileScope={props.zaloGroupProfileScope}
-            sender={presentation.sender}
-          />
-        )}
+        {presentation?.sender &&
+          presentation.groupStart &&
+          presentation.sender.isGroup && (
+            <ZaloSenderName
+              profileScope={props.zaloGroupProfileScope}
+              sender={presentation.sender}
+            />
+          )}
         {storyReply && <StoryReplyContext story={storyReply.story} />}
         {props.zaloGroup && !isDeleted && (
           <ZaloGroupMessageContext
@@ -505,6 +508,7 @@ export const MessageItem = (props: MessageItemProps) => {
                   className={cn(
                     "flex flex-col gap-1 text-sm",
                     isPartnerEcho ? variants.left : variants[variant],
+                    presentation && variant !== "full" && "px-3 py-2",
                     isDeleted && "opacity-50",
                   )}
                 >
@@ -607,9 +611,14 @@ export const MessageItem = (props: MessageItemProps) => {
         {!zaloPhotoSurface && groupedTimestamp}
       </div>
 
-      <div className="flex">
+      <div className={cn("flex", presentation && "items-center")}>
         {!guestDisplay && props.renderZaloActions && (
-          <div className={cn("flex", presentation && zaloBubbleDetailsClass)}>
+          <div
+            className={cn(
+              "inline-flex items-center",
+              presentation && zaloBubbleDetailsClass,
+            )}
+          >
             {props.renderZaloActions(message)}
           </div>
         )}

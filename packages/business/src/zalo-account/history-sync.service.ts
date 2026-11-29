@@ -656,6 +656,12 @@ async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
     ...run,
     status: targets.length > AUTO_GROUP_LIMIT ? "partial" : "complete",
   }
+  const socketIsCurrent = async () => {
+    const current =
+      await integrationZaloAccountRepository.findConnectedRuntimeOrder(ref)
+    return isCurrentSocket(current?.runtime ?? undefined, automatic)
+  }
+  let stopped = false
   for (const { conversationId, contactInboxId } of targets.slice(
     0,
     AUTO_GROUP_LIMIT,
@@ -668,10 +674,9 @@ async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
       }
       continue
     }
-    const current =
-      await integrationZaloAccountRepository.findConnectedRuntimeOrder(ref)
-    if (!isCurrentSocket(current?.runtime ?? undefined, automatic)) {
+    if (!(await socketIsCurrent())) {
       checkpoint = failedPage(checkpoint, "socket_changed")
+      stopped = true
       break
     }
     let binding: Binding
@@ -698,6 +703,11 @@ async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
       scope: binding.scope,
       pageRequestId: conversationId,
     })
+    if (group.pages > 0 && !(await socketIsCurrent())) {
+      checkpoint = failedPage(checkpoint, "socket_changed")
+      stopped = true
+      break
+    }
     checkpoint = {
       ...checkpoint,
       pages: checkpoint.pages + group.pages,
@@ -707,12 +717,15 @@ async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
       status: group.status === "complete" ? checkpoint.status : "partial",
       error: group.error ?? checkpoint.error,
     }
-    if (group.error) {
+    // An accepted group page can still have more history beyond its window.
+    // The provider cannot paginate that group, but the remaining groups can run.
+    if (group.error && !(group.error === "page_limit" && group.pages > 0)) {
+      stopped = true
       break
     }
   }
   const nextOffset = offset + AUTO_GROUP_LIMIT
-  if (!checkpoint.error) {
+  if (!stopped) {
     checkpoint.cursor =
       targets.length > AUTO_GROUP_LIMIT && nextOffset <= AUTO_GROUP_MAX_OFFSET
         ? String(nextOffset)
@@ -725,7 +738,8 @@ async function catchUpGroups(input: Request & { automatic: AutomaticSocket }) {
         ? {
             ...(isCurrentSocket(runtime, automatic)
               ? checkpoint
-              : failedPage(run, "socket_changed")),
+              : failedPage(checkpoint, "socket_changed")),
+            canResume: false,
             claimId: undefined,
             pageRequestId: undefined,
             updatedAt: new Date().toISOString(),
@@ -760,7 +774,9 @@ export const zaloAccountHistorySyncService = {
     const { latest, scope, groupCatchup } = await resolveBinding(input, false)
     return {
       run: latest && sameScope(latest.scope, scope) ? project(latest) : null,
-      groupCatchup: groupCatchup ? project(groupCatchup) : null,
+      groupCatchup: groupCatchup
+        ? { ...project(groupCatchup), canResume: false }
+        : null,
     }
   },
   async status(input: ScopeInput) {

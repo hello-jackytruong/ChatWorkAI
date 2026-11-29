@@ -5,6 +5,8 @@ import {
   AvatarFallback,
   AvatarImage,
 } from "@chatbotx.io/ui/components/ui/avatar"
+import { cn } from "@chatbotx.io/ui/lib/utils"
+import { format } from "date-fns"
 import type { ZaloProfileTarget } from "@/features/zalo-accounts/components/zalo-profile-details"
 import { zaloBubbleDetailsClass } from "./message-bubble"
 import { ZaloMemberIdentity } from "./zalo-member-identity"
@@ -22,6 +24,7 @@ export type ZaloInboxPresentation = {
   groupStart: boolean
   groupEnd: boolean
   showDelivery: boolean
+  shortTimestamp?: string
   timestamp?: string
 }
 
@@ -73,9 +76,7 @@ export function ZaloSenderName({
   profileScope?: ProfileScope
 }) {
   return (
-    <span
-      className={`wrap-anywhere text-muted-foreground text-xs ${zaloBubbleDetailsClass}`}
-    >
+    <span className="wrap-anywhere text-muted-foreground text-xs">
       {sender.isGroup ? (
         <ZaloMemberIdentity
           name={sender.name}
@@ -88,5 +89,42 @@ export function ZaloSenderName({
         sender.name
       )}
     </span>
+  )
+}
+
+export function ZaloMessageTime({
+  createdAt,
+  direction,
+  presentation,
+}: {
+  createdAt: Date
+  direction: "left" | "right"
+  presentation: ZaloInboxPresentation
+}) {
+  const messageDetails = [presentation.sender?.name, presentation.timestamp]
+    .filter(Boolean)
+    .join(" · ")
+  return (
+    <time
+      className={cn(
+        "whitespace-nowrap text-muted-foreground text-xs",
+        !presentation.groupEnd && "absolute inset-x-0 top-full z-10",
+      )}
+      dateTime={createdAt.toISOString()}
+      suppressHydrationWarning
+    >
+      {presentation.groupEnd &&
+        (presentation.shortTimestamp ?? format(createdAt, "HH:mm"))}
+      <span
+        className={cn(
+          "pointer-events-none absolute z-10 max-w-[min(18rem,70vw)] truncate rounded border bg-popover px-1.5 py-0.5",
+          direction === "right" ? "end-0" : "start-0",
+          zaloBubbleDetailsClass,
+          "pointer-coarse:hidden",
+        )}
+      >
+        {messageDetails}
+      </span>
+    </time>
   )
 }

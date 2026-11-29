@@ -539,7 +539,7 @@ function ZaloAccountDetails({
           gatewayAvailable={
             status?.gatewayAvailable ?? account.gatewayAvailable
           }
-          socketOpen={status?.runtime?.socketOpen ?? account.socketOpen}
+          socketOpen={status ? status.runtime?.socketOpen : account.socketOpen}
           status={connectionStatus}
           unavailable={query.isError && connectionStatus === "connected"}
         />

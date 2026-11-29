@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  allowsGroupAi,
   allowsGroupAutomation,
   isAllowedGroupAutomationStep,
   isAllowedGroupFlow,
@@ -95,5 +96,41 @@ describe("group automation admission", () => {
     ]) {
       expect(isAllowedGroupAutomationStep(step)).toBe(false)
     }
+  })
+})
+
+describe("group AI admission", () => {
+  const base = {
+    accountEnabled: true,
+    accessible: true,
+    receiveEnabled: true,
+    sendEnabled: true,
+    self: false,
+    senderId: "member",
+    accountUid: "connected-account",
+    mentions: [{ uid: "connected-account" }],
+    text: "Are you open?",
+  }
+
+  it("requires an explicit opt-in and honors exact mentions independently of keyword settings", () => {
+    expect(allowsGroupAi(base)).toBe(false)
+    expect(allowsGroupAi({ ...base, mode: "disabled" })).toBe(false)
+    expect(allowsGroupAi({ ...base, mode: "mentionOnly" })).toBe(true)
+    expect(
+      allowsGroupAi({
+        ...base,
+        mode: "mentionOnly",
+        mentions: [{ uid: "-1" }],
+      }),
+    ).toBe(false)
+    expect(allowsGroupAi({ ...base, mode: "all", mentions: [] })).toBe(true)
+    expect(allowsGroupAi({ ...base, mode: "all", sendEnabled: false })).toBe(
+      false,
+    )
+    expect(allowsGroupAi({ ...base, mode: "all", self: true })).toBe(false)
+    expect(
+      allowsGroupAi({ ...base, mode: "all", senderId: "connected-account" }),
+    ).toBe(false)
+    expect(allowsGroupAi({ ...base, mode: "all", text: " " })).toBe(false)
   })
 })

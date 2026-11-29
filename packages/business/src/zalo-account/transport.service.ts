@@ -212,7 +212,14 @@ export class ZaloAccountCommandTransport {
         zaloAccountTransportKeys.ownerMailbox(lease.ownerId),
         command,
       )
-      outcome = await this.waitForCommandStatus(commandId, input.waitTimeoutMs)
+      outcome = await this.waitForCommandStatus(
+        commandId,
+        input.waitTimeoutMs,
+        {
+          status: "failed",
+          error: "history_timeout",
+        },
+      )
     }
     if (!(await this.historyLeaseIsCurrent({ ...input, lease }))) {
       return { status: "rejected_stale" as const }
@@ -350,6 +357,7 @@ export class ZaloAccountCommandTransport {
   private async waitForCommandStatus(
     commandId: string,
     waitTimeoutMs: number,
+    deadlineResult: ZaloAccountCommandResult = { status: "unknown" },
   ): Promise<ZaloAccountCommandResult> {
     const deadline = Date.now() + waitTimeoutMs
     while (Date.now() < deadline) {
@@ -359,7 +367,7 @@ export class ZaloAccountCommandTransport {
       }
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    return { status: "unknown" }
+    return deadlineResult
   }
 
   private async readCommandStatus(
@@ -657,6 +665,7 @@ export class ZaloAccountCommandTransport {
       groupId: string
       accountPolicyEpoch: number
       groupPolicyEpoch: number
+      aiRevision?: string
       message: ZaloAccountOutboundMessage
       waitTimeoutMs: number
     },
@@ -671,6 +680,7 @@ export class ZaloAccountCommandTransport {
       kind: "send_group",
       accountPolicyEpoch: input.accountPolicyEpoch,
       groupPolicyEpoch: input.groupPolicyEpoch,
+      aiRevision: input.aiRevision,
       route: {
         kind: "account",
         workspaceId: input.workspaceId,
@@ -1052,6 +1062,7 @@ export class ZaloAccountCommandTransport {
     groupId?: string
     accountPolicyEpoch?: number
     groupPolicyEpoch?: number
+    aiRevision?: string
     expectedVersion?: number
     expectedHash?: string
     labelData?: ZaloAccountLabel[]
@@ -1088,6 +1099,7 @@ export class ZaloAccountCommandTransport {
       ...(input.groupPolicyEpoch === undefined
         ? {}
         : { groupPolicyEpoch: input.groupPolicyEpoch }),
+      ...(input.aiRevision ? { aiRevision: input.aiRevision } : {}),
       ...(input.expectedVersion === undefined
         ? {}
         : { expectedVersion: input.expectedVersion }),

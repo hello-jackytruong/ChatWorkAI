@@ -68,7 +68,11 @@ const render = (
     root.render(
       <ZaloAlbumBubble
         items={items}
-        renderActions={(item) => <button type="button">{item.id}</button>}
+        renderActions={(item, onReply) => (
+          <button onClick={onReply} type="button">
+            {item.id}
+          </button>
+        )}
         saveImages={saveImages}
       />,
     )
@@ -197,6 +201,23 @@ describe("Zalo Inbox image gallery", () => {
     ])
   })
 
+  test("recovers the insertion order of composer photos fetched out of order", () => {
+    const photoIds = Array.from({ length: 6 }, (_, index) =>
+      String(1_250_000_000_000_000 + index),
+    )
+    render([
+      {
+        ...message("composer-album", [...photoIds].reverse().map(image)),
+        messageType: "outgoing",
+      },
+    ])
+    expect(
+      Array.from(container.querySelectorAll("[data-attachment-id]")).map(
+        (element) => element.getAttribute("data-attachment-id"),
+      ),
+    ).toEqual(photoIds)
+  })
+
   test("uses the thumbnail of a tall single image without fetching the original", () => {
     const tall = { ...image("tall"), width: 120, height: 1000 }
     render([
@@ -234,16 +255,30 @@ describe("Zalo Inbox image gallery", () => {
       [message("batch", [image("first"), image("second"), image("third")])],
       save,
     )
+    expect(container.textContent).not.toContain("mediaLibrary.savePhoto")
+    expect(container.textContent).not.toContain("mediaLibrary.saveAllPhotos")
+    expect(container.textContent).not.toContain("mediaLibrary.selectPhotos")
+    expect(save).not.toHaveBeenCalled()
+    act(() => tile("first")?.click())
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
     const clickButton = async (text: string) => {
-      const button = Array.from(container.querySelectorAll("button")).find(
+      const button = Array.from(dialog?.querySelectorAll("button") ?? []).find(
         (item) => item.textContent === text,
       )
       expect(button).toBeDefined()
       await act(async () => button?.click())
     }
     await clickButton("mediaLibrary.selectPhotos")
-    act(() => tile("first")?.click())
-    act(() => tile("second")?.click())
+    await clickButton("mediaLibrary.select")
+    act(() => {
+      dialog
+        ?.querySelector<HTMLButtonElement>(
+          '[aria-label="miniApps.view.nextImage"]',
+        )
+        ?.click()
+    })
+    await clickButton("mediaLibrary.select")
     await clickButton("mediaLibrary.saveSelectedPhotos")
     await clickButton("mediaLibrary.retryFailedPhotos")
     await clickButton("actions.cancel")
@@ -258,6 +293,42 @@ describe("Zalo Inbox image gallery", () => {
         .flatMap(([targets]) => targets)
         .every(({ messageId }) => messageId === "batch"),
     ).toBe(true)
+  })
+
+  test("opens the fifth photo and keeps its message actions and attachment identity when the original is saved", () => {
+    const photos = Array.from({ length: 6 }, (_, index) =>
+      message(`photo-${index + 1}`),
+    )
+    render(photos)
+    act(() => tile("photo-5")?.click())
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(
+      dialog?.querySelector(`img[src="${assetUrl("photo-5")}"]`),
+    ).not.toBeNull()
+    expect(
+      Array.from(dialog?.querySelectorAll("button") ?? []).some(
+        (button) => button.textContent === "photo-5",
+      ),
+    ).toBe(true)
+    expect(dialog?.textContent).toContain("5 / 6")
+
+    const archived = photos.map((photo) => ({
+      ...photo,
+      attachments: photo.attachments?.map((attachment) => ({
+        ...attachment,
+        url: assetUrl(`archived-${attachment.id}`),
+      })),
+    })) as MessageResourceWithRelations[]
+    render(archived)
+    expect(
+      dialog?.querySelector(`img[src="${assetUrl("archived-photo-5")}"]`),
+    ).not.toBeNull()
+    expect(dialog?.textContent).toContain("5 / 6")
+    const reply = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+      (button) => button.textContent === "photo-5",
+    )
+    act(() => reply?.click())
+    expect(document.querySelector('[role="dialog"][data-open]')).toBeNull()
   })
 
   test("closes the selected image viewer when its message is recalled", () => {

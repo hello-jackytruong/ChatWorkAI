@@ -195,7 +195,7 @@ export function ConversationFilter({
       >
         <div
           className={
-            isZaloAccount ? "flex flex-col gap-3" : "flex flex-col gap-4"
+            isZaloAccount ? "grid grid-cols-1 gap-3" : "flex flex-col gap-4"
           }
         >
           <SelectField
@@ -237,8 +237,8 @@ export function ConversationFilter({
 
           {isZaloAccount ? (
             <>
-              <details className="rounded-md border px-2.5 py-2">
-                <summary className="cursor-pointer font-medium text-sm">
+              <details className="rounded-md border bg-muted/40 px-3 py-2">
+                <summary className="cursor-pointer rounded-sm font-medium text-sm focus-visible:outline-2 focus-visible:outline-ring">
                   {t("actions.more")}
                 </summary>
                 <div className="mt-3 flex flex-col gap-3">
@@ -247,7 +247,7 @@ export function ConversationFilter({
                 </div>
               </details>
               <Button
-                className="self-end"
+                className="justify-self-end"
                 onClick={() => {
                   setValue("channel", "omnichannel")
                   setValue("zaloConversationKind", undefined)

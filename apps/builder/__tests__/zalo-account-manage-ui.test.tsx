@@ -74,6 +74,7 @@ vi.mock(
   () => ({
     getZaloAccountOperationsAction: mocks.operations,
     getZaloAccountStatusAction: mocks.status,
+    syncZaloAccountFriendsAction: vi.fn(),
   }),
 )
 vi.mock("../src/features/zalo-accounts/actions/history-sync.action", () => ({
@@ -121,9 +122,33 @@ vi.mock(
     ZaloAccountConnect: ({ children }: { children: ReactNode }) => children,
   }),
 )
-vi.mock("../src/features/zalo-accounts/components/zalo-account-groups", () => ({
-  ZaloAccountGroups: () => <div>Account group configuration</div>,
+vi.mock(
+  "../src/features/zalo-accounts/actions/send-group-message.action",
+  () => ({
+    sendZaloAccountGroupMessageAction: vi.fn(),
+  }),
+)
+vi.mock("../src/features/zalo-accounts/actions/sync-groups.action", () => ({
+  syncZaloAccountGroupsAction: vi.fn(),
 }))
+vi.mock(
+  "../src/features/zalo-accounts/actions/update-group-policy.action",
+  () => ({
+    updateZaloAccountGroupPolicyAction: vi.fn(),
+  }),
+)
+vi.mock(
+  "../src/features/zalo-accounts/components/zalo-group-administration-sheet",
+  () => ({
+    ZaloGroupAdministrationSheet: () => null,
+  }),
+)
+vi.mock(
+  "../src/features/zalo-accounts/components/zalo-group-management-controls",
+  () => ({
+    ZaloGroupManagementControls: () => null,
+  }),
+)
 vi.mock("../src/features/inboxes/components/add-channel-button", () => ({
   AddChannelButton: () => null,
 }))
@@ -163,6 +188,9 @@ const data = {
   status: {
     status: "connected",
     gatewayAvailable: true,
+    friends: { count: 0, complete: true },
+    groups: { count: 0, complete: true },
+    labels: { complete: true },
     runtime: {
       phase: "connected",
       socketOpen: true,
@@ -229,10 +257,14 @@ it("keeps details in configuration and discards an in-flight connected result af
     />,
   )
   expect(host.textContent).toContain(messages.zaloAccount.active)
-  expect(document.body.textContent).not.toContain("Account group configuration")
+  expect(document.body.textContent).not.toContain(
+    messages.zaloAccount.groupManagement.label,
+  )
   expect(document.body.textContent).not.toContain("Read setting")
   await click(messages.zaloAccount.configure)
-  expect(document.body.textContent).toContain("Account group configuration")
+  expect(document.body.textContent).toContain(
+    messages.zaloAccount.groupManagement.label,
+  )
   expect(document.body.textContent).toContain("Read setting")
   let resolveOldStatus:
     | ((value: { data: typeof data.status }) => void)
@@ -346,6 +378,81 @@ it.each([
 it("does not label a lease-only account active without verified socket state", () => {
   render(<ZaloAccountStatus gatewayAvailable status="connected" />)
   expect(host.textContent).not.toBe(messages.zaloAccount.active)
+})
+
+it.each([
+  ["open", data.status.runtime, messages.zaloAccount.active],
+  [
+    "closed",
+    { ...data.status.runtime, socketOpen: false },
+    messages.zaloAccount.degraded,
+  ],
+  ["missing", null, messages.zaloAccount.socketUnknown],
+  [
+    "expired",
+    { ...data.status.runtime, socketOpen: null, freshness: "stale" },
+    messages.zaloAccount.socketUnknown,
+  ],
+] as const)("matches the account detail badge for an %s socket sample", async (_sample, runtime, label) => {
+  const status = { ...data.status, runtime }
+  mocks.operations.mockResolvedValue({ data: { ...data, status } })
+  mocks.status.mockResolvedValue({ data: status })
+  render(
+    <ZaloAccountManage
+      canCreate
+      initialDashboard={dashboard}
+      workspaceId="w"
+    />,
+  )
+  await click(messages.zaloAccount.configure)
+  const dialog = document.body.querySelector<HTMLElement>("[role=dialog]")
+  expect(dialog).toBeTruthy()
+  await vi.waitFor(() => {
+    expect(
+      Array.from(
+        dialog?.querySelectorAll("[data-slot=badge]") ?? [],
+        (badge) => badge.textContent,
+      ),
+    ).toEqual([label, label])
+  })
+  expect(mocks.operations).toHaveBeenCalledWith("w", "a")
+  expect(mocks.status).toHaveBeenCalledWith("w", "a")
+})
+
+it("marks both socket badges unavailable when their status queries fail", async () => {
+  vi.useFakeTimers()
+  try {
+    mocks.operations.mockResolvedValue({
+      serverError: "operations unavailable",
+    })
+    mocks.status.mockResolvedValue({ serverError: "status unavailable" })
+    render(
+      <ZaloAccountManage
+        canCreate
+        initialDashboard={dashboard}
+        workspaceId="w"
+      />,
+    )
+    act(() => {
+      const configure = Array.from(host.querySelectorAll("button")).find(
+        (button) =>
+          (button.getAttribute("aria-label") ?? button.textContent) ===
+          messages.zaloAccount.configure,
+      )
+      expect(configure).toBeTruthy()
+      configure?.click()
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(4000))
+    const badges = document.body.querySelectorAll(
+      "[role=dialog] [data-slot=badge]",
+    )
+    expect(Array.from(badges, (badge) => badge.textContent)).toEqual([
+      messages.zaloAccount.statusUnavailable,
+      messages.zaloAccount.statusUnavailable,
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("shows the latest checkpoint in account configuration and resumes only on request", async () => {
@@ -859,4 +966,108 @@ it("shows a bounded history stop reason without offering to resume a stopped run
     "This sync reached the available history window or page limit.",
   )
   expect(host.textContent).not.toContain("Continue sync")
+})
+
+it("explains a direct timeout and an empty group catch-up in separate status blocks", async () => {
+  const empty = { pages: 0, messages: 0, mediaQueued: 0, skipped: 0 }
+  mocks.historyStatus.mockResolvedValue({
+    data: {
+      enabled: true,
+      run: {
+        ...empty,
+        runId: "dm",
+        status: "failed",
+        error: "timeout",
+        canResume: true,
+      },
+      groupCatchup: {
+        ...empty,
+        runId: "groups",
+        status: "complete",
+        canResume: false,
+      },
+    },
+  })
+  render(<ZaloHistorySyncControls accountId="a" workspaceId="w" />)
+  await waitForText(
+    host,
+    "The history request timed out before the next page could be accepted.",
+  )
+  const blocks = [...host.querySelectorAll("[role=status]")]
+  const direct = blocks.find((block) =>
+    block.textContent?.includes("Direct message history"),
+  )
+  const groups = blocks.find((block) =>
+    block.textContent?.includes("Automatic group catch-up"),
+  )
+  expect(direct?.textContent).toContain("Pages: 0 · Messages: 0")
+  expect(direct?.textContent).toContain("Retry sync")
+  expect(groups?.textContent).toContain(
+    "No eligible groups were available for this catch-up.",
+  )
+  expect(groups?.querySelector("button")).toBeNull()
+})
+
+it("keeps status-read failures and past run diagnostics scoped across account changes", async () => {
+  const empty = { pages: 0, messages: 0, mediaQueued: 0, skipped: 0 }
+  mocks.historyStatus.mockImplementation((_workspaceId, accountId) => {
+    if (accountId === "a") {
+      return Promise.resolve({ serverError: "private status error" })
+    }
+    return Promise.resolve({
+      data: {
+        enabled: true,
+        run: { ...empty, runId: "dm", status: "failed", canResume: false },
+        groupCatchup: {
+          ...empty,
+          skipped: 1,
+          runId: "groups",
+          status: "partial",
+          error: "socket_changed",
+          canResume: true,
+        },
+      },
+    })
+  })
+  render(<ZaloHistorySyncControls accountId="a" workspaceId="w" />)
+  await waitForText(host, "Could not load sync status.")
+  expect(host.textContent).not.toContain("private status error")
+  render(<ZaloHistorySyncControls accountId="b" workspaceId="w" />)
+  await waitForText(host, "The previous sync did not record a reason.")
+  expect(host.textContent).toContain(
+    "The Zalo socket changed before the next page could be accepted.",
+  )
+  expect(host.textContent).toContain("Skipped: 1")
+  expect(host.textContent).not.toContain("Could not load sync status.")
+  expect(host.textContent).not.toContain("Retry sync")
+})
+
+it("reloads the authoritative history result after reopening the controls", async () => {
+  const run = { pages: 0, messages: 0, mediaQueued: 0, skipped: 0, runId: "dm" }
+  mocks.historyStatus
+    .mockResolvedValueOnce({
+      data: {
+        enabled: true,
+        run: { ...run, status: "failed", error: "timeout", canResume: true },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        enabled: true,
+        run: { ...run, pages: 1, status: "complete", canResume: false },
+      },
+    })
+  render(<ZaloHistorySyncControls accountId="a" workspaceId="w" />)
+  await waitForText(
+    host,
+    "The history request timed out before the next page could be accepted.",
+  )
+  render(null)
+  render(<ZaloHistorySyncControls accountId="a" workspaceId="w" />)
+  await waitForText(
+    host,
+    "The accepted history pages contained no messages for this sync.",
+  )
+  expect(host.textContent).toContain("Pages: 1 · Messages: 0")
+  expect(host.textContent).not.toContain("timed out")
 })

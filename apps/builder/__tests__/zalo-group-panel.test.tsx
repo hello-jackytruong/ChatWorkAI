@@ -184,3 +184,39 @@ it("loads the read-only roster only after opening it and keeps unknown counts di
   })
   client.clear()
 })
+
+it.each([
+  ["🔥 Đội bán hàng", "Đ"],
+  ["👩‍💻 Équipe", "É"],
+  ["✨ A\u0301nh sáng", "Á"],
+  ["🔥 ✨", ""],
+])("shows the group avatar fallback for %s while preserving the group name", async (name, initial) => {
+  mocks.groupQuery.mockReturnValue({
+    data: {
+      group: { name, avatarUrl: "https://example.invalid/broken.png" },
+      tags: [],
+    },
+  })
+  await act(async () =>
+    root.render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <ZaloGroupPanel
+          audience={{
+            kind: "zaloAccountGroup",
+            accountId: "a",
+            groupId: "g",
+            providerGroupId: "pg",
+          }}
+          conversationId="conversation-1"
+          workspaceId="w"
+        />
+      </NextIntlClientProvider>,
+    ),
+  )
+  expect(host.querySelector("h3")?.textContent).toBe(name)
+  const fallback = host.querySelector('[data-slot="avatar-fallback"]')
+  expect(fallback?.textContent).toBe(initial)
+  if (!initial) {
+    expect(fallback?.querySelector("svg.lucide-users-round")).not.toBeNull()
+  }
+})

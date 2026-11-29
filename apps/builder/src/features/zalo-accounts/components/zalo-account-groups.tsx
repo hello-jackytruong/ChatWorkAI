@@ -296,14 +296,18 @@ export function ZaloAccountGroups({
         aria-live="polite"
         className="flex flex-wrap gap-3 text-muted-foreground text-xs"
       >
-        {query.isError && <span>{t("zaloAccount.statusUnavailable")}</span>}
+        {(status || query.isError) && (
+          <ZaloAccountStatus
+            gatewayAvailable={status?.gatewayAvailable}
+            socketOpen={status?.runtime?.socketOpen}
+            status={status?.status}
+            unavailable={
+              query.isError && (!status || status.status === "connected")
+            }
+          />
+        )}
         {status && (
           <>
-            <ZaloAccountStatus
-              gatewayAvailable={status.gatewayAvailable}
-              status={status.status}
-              unavailable={query.isError}
-            />
             <span>
               {t("zaloAccount.friends")}: {status.friends.count} ·{" "}
               {status.friends.complete

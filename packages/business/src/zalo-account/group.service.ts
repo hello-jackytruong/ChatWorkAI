@@ -6,6 +6,7 @@ import {
 } from "@chatbotx.io/database/repositories"
 import type { IntegrationZaloAccountGroupModel } from "@chatbotx.io/database/types"
 import type {
+  ZaloAccountGroupAiMode,
   ZaloAccountGroupAudience,
   ZaloAccountOutboundMessage,
   ZaloAccountSendResult,
@@ -16,11 +17,16 @@ import {
   zaloAccountGroupMembersQuerySchema,
 } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
+import { aiAgentService } from "../ai-agent/service"
 import { dispatchAuditRecordSafely } from "../audit/dispatcher"
-import { notFoundException } from "../errors"
+import { conflictException, notFoundException } from "../errors"
 import { captureZaloAccountResourceMedia } from "../zalo-account-media/resource-capture"
 import { scopedZaloCommandId } from "./command-identity"
-import { isAllowedGroupFlow } from "./group-policy"
+import {
+  allowsGroupAi,
+  isAllowedGroupFlow,
+  readGroupAiSettings,
+} from "./group-policy"
 import { takeGroupSendCapacity } from "./group-rate-limit"
 import { zaloAccountSendAttemptService } from "./send-attempt.service"
 import { zaloAccountService } from "./service"
@@ -88,6 +94,87 @@ export const zaloAccountGroupService = {
       await flowRepository.findCurrentVersionNodes(input),
     )
   },
+  async getAiMode(
+    group: Pick<
+      IntegrationZaloAccountGroupModel,
+      "workspaceId" | "conversationId"
+    >,
+  ) {
+    const settings = readGroupAiSettings(
+      await integrationZaloAccountGroupRepository.readAiAttributes(group),
+    )
+    return settings?.mode ?? "disabled"
+  },
+  async getAiAudience(input: {
+    workspaceId: string
+    accountId: string
+    contactInboxId: string
+    conversationId: string
+    providerGroupId: string
+    senderId: string
+    occurredAtMs: number
+    text?: string
+    self: boolean
+    mentions: readonly { uid: string }[]
+  }): Promise<ZaloAccountGroupAudience | null> {
+    const group = await integrationZaloAccountGroupRepository.findByAnchor({
+      workspaceId: input.workspaceId,
+      contactInboxId: input.contactInboxId,
+      conversationId: input.conversationId,
+    })
+    if (
+      !group ||
+      group.accountId !== input.accountId ||
+      group.providerGroupId !== input.providerGroupId
+    ) {
+      return null
+    }
+    const [account, attributes] = await Promise.all([
+      zaloAccountService.findById({
+        workspaceId: input.workspaceId,
+        id: input.accountId,
+      }),
+      integrationZaloAccountGroupRepository.readAiAttributes(group),
+    ])
+    const settings = readGroupAiSettings(attributes)
+    if (
+      !(
+        account &&
+        settings &&
+        input.occurredAtMs >= settings.effectiveAtMs &&
+        allowsGroupAi({
+          accountEnabled: account.groupMessagingEnabled,
+          accessible: group.accessible,
+          receiveEnabled: group.receiveEnabled,
+          sendEnabled:
+            group.sendEnabled &&
+            group.nativeDetails?.capabilities?.sendMessages !== false,
+          mode: settings.mode,
+          self: input.self,
+          accountUid: account.zaloUid,
+          senderId: input.senderId,
+          mentions: input.mentions,
+          text: input.text,
+        })
+      )
+    ) {
+      return null
+    }
+    return {
+      kind: "zaloAccountGroup",
+      workspaceId: input.workspaceId,
+      accountId: input.accountId,
+      groupId: group.id,
+      providerGroupId: group.providerGroupId,
+      contactInboxId: input.contactInboxId,
+      conversationId: input.conversationId,
+      groupPolicyEpoch: group.policyEpoch,
+      accountPolicyEpoch: account.groupPolicyEpoch,
+      origin: "ai",
+      aiRevision: settings.revision,
+      senderId: input.senderId,
+    }
+  },
   async admitSend(input: {
     workspaceId: string
     accountId: string
@@ -96,6 +183,7 @@ export const zaloAccountGroupService = {
     accountPolicyEpoch: number
     groupPolicyEpoch: number
     consumeCapacity?: boolean
+    aiRevision?: string
   }) {
     const account = await zaloAccountService.findById({
       workspaceId: input.workspaceId,
@@ -117,6 +205,20 @@ export const zaloAccountGroupService = {
     ) {
       throw new ZaloAccountPreDispatchError("Zalo Account group policy changed")
     }
+    if (input.aiRevision !== undefined) {
+      const settings = readGroupAiSettings(
+        await integrationZaloAccountGroupRepository.readAiAttributes(group),
+      )
+      if (
+        !(group.receiveEnabled && settings) ||
+        settings.mode === "disabled" ||
+        settings.revision !== input.aiRevision
+      ) {
+        throw new ZaloAccountPreDispatchError(
+          "Zalo Account group AI policy changed",
+        )
+      }
+    }
     if (input.consumeCapacity === false) {
       return
     }
@@ -135,7 +237,7 @@ export const zaloAccountGroupService = {
     workspaceId: string
     contactInboxId: string
     conversationId: string
-    origin: ZaloAccountGroupAudience["origin"]
+    origin: Exclude<ZaloAccountGroupAudience["origin"], "ai">
   }): Promise<ZaloAccountGroupAudience | null> {
     const group = await integrationZaloAccountGroupRepository.findByAnchor({
       workspaceId: input.workspaceId,
@@ -168,14 +270,42 @@ export const zaloAccountGroupService = {
     }
   },
   async validateAudience(audience: ZaloAccountGroupAudience): Promise<boolean> {
-    const current = await this.createAudience(audience)
-    return (
+    const current = await this.createAudience({
+      ...audience,
+      origin: audience.origin === "ai" ? "api" : audience.origin,
+    })
+    const matched =
       !!current &&
       current.accountId === audience.accountId &&
       current.groupId === audience.groupId &&
       current.providerGroupId === audience.providerGroupId &&
       current.groupPolicyEpoch === audience.groupPolicyEpoch &&
       current.accountPolicyEpoch === audience.accountPolicyEpoch
+    if (!matched || audience.origin !== "ai") {
+      return matched
+    }
+    if (!(audience.aiRevision && audience.senderId)) {
+      return false
+    }
+    const group = await integrationZaloAccountGroupRepository.find({
+      workspaceId: audience.workspaceId,
+      accountId: audience.accountId,
+      id: audience.groupId,
+    })
+    if (
+      !(group?.accessible && group.receiveEnabled && group.sendEnabled) ||
+      group.nativeDetails?.capabilities?.sendMessages === false ||
+      group.policyEpoch !== audience.groupPolicyEpoch
+    ) {
+      return false
+    }
+    const settings = readGroupAiSettings(
+      await integrationZaloAccountGroupRepository.readAiAttributes(group),
+    )
+    return (
+      !!settings &&
+      settings.mode !== "disabled" &&
+      settings.revision === audience.aiRevision
     )
   },
   async setGroupMessaging(input: {
@@ -331,8 +461,24 @@ export const zaloAccountGroupService = {
     receiveEnabled?: boolean
     sendEnabled?: boolean
     automationMode?: "disabled" | "mentionOnly" | "all"
-  }): Promise<IntegrationZaloAccountGroupModel> {
+    aiMode?: ZaloAccountGroupAiMode
+  }): Promise<
+    IntegrationZaloAccountGroupModel & { aiMode?: ZaloAccountGroupAiMode }
+  > {
     const account = await requireAccount(input)
+    if (
+      input.aiMode !== undefined &&
+      input.aiMode !== "disabled" &&
+      !(
+        account.groupMessagingEnabled &&
+        (await aiAgentService.findDefault(input.workspaceId))
+      )
+    ) {
+      throw conflictException(
+        "A default AI agent and group messaging are required",
+        "zaloGroupAiUnavailable",
+      )
+    }
     const group = await db.transaction(
       async (tx) =>
         await integrationZaloAccountGroupRepository.updateInboxPolicy(
@@ -341,6 +487,15 @@ export const zaloAccountGroupService = {
         ),
     )
     if (!group) {
+      if (input.aiMode && input.aiMode !== "disabled") {
+        const current = await integrationZaloAccountGroupRepository.find(input)
+        if (current?.accessible) {
+          throw conflictException(
+            "This Zalo group must allow receiving and sending messages",
+            "zaloGroupAiUnavailable",
+          )
+        }
+      }
       throw notFoundException("Accessible Zalo Account group not found")
     }
     await dispatchAuditRecordSafely(
@@ -353,12 +508,15 @@ export const zaloAccountGroupService = {
           receiveEnabled: group.receiveEnabled,
           sendEnabled: group.sendEnabled,
           automationMode: group.automationMode,
+          aiMode: input.aiMode,
           policyEpoch: group.policyEpoch,
         }),
       },
       "Could not audit Zalo group policy",
     )
-    return group
+    return input.aiMode === undefined
+      ? group
+      : { ...group, aiMode: input.aiMode }
   },
   async list(input: {
     workspaceId: string
@@ -592,6 +750,13 @@ export const zaloAccountGroupService = {
     ) {
       throw new ZaloAccountPreDispatchError("Zalo Account group policy changed")
     }
+    const aiRevision =
+      input.audience?.origin === "ai" ? input.audience.aiRevision : undefined
+    if (input.audience?.origin === "ai" && !aiRevision) {
+      throw new ZaloAccountPreDispatchError(
+        "Zalo Account group AI policy is missing",
+      )
+    }
     return await zaloAccountSendAttemptService.send(
       {
         ...input,
@@ -611,6 +776,7 @@ export const zaloAccountGroupService = {
           groupId: group.providerGroupId,
           accountPolicyEpoch: account.groupPolicyEpoch,
           groupPolicyEpoch: group.policyEpoch,
+          ...(aiRevision ? { aiRevision } : {}),
           ttlMs: 60_000,
           waitTimeoutMs: 30_000,
           message: { ...input.message, recipientId: group.providerGroupId },

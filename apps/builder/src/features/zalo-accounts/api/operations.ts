@@ -9,6 +9,7 @@ import {
 import { zaloAccountCanonicalSendService } from "@chatbotx.io/business/zalo-account/canonical-send"
 import {
   zaloAccountAttachmentSchema,
+  zaloAccountGroupAiModeSchema,
   zaloAccountSendContentSchema,
   zaloAccountSendDeliverySchema,
   zaloAccountStickerCatalogEntrySchema,
@@ -86,6 +87,11 @@ const policyFields = {
     .optional()
     .describe(
       "Automation allowlist mode; mentionOnly matches the connected account UID",
+    ),
+  aiMode: zaloAccountGroupAiModeSchema
+    .optional()
+    .describe(
+      "AI chatbot mode. Defaults to disabled. mentionOnly matches the connected account UID; all replies to eligible text without a matching rule. Both require a workspace default AI agent.",
     ),
 }
 const sent = z.object({
@@ -291,7 +297,7 @@ export const zaloAccountOperations = {
     .route({
       method: "PATCH",
       path: "/connections/zalo-account/{accountId}/groups/{groupId}/policy",
-      summary: "Update receive, send, and automation for one Zalo group",
+      summary: "Update receive, send, automation, and AI for one Zalo group",
       description:
         "Automation defaults disabled. Use mentionOnly for explicit account mentions or all for every eligible message. The existing receive and send fields are operational overrides. Inaccessible groups cannot be enabled.",
       tags: ["Zalo Accounts"],

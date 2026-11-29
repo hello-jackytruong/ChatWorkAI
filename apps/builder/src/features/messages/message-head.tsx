@@ -19,6 +19,8 @@ import { toast } from "sonner"
 import { contactDisplayName } from "@/features/contacts/lib/contact-display-name"
 import { useAvatarUrl } from "@/features/contacts/utils"
 import { withoutTranslationTurnedOn } from "@/features/translation/lib/conversation-translation"
+import { ZaloGroupAiControl } from "@/features/zalo-accounts/components/zalo-group-ai-control"
+import { ZaloGroupProfileAvatar } from "@/features/zalo-accounts/components/zalo-group-profile-avatar"
 import { getZaloGroupConversation } from "@/features/zalo-accounts/lib/group-content"
 import { useWorkspaceId } from "@/hooks/routing"
 import { useChatStore } from "../chat/store/chat-store-provider"
@@ -121,16 +123,24 @@ export default function MessageHead({
             <ArrowLeftIcon className="rtl:rotate-180" />
           </Button>
         )}
-        <Avatar className="size-8 shrink-0 sm:size-9">
-          <AvatarImage alt="" className="object-cover" src={avatarUrl} />
-          <AvatarFallback aria-hidden="true">
-            {contactName ? (
-              contactName.slice(0, 2).toUpperCase()
-            ) : (
-              <UserRoundIcon className="size-4" />
-            )}
-          </AvatarFallback>
-        </Avatar>
+        {groupAudience ? (
+          <ZaloGroupProfileAvatar
+            className="size-8 shrink-0 sm:size-9"
+            name={contactName}
+            src={avatarUrl}
+          />
+        ) : (
+          <Avatar className="size-8 shrink-0 sm:size-9">
+            <AvatarImage alt="" className="object-cover" src={avatarUrl} />
+            <AvatarFallback aria-hidden="true">
+              {contactName ? (
+                contactName.slice(0, 2).toUpperCase()
+              ) : (
+                <UserRoundIcon className="size-4" />
+              )}
+            </AvatarFallback>
+          </Avatar>
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="truncate font-medium text-semibold">
             {contactName}
@@ -154,6 +164,13 @@ export default function MessageHead({
           />
         )}
         <ThreadControlReleaseButton conversation={activeConversation} />
+        {groupAudience && (
+          <ZaloGroupAiControl
+            audience={groupAudience}
+            key={`${workspaceId}:${groupAudience.accountId}:${groupAudience.groupId}`}
+            workspaceId={workspaceId}
+          />
+        )}
         {!(groupAudience || isConversationActive(activeConversation)) && (
           <Tooltip>
             <TooltipTrigger

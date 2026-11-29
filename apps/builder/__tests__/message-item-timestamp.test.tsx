@@ -78,6 +78,35 @@ describe("MessageItem timestamp", () => {
     expect(el.querySelector("[title]")).toBeNull()
   })
 
+  test("keeps Zalo message details out of the row flow between messages", () => {
+    const el = renderComponent(
+      <MessageItem
+        message={makeMessage()}
+        renderZaloActions={() => (
+          <>
+            <button type="button">Reply</button>
+            <button type="button">React</button>
+            <button type="button">More</button>
+          </>
+        )}
+        zaloAccount
+        zaloInboxPresentation={{
+          groupStart: false,
+          groupEnd: false,
+          showDelivery: false,
+          timestamp: "00:00 Jan 1",
+        }}
+      />,
+    )
+
+    expect(el.querySelector("time")?.classList.contains("absolute")).toBe(true)
+    expect(
+      el
+        .querySelector("button")
+        ?.parentElement?.classList.contains("items-center"),
+    ).toBe(true)
+  })
+
   test("renders no timestamp on a full-width activity row", () => {
     const el = renderComponent(
       <MessageItem message={makeMessage({ messageType: "activity" })} />,

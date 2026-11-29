@@ -1,5 +1,6 @@
 "use server"
 
+import { aiAgentService } from "@chatbotx.io/business"
 import { hasWorkspacePermission } from "@chatbotx.io/business/workspace-member/permissions"
 import {
   isZaloAccountRichSendEnabled,
@@ -46,7 +47,11 @@ export const getZaloGroupInboxAction = workspaceActionClient
           restrictToTeamIds: memberScope.teamIds,
         }),
       })
-      const resource = zaloAccountGroupResource.parse(stored)
+      const [aiMode, agent] = await Promise.all([
+        zaloAccountGroupService.getAiMode(stored),
+        aiAgentService.findDefault(workspaceId),
+      ])
+      const resource = zaloAccountGroupResource.parse({ ...stored, aiMode })
       const [projected] = await withZaloGroupResources(workspaceId, [
         resource,
       ]).catch(() => [resource])
@@ -68,6 +73,7 @@ export const getZaloGroupInboxAction = workspaceActionClient
           ctx.workspaceMemberPermissions,
           "superAdmin",
         ),
+        hasAiAgent: !!agent,
         richSendEnabled: isZaloAccountRichSendEnabled(accountId),
         status: account.status,
         gatewayAvailable: account.gatewayAvailable,
@@ -76,7 +82,8 @@ export const getZaloGroupInboxAction = workspaceActionClient
           account.gatewayAvailable &&
           account.groupMessagingEnabled &&
           group.accessible &&
-          group.sendEnabled,
+          group.sendEnabled &&
+          stored.nativeDetails?.capabilities?.sendMessages !== false,
         tags,
         nativeTagIds: await zaloAccountLabelService.listMappedTagIds({
           workspaceId,

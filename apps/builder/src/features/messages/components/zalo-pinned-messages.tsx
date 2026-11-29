@@ -12,20 +12,27 @@ export function ZaloPinnedMessagesStrip({
   items,
   partial,
   canSelect,
+  previewFor,
   onSelect,
 }: {
   items: Pin[]
   partial?: boolean
   canSelect?: (messageId: string) => boolean
+  previewFor?: (messageId: string) => string | undefined
   onSelect?: (messageId: string) => boolean
 }) {
   const t = useTranslations("zaloAccount")
   const [first, ...more] = items
   if (!first) {
-    return null
+    return partial ? (
+      <p className="my-2 rounded-lg border bg-card px-3 py-2 text-muted-foreground text-xs">
+        {t("pinnedMessages.partial")}
+      </p>
+    ) : null
   }
 
-  const preview = (pin: Pin) => pin.preview ?? t("quote.unavailable")
+  const preview = (pin: Pin) =>
+    pin.preview ?? previewFor?.(pin.messageId) ?? t("quote.unavailable")
 
   return (
     <section
@@ -92,6 +99,7 @@ export function ZaloGroupPinnedMessages({
   revision,
   isVisible,
   canSelect,
+  previewFor,
   onSelect,
 }: {
   workspaceId: string
@@ -101,6 +109,7 @@ export function ZaloGroupPinnedMessages({
   revision?: string
   isVisible: (messageId: string) => boolean
   canSelect: (messageId: string) => boolean
+  previewFor?: (messageId: string) => string | undefined
   onSelect: (messageId: string) => boolean
 }) {
   const query = useQuery({
@@ -134,6 +143,7 @@ export function ZaloGroupPinnedMessages({
       items={query.data.items.filter((pin) => isVisible(pin.messageId))}
       onSelect={onSelect}
       partial={query.data.partial}
+      previewFor={previewFor}
     />
   ) : null
 }

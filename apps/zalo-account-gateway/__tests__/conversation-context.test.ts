@@ -91,6 +91,76 @@ it("ignores conflicting album layout IDs and leaves an image available independe
   expect(result).not.toHaveProperty("message.album")
 })
 
+it.each([
+  "object",
+  "json",
+])("normalizes all six native photo positions from %s params", (encoding) => {
+  for (let index = 0; index < 6; index++) {
+    const params = {
+      is_group_layout: index % 2 ? "1" : 1,
+      group_layout_id: 1_763_596_800_000,
+      id_in_group: String(index),
+      total_item_in_group: "6",
+    }
+    const content = {
+      href: photoUrl,
+      params: encoding === "json" ? JSON.stringify(params) : params,
+    }
+    for (const type of [0, 1]) {
+      for (const isSelf of [false, true]) {
+        const directRecipient = isSelf ? "2001" : accountUid
+        expect(
+          normalizeProviderMessage(
+            {
+              type,
+              isSelf,
+              threadId: type === 1 ? groupId : "2001",
+              data: {
+                ...messageData,
+                msgType: "chat.photo",
+                content,
+                uidFrom: isSelf ? accountUid : "2001",
+                idTo: type === 1 ? groupId : directRecipient,
+              },
+            },
+            { ownUid: accountUid, messageIntegrityEnabled: true },
+          ),
+        ).toHaveProperty("message.album", {
+          layoutId: "1763596800000",
+          index,
+          itemCount: 6,
+        })
+      }
+    }
+  }
+})
+
+it.each([
+  { is_group_layout: 0 },
+  { is_group_layout: "false" },
+  { id_in_group: 6 },
+  { total_item_in_group: 101 },
+  { group_layout_id: "other" },
+  { idInGroup: 1 },
+])("does not group a photo when native album metadata is false, invalid or conflicting (%j)", (override) => {
+  const result = normalizeGroup({
+    msgType: "chat.photo",
+    content: {
+      href: photoUrl,
+      params: {
+        is_group_layout: 1,
+        group_layout_id: "layout",
+        id_in_group: 0,
+        total_item_in_group: 6,
+        ...override,
+      },
+    },
+    propertyExt: { ext: { groupMediaMsg: { groupLayoutId: "layout" } } },
+  })
+  expect(result).toHaveProperty("message.attachments.0.url", photoUrl)
+  expect(result).not.toHaveProperty("message.album")
+})
+
 it("uses the provider's quote type and bounded sender evidence without storing the raw attachment", () => {
   const result = normalizeGroup({
     msgType: "webchat",

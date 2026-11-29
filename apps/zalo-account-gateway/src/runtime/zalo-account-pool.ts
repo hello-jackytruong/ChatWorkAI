@@ -81,6 +81,7 @@ type PoolOptions = RuntimeOwnershipHooks & {
     accountPolicyEpoch: number
     groupPolicyEpoch: number
     consumeCapacity?: boolean
+    aiRevision?: string
   }) => Promise<void>
   resolveGroupHistoryPolicy?: (input: {
     workspaceId: string
@@ -311,6 +312,7 @@ export class ZaloAccountPool {
       groupId: string
       accountPolicyEpoch: number
       groupPolicyEpoch: number
+      aiRevision?: string
       message: ZaloAccountOutboundMessage
     },
   ): Promise<RuntimeSendResult> {
@@ -334,6 +336,7 @@ export class ZaloAccountPool {
         providerGroupId: command.groupId,
         accountPolicyEpoch: command.accountPolicyEpoch,
         groupPolicyEpoch: command.groupPolicyEpoch,
+        ...(command.aiRevision ? { aiRevision: command.aiRevision } : {}),
       }
       const kind = command.message.content?.kind
       if (kind === "video" || kind === "voice") {

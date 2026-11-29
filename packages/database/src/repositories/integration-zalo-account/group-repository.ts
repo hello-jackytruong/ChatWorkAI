@@ -1,3 +1,4 @@
+import type { ZaloAccountGroupAiMode } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
 import {
   and,
@@ -90,6 +91,23 @@ export const integrationZaloAccountGroupRepository = {
     })
   },
 
+  async readAiAttributes(input: {
+    workspaceId: string
+    conversationId: string | null
+  }) {
+    if (!input.conversationId) {
+      return null
+    }
+    const conversation = await db.query.conversationModel.findFirst({
+      where: {
+        workspaceId: input.workspaceId,
+        id: input.conversationId,
+      },
+      columns: { additionalAttributes: true },
+    })
+    return conversation?.additionalAttributes
+  },
+
   async updateInboxPolicy(
     input: {
       workspaceId: string
@@ -100,6 +118,7 @@ export const integrationZaloAccountGroupRepository = {
       receiveEnabled?: boolean
       sendEnabled?: boolean
       automationMode?: "disabled" | "mentionOnly" | "all"
+      aiMode?: ZaloAccountGroupAiMode
     },
     tx: DatabaseClient,
   ) {
@@ -121,13 +140,27 @@ export const integrationZaloAccountGroupRepository = {
     ) {
       return null
     }
+    if (
+      input.aiMode &&
+      input.aiMode !== "disabled" &&
+      (!(
+        (input.receiveEnabled ?? group.receiveEnabled) &&
+        (input.sendEnabled ?? group.sendEnabled)
+      ) ||
+        group.nativeDetails?.capabilities?.sendMessages === false)
+    ) {
+      return null
+    }
     let contactInboxId = group.contactInboxId
     let conversationId = group.conversationId
     if (input.ensureInbox && contactInboxId && conversationId) {
       return group
     }
     if (
-      (input.ensureInbox || input.receiveEnabled || input.sendEnabled) &&
+      (input.ensureInbox ||
+        input.receiveEnabled ||
+        input.sendEnabled ||
+        (input.aiMode && input.aiMode !== "disabled")) &&
       !(contactInboxId && conversationId)
     ) {
       const sourceId = `za:group:${encodeURIComponent(group.providerGroupId)}`
@@ -189,6 +222,54 @@ export const integrationZaloAccountGroupRepository = {
         })
       }
     }
+    if (input.aiMode !== undefined && conversationId) {
+      const convoScope = and(
+        eq(conversationModel.id, conversationId),
+        eq(conversationModel.workspaceId, input.workspaceId),
+      )
+      const [conversation] = await tx
+        .select({
+          additionalAttributes: conversationModel.additionalAttributes,
+        })
+        .from(conversationModel)
+        .where(convoScope)
+        .for("update")
+      if (!conversation) {
+        return null
+      }
+      const previous = conversation.additionalAttributes?.zaloGroupAi as
+        | { mode?: unknown; effectiveAtMs?: unknown; revision?: unknown }
+        | undefined
+      const currentMode = previous?.mode ?? "disabled"
+      if (
+        input.aiMode !== currentMode ||
+        (input.aiMode !== "disabled" &&
+          (typeof previous?.effectiveAtMs !== "number" ||
+            typeof previous.revision !== "string"))
+      ) {
+        const setting = JSON.stringify({
+          mode: input.aiMode,
+          revision: createId(),
+          effectiveAtMs: Date.now(),
+        })
+        await tx
+          .update(conversationModel)
+          .set({
+            additionalAttributes: sql`jsonb_set(coalesce(${conversationModel.additionalAttributes}, '{}'::jsonb), '{zaloGroupAi}', ${setting}::jsonb)`,
+          })
+          .where(convoScope)
+      }
+      // AI-only edits leave keyword, manual-send and ingress epochs intact.
+      if (
+        contactInboxId === group.contactInboxId &&
+        conversationId === group.conversationId &&
+        input.receiveEnabled === undefined &&
+        input.sendEnabled === undefined &&
+        input.automationMode === undefined
+      ) {
+        return group
+      }
+    }
     const [updated] = await tx
       .update(integrationZaloAccountGroupModel)
       .set({
@@ -203,7 +284,11 @@ export const integrationZaloAccountGroupRepository = {
           : { automationMode: input.automationMode }),
         contactInboxId,
         conversationId,
-        ...(input.ensureInbox
+        ...(input.ensureInbox ||
+        (input.aiMode !== undefined &&
+          input.receiveEnabled === undefined &&
+          input.sendEnabled === undefined &&
+          input.automationMode === undefined)
           ? {}
           : {
               policyEpoch: sql`${integrationZaloAccountGroupModel.policyEpoch} + 1`,

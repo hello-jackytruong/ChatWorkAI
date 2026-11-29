@@ -154,6 +154,34 @@ describe("ConversationItem", () => {
       )
     })
 
+  test.each([
+    ["🔥 Đội bán hàng", "Đ"],
+    ["👩‍💻 Équipe", "É"],
+    ["✨ A\u0301nh sáng", "Á"],
+    ["🔥 ✨", ""],
+  ])("renders the group avatar for %s without changing the name", async (name, initial) => {
+    await render(
+      makeConversation({
+        sourceId: "za:group:provider",
+        contact: { fullName: name } as ListConversationItemResource["contact"],
+        additionalAttributes: {
+          audience: {
+            kind: "zaloAccountGroup",
+            accountId: "account",
+            groupId: "group",
+            providerGroupId: "provider",
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain(name)
+    const fallback = container.querySelector('[data-slot="avatar-fallback"]')
+    expect(fallback?.textContent).toBe(initial)
+    if (!initial) {
+      expect(fallback?.querySelector("svg.lucide-users-round")).not.toBeNull()
+    }
+  })
+
   test("no ringing badge or Answer/Reject for a non-ringing row", async () => {
     await render(makeConversation())
 

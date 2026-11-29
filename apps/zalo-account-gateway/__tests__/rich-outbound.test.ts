@@ -182,15 +182,61 @@ it("preserves confirmed part IDs and stops sending after a later provider timeou
   expect(sendMessage).toHaveBeenCalledTimes(2)
 })
 
-it("keeps the confirmed caption and first photo when the second photo ACK has an unsafe numeric ID", async () => {
+it.each([
+  { group: false, caption: undefined },
+  { group: false, caption: "caption" },
+  { group: true, caption: undefined },
+  { group: true, caption: "caption" },
+])("dispatches six photos together so Zalo assigns one album identity (%j)", async ({
+  group,
+  caption,
+}) => {
+  stubFiles()
+  const photoIds = Array.from({ length: 6 }, (_, index) => `photo-${index}`)
+  const sendMessage = vi
+    .fn()
+    .mockResolvedValueOnce(
+      caption ? sendResult("caption") : sendResult(null, photoIds),
+    )
+    .mockResolvedValueOnce(sendResult(null, photoIds))
+  const { client } = await start({ sendMessage })
+  const message = {
+    ...recipient,
+    content: {
+      kind: "media" as const,
+      caption,
+      attachments: Array.from({ length: 6 }, () => photo),
+    },
+  }
+  const result = group
+    ? await client.sendGroup("group", message)
+    : await client.sendDirect(message)
+  expect(result).toEqual({
+    messageIds: caption ? ["caption", ...photoIds] : photoIds,
+    sentCount: caption ? 7 : 6,
+  })
+  expect(sendMessage).toHaveBeenCalledTimes(caption ? 2 : 1)
+  expect(sendMessage).toHaveBeenLastCalledWith(
+    {
+      msg: "",
+      attachments: Array.from({ length: 6 }, () => expect.any(Object)),
+    },
+    group ? "group" : "peer",
+    group ? 1 : 0,
+  )
+})
+
+it("keeps the confirmed caption and photo IDs in an incomplete native album ACK", async () => {
   stubFiles()
   const sendMessage = vi
     .fn()
     .mockResolvedValueOnce(sendResult("caption"))
-    .mockResolvedValueOnce(sendResult(null, ["first-photo"]))
     .mockResolvedValueOnce({
       message: null,
-      attachment: [{ msgId: Number.MAX_SAFE_INTEGER + 1 }],
+      attachment: [
+        { msgId: "first-photo" },
+        { msgId: Number.MAX_SAFE_INTEGER + 1 },
+      ],
     })
     .mockResolvedValue(sendResult(null, ["later-photo"]))
   const { client } = await start({ sendMessage })
@@ -210,7 +256,7 @@ it("keeps the confirmed caption and first photo when the second photo ACK has an
     messageIds: ["caption", "first-photo"],
     sentCount: 2,
   })
-  expect(sendMessage).toHaveBeenCalledTimes(3)
+  expect(sendMessage).toHaveBeenCalledTimes(2)
 })
 
 it("reports confirmed parts when group policy denies the next provider call", async () => {

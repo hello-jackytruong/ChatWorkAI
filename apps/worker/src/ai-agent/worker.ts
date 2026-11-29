@@ -35,6 +35,7 @@ import { processConversationSourceEmbedding } from "./handlers/process-conversat
 import { processPendingEmbedding } from "./handlers/process-pending-embeddings"
 import { handleSummarizeConversation } from "./handlers/summarize-conversation"
 import { handleTranslateMessages } from "./handlers/translate-messages"
+import { processZaloAccountGroupAi } from "./handlers/zalo-account-group-ai"
 import { markEmbeddingChunkFailed } from "./lib/mark-embedding-chunk-failed"
 
 function runInboundAIJob<T>(
@@ -116,6 +117,13 @@ function startAIAgentWorker() {
               return
             case AIJobAction.processConversationSourceEmbedding:
               await processConversationSourceEmbedding(jobData.data)
+              return
+            case AIJobAction.processZaloAccountGroupAi:
+              await runWithWebhookExecutionContext({ source: "webhook" }, () =>
+                runInboundAIJob(jobData.type, () =>
+                  processZaloAccountGroupAi(jobData.data),
+                ),
+              )
               return
             case AIJobAction.processAutomatedResponse:
               await processAutomatedResponseWithWebhookContext(jobData.data)

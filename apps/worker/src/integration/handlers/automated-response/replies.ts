@@ -176,6 +176,7 @@ export async function replyByAI(
 }
 
 export type GenerateAIReplyProps = {
+  interpolateContactVariables?: boolean
   conversation: ConversationModel
   contactInbox: ContactInboxModel
   messages: ModelMessage[]
@@ -252,17 +253,18 @@ export async function generateAIReplyText(
   const timeoutId = setTimeout(() => controller.abort(), aiTimeouts.aiTotal)
 
   try {
-    const variables = await contactVariableService.getAll({
-      contactId: conversation.contactId,
-      contactInbox,
-      conversation,
-    })
-    const systemPrompt = aiAgent.prompt
-      ? await contactVariableService.replaceAll({
-          text: aiAgent.prompt,
-          variables,
-        })
-      : ""
+    let systemPrompt = aiAgent.prompt ?? ""
+    if (systemPrompt && props.interpolateContactVariables !== false) {
+      const variables = await contactVariableService.getAll({
+        contactId: conversation.contactId,
+        contactInbox,
+        conversation,
+      })
+      systemPrompt = await contactVariableService.replaceAll({
+        text: systemPrompt,
+        variables,
+      })
+    }
     const guardedSystemPrompt =
       buildGenerateOnlyGuardedSystemPrompt(systemPrompt)
 

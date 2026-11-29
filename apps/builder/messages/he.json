@@ -110,6 +110,19 @@
       "refresh": "רענון פרופיל Zalo"
     },
     "historySync": {
+      "directHistory": "Direct message history",
+      "conversationHistory": "Conversation history",
+      "noEligibleGroups": "No eligible groups were available for this catch-up.",
+      "emptyPage": "The accepted history pages contained no messages for this sync.",
+      "busy": "Zalo is already reading a history page. Try again when it finishes.",
+      "interrupted": "The sync was interrupted before the next page could be accepted.",
+      "invalidProviderPage": "Zalo returned an invalid history page.",
+      "persistenceIncomplete": "The next page could not be fully saved. The previous checkpoint was kept.",
+      "providerUnavailable": "Zalo history is temporarily unavailable.",
+      "repeatedCursor": "Zalo returned a continuation point already used in this sync.",
+      "socketChanged": "The Zalo socket changed before the next page could be accepted. A retry requires a verified socket.",
+      "timeout": "The history request timed out before the next page could be accepted.",
+      "reasonUnknown": "The previous sync did not record a reason.",
       "title": "סנכרון היסטוריה",
       "accountScope": "סנכרון ההיסטוריה הזמינה בחשבון הזה.",
       "conversationScope": "סנכרון ההיסטוריה הזמינה בשיחה הזאת.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "תמונת הקבוצה עודכנה.",
       "settingsUpdated": "הגדרות הקבוצה עודכנו.",
       "linkUpdated": "הקישור לקבוצה עודכן.",
-      "topicUpdated": "נושא הקבוצה עודכן."
+      "topicUpdated": "נושא הקבוצה עודכן.",
+      "messagePinned": "הודעה הוצמדה.",
+      "messageUnpinned": "הצמדת הודעה בוטלה."
     },
     "nativeReplies": {
       "title": "תגובות Zalo",
@@ -512,6 +527,11 @@
     "complete": "Complete",
     "partial": "Partial — continue or retry sync",
     "reconcileRequired": "Label sync paused — reconcile before retrying",
+    "groupAi": {
+      "label": "צ׳אטבוט בינה מלאכותית",
+      "unavailable": "מענה בבינה מלאכותית דורש סוכן ברירת מחדל והרשאות שליחה וקבלה בקבוצה.",
+      "saveFailed": "לא ניתן לשמור את הגדרת הצ׳אטבוט."
+    },
     "groupBadge": "Group",
     "typing": "{name} is typing…",
     "delivered": "Delivered: {count}",

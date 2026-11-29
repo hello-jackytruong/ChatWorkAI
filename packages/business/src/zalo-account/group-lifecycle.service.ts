@@ -34,6 +34,8 @@ const messages: Record<
   settingsUpdated: "The Zalo group settings changed.",
   linkUpdated: "The Zalo group link changed.",
   topicUpdated: "The Zalo group topic changed.",
+  messagePinned: "A message was pinned on Zalo.",
+  messageUnpinned: "A message was unpinned on Zalo.",
 }
 const groupSettingCount = zaloAccountGroupSettingsSchema.keyof().options.length
 

@@ -110,6 +110,19 @@
       "refresh": "Làm mới hồ sơ Zalo"
     },
     "historySync": {
+      "directHistory": "Lịch sử tin nhắn riêng",
+      "conversationHistory": "Lịch sử hội thoại",
+      "noEligibleGroups": "Không có nhóm đủ điều kiện trong lượt tự động đồng bộ này.",
+      "emptyPage": "Các trang lịch sử đã tiếp nhận không chứa tin nhắn nào thuộc lượt đồng bộ này.",
+      "busy": "Zalo đang đọc một trang lịch sử. Hãy thử lại khi thao tác hoàn tất.",
+      "interrupted": "Lượt đồng bộ bị gián đoạn trước khi tiếp nhận trang tiếp theo.",
+      "invalidProviderPage": "Zalo trả về một trang lịch sử không hợp lệ.",
+      "persistenceIncomplete": "Không thể lưu đầy đủ trang tiếp theo. Tiến độ đã xác nhận trước đó được giữ lại.",
+      "providerUnavailable": "Tạm thời không thể đọc lịch sử từ Zalo.",
+      "repeatedCursor": "Zalo trả về điểm tiếp tục đã dùng trong lượt đồng bộ này.",
+      "socketChanged": "Socket Zalo đã thay đổi trước khi tiếp nhận trang tiếp theo. Cần có socket đã xác minh để thử lại.",
+      "timeout": "Yêu cầu lịch sử đã hết thời gian chờ trước khi tiếp nhận trang tiếp theo.",
+      "reasonUnknown": "Lượt đồng bộ trước không ghi lại nguyên nhân.",
       "groupCatchup": "Tự động đồng bộ tin nhắn nhóm",
       "title": "Đồng bộ lịch sử",
       "accountScope": "Đồng bộ lịch sử có sẵn của tài khoản này.",
@@ -179,7 +192,9 @@
       "avatarUpdated": "Ảnh nhóm đã được cập nhật.",
       "settingsUpdated": "Cài đặt nhóm đã được cập nhật.",
       "linkUpdated": "Liên kết nhóm đã được cập nhật.",
-      "topicUpdated": "Chủ đề nhóm đã được cập nhật."
+      "topicUpdated": "Chủ đề nhóm đã được cập nhật.",
+      "messagePinned": "Đã ghim một tin nhắn.",
+      "messageUnpinned": "Đã bỏ ghim một tin nhắn."
     },
     "nativeReplies": {
       "title": "Phản hồi Zalo",
@@ -512,6 +527,11 @@
     "complete": "Hoàn tất",
     "partial": "Chưa đầy đủ — tiếp tục hoặc thử đồng bộ lại",
     "reconcileRequired": "Đồng bộ nhãn đang tạm dừng — cần đối soát trước khi thử lại",
+    "groupAi": {
+      "label": "Chatbot AI",
+      "unavailable": "Để AI trả lời, cần có tác nhân mặc định và quyền gửi, nhận tin nhắn nhóm.",
+      "saveFailed": "Không thể lưu cài đặt chatbot."
+    },
     "groupBadge": "Nhóm",
     "typing": "{name} đang nhập…",
     "delivered": "Đã giao: {count}",

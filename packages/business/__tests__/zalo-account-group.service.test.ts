@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   findAccount: vi.fn(),
   findGroup: vi.fn(),
+  readAiAttributes: vi.fn(),
   finishCompleteSync: vi.fn(),
   listGroups: vi.fn(),
   sendGroupAndWait: vi.fn(),
@@ -14,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   takeRate: vi.fn(),
   beginSync: vi.fn(),
   withRuntimeAccount: vi.fn(),
+}))
+vi.mock("../src/ai-agent/service", () => ({
+  aiAgentService: { findDefault: vi.fn() },
 }))
 vi.mock("../src/zalo-account/group-rate-limit", () => ({
   takeGroupSendCapacity: mocks.takeRate,
@@ -39,6 +43,8 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
   integrationZaloAccountGroupRepository: {
     find: mocks.findGroup,
     findByProviderId: mocks.findGroup,
+    findByAnchor: mocks.findGroup,
+    readAiAttributes: mocks.readAiAttributes,
     finishCompleteSync: mocks.finishCompleteSync,
     list: mocks.listGroups,
     updatePolicy: mocks.updatePolicy,
@@ -62,6 +68,7 @@ vi.mock("../src/zalo-account/transport.service", () => ({
   },
 }))
 
+const { aiAgentService } = await import("../src/ai-agent/service")
 const { zaloAccountGroupService } = await import(
   "../src/zalo-account/group.service"
 )
@@ -197,6 +204,109 @@ describe("zaloAccountGroupService", () => {
       }),
     )
   })
+  it("fences AI at provider admission without affecting manual sends", async () => {
+    mocks.findAccount.mockResolvedValue({ ...account, groupPolicyEpoch: 2 })
+    mocks.findGroup.mockResolvedValue({
+      workspaceId: "workspace-1",
+      conversationId: "conversation-1",
+      accessible: true,
+      receiveEnabled: true,
+      sendEnabled: true,
+      policyEpoch: 3,
+    })
+    mocks.readAiAttributes.mockResolvedValue({
+      zaloGroupAi: {
+        mode: "all",
+        revision: "new-revision",
+        effectiveAtMs: 1000,
+      },
+    })
+    const input = {
+      workspaceId: "workspace-1",
+      accountId: "account-1",
+      inboxId: "inbox-1",
+      providerGroupId: "g1",
+      accountPolicyEpoch: 2,
+      groupPolicyEpoch: 3,
+    }
+    await expect(
+      zaloAccountGroupService.admitSend({
+        ...input,
+        aiRevision: "old-revision",
+      }),
+    ).rejects.toThrow("AI policy changed")
+    expect(mocks.takeRate).not.toHaveBeenCalled()
+    await zaloAccountGroupService.admitSend({
+      ...input,
+      aiRevision: "new-revision",
+    })
+    await zaloAccountGroupService.admitSend(input)
+    expect(mocks.takeRate).toHaveBeenCalledTimes(2)
+  })
+  it("only selects the matching sender and thread for live messages after opt-in", async () => {
+    mocks.findAccount.mockResolvedValue({
+      ...account,
+      groupPolicyEpoch: 2,
+      zaloUid: "me",
+    })
+    mocks.findGroup.mockResolvedValue({
+      id: "group-1",
+      accountId: "account-1",
+      providerGroupId: "provider-thread",
+      workspaceId: "workspace-1",
+      conversationId: "conversation-1",
+      accessible: true,
+      receiveEnabled: true,
+      sendEnabled: true,
+      automationMode: "disabled",
+      policyEpoch: 3,
+    })
+    const input = {
+      workspaceId: "workspace-1",
+      accountId: "account-1",
+      contactInboxId: "contact-inbox-1",
+      conversationId: "conversation-1",
+      providerGroupId: "provider-thread",
+      senderId: "member",
+      occurredAtMs: 1200,
+      self: false,
+      mentions: [{ uid: "me" }],
+      text: "hello",
+    }
+    mocks.readAiAttributes.mockResolvedValueOnce(null).mockResolvedValue({
+      zaloGroupAi: {
+        mode: "mentionOnly",
+        revision: "enabled-1",
+        effectiveAtMs: 1000,
+      },
+    })
+    await expect(
+      zaloAccountGroupService.getAiAudience(input),
+    ).resolves.toBeNull()
+    await expect(
+      zaloAccountGroupService.getAiAudience({ ...input, occurredAtMs: 999 }),
+    ).resolves.toBeNull()
+    await expect(
+      zaloAccountGroupService.getAiAudience({
+        ...input,
+        mentions: [{ uid: "another-member" }],
+      }),
+    ).resolves.toBeNull()
+    await expect(
+      zaloAccountGroupService.getAiAudience({
+        ...input,
+        providerGroupId: "other-thread",
+      }),
+    ).resolves.toBeNull()
+    await expect(
+      zaloAccountGroupService.getAiAudience(input),
+    ).resolves.toMatchObject({
+      origin: "ai",
+      aiRevision: "enabled-1",
+      senderId: "member",
+      providerGroupId: "provider-thread",
+    })
+  })
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.findAccount.mockResolvedValue(account)
@@ -249,6 +359,26 @@ describe("zaloAccountGroupService", () => {
       expect.anything(),
     )
     expect(mocks.sendGroupAndWait).not.toHaveBeenCalled()
+  })
+
+  it("reports missing send capability as an AI policy conflict for an accessible group", async () => {
+    vi.mocked(aiAgentService.findDefault).mockResolvedValueOnce({
+      id: "agent-1",
+    } as Awaited<ReturnType<typeof aiAgentService.findDefault>>)
+    mocks.updateInboxPolicy.mockResolvedValueOnce(null)
+    mocks.findGroup.mockResolvedValueOnce({
+      accessible: true,
+      sendEnabled: false,
+    })
+
+    await expect(
+      zaloAccountGroupService.updateInboxPolicy({
+        workspaceId: "workspace-1",
+        accountId: "account-1",
+        id: "g1",
+        aiMode: "all",
+      }),
+    ).rejects.toMatchObject({ httpStatusCode: 409 })
   })
 
   it("only marks missing groups after every provider group was persisted", async () => {

@@ -1,3 +1,15 @@
+import { zaloAccountGroupAiModeSchema } from "@chatbotx.io/sdk"
+import { z } from "zod"
+
+const groupAiSettingsSchema = z.object({
+  mode: zaloAccountGroupAiModeSchema,
+  revision: z.string().min(1),
+  effectiveAtMs: z.number().int().positive(),
+})
+
+export const readGroupAiSettings = (attributes: unknown) =>
+  groupAiSettingsSchema.safeParse(record(attributes)?.zaloGroupAi).data
+
 const groupAutomationSteps = new Set([
   "sendText",
   "sendImage",
@@ -65,3 +77,16 @@ export const allowsGroupAutomation = (input: {
   input.mode !== "disabled" &&
   (input.mode === "all" ||
     input.mentions.some((mention) => mention.uid === input.accountUid))
+
+export const allowsGroupAi = (
+  input: Omit<Parameters<typeof allowsGroupAutomation>[0], "mode"> & {
+    mode?: Parameters<typeof allowsGroupAutomation>[0]["mode"]
+    sendEnabled: boolean
+    senderId: string
+    text?: string
+  },
+) =>
+  input.sendEnabled &&
+  !!input.text?.trim() &&
+  input.senderId !== input.accountUid &&
+  allowsGroupAutomation({ ...input, mode: input.mode ?? "disabled" })
