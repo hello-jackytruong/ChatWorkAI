@@ -46,6 +46,7 @@ class WorkspaceHistory(WorkspaceScope):
 
 class WorkspaceChat(WorkspaceHistory):
     agent_id: Id
+    agent_name: str = Field("", max_length=256)
     request_id: UUID
     message: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
@@ -99,6 +100,9 @@ class WorkspaceRuntime:
             "status": row["state"],
             "text": row["text"],
             "agentos_run_id": row["native_id"],
+            "agent_id": row["config"].get("scope", {}).get("agent_id"),
+            "agent_name": row["config"].get("agent_name"),
+            "model_id": row["config"].get("model_id"),
             "steps": [
                 {
                     **({"id": step.id} if step.tool in MCP_WRITE_TOOLS else {}),
@@ -172,7 +176,7 @@ class WorkspaceRuntime:
         cfg = {
             key: value
             for key, value in cfg.items()
-            if key not in {"previous_turns", "workspace_timezone", "request_time"}
+            if key not in {"previous_turns", "workspace_timezone", "request_time", "agent_name"}
         }
         response = await api.post(
             f"/agents/{WORKSPACE_AGENT}/runs",
@@ -417,6 +421,7 @@ class WorkspaceRuntime:
                     {
                         "scope": data.agent_scope(),
                         "model_id": data.model_id,
+                        "agent_name": data.agent_name,
                         "agent_prompt": data.agent_prompt,
                         "introduction": data.introduction,
                         "workspace_timezone": timezone.key,

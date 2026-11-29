@@ -26,7 +26,7 @@ export async function POST(request: Request) {
   const { workspace_id, user_id, agent_id } = grant.data
   try {
     await authorizeWorkspaceAssistant(workspace_id, user_id)
-    const agent = await resolveWorkspaceAgent(workspace_id)
+    const agent = await resolveWorkspaceAgent(workspace_id, agent_id)
     if (agent.id === agent_id) {
       return Response.json(await issueJavisMcpToken(grant.data), { headers })
     }

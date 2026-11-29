@@ -12,12 +12,14 @@ const {
   mockFindActiveFlow,
   mockFindCustomFields,
   mockFindFirst,
+  mockFindInbox,
   mockFindMany,
   mockFindMembers,
   mockFindTags,
   mockInsert,
   mockInvalidateCacheByTags,
   mockListInboxTeams,
+  mockUpdateAutoReplyAgent,
   mockTransaction,
   mockUpdate,
   mockWithCache,
@@ -60,12 +62,14 @@ const {
     mockFindActiveFlow: vi.fn(),
     mockFindCustomFields: vi.fn(async () => []),
     mockFindFirst: dbClient.query.aiAgentModel.findFirst,
+    mockFindInbox: vi.fn(),
     mockFindMany: dbClient.query.aiAgentModel.findMany,
     mockFindMembers: vi.fn(),
     mockFindTags: vi.fn(async () => []),
     mockInsert,
     mockInvalidateCacheByTags: vi.fn(),
     mockListInboxTeams: vi.fn(async () => []),
+    mockUpdateAutoReplyAgent: vi.fn(),
     mockTransaction: dbClient.transaction,
     mockUpdate,
     mockWithCache: vi.fn(
@@ -85,6 +89,7 @@ vi.mock("@chatbotx.io/database/client", () => ({
     delete: mockDelete,
     insert: mockInsert,
     query: {
+      inboxModel: { findFirst: mockFindInbox },
       aiAgentModel: {
         findFirst: mockFindFirst,
         findMany: mockFindMany,
@@ -145,6 +150,10 @@ vi.mock("../src/enterprise/inbox-team/service", () => ({
 
 vi.mock("../src/flow/service", () => ({
   flowService: { findActiveById: mockFindActiveFlow },
+}))
+
+vi.mock("../src/inbox/service", () => ({
+  inboxService: { updateAutoReplyAgent: mockUpdateAutoReplyAgent },
 }))
 
 vi.mock("../src/tag/service", () => ({
@@ -225,6 +234,74 @@ describe("aiAgentService.findDefault", () => {
     await expect(
       aiAgentService.findDefault(workspaceId),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe("AI agent assignments", () => {
+  test("an assigned inbox uses its own workspace-scoped agent before the default", async () => {
+    mockFindInbox.mockResolvedValueOnce({ autoReplyAgentId: aiAgent.id })
+    await expect(
+      aiAgentService.findForInbox(workspaceId, "page-1"),
+    ).resolves.toBe(aiAgent)
+    expect(mockFindInbox).toHaveBeenCalledWith({
+      where: { id: "page-1", workspaceId },
+      columns: { autoReplyAgentId: true },
+    })
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      where: { id: aiAgent.id, workspaceId },
+    })
+    expect(mockWithCache).not.toHaveBeenCalled()
+  })
+
+  test("an inbox without an assignment uses the workspace default", async () => {
+    mockFindInbox.mockResolvedValueOnce({ autoReplyAgentId: null })
+    await expect(
+      aiAgentService.findForInbox(workspaceId, "zalo-1"),
+    ).resolves.toBe(aiAgent)
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      where: { isDefault: true, workspaceId },
+    })
+  })
+
+  test("inbox assignments use the inbox service with the same workspace scope", async () => {
+    const routing = {
+      defaultAgentId: null,
+      javisAgentId: null,
+      agents: [],
+      inboxes: [],
+    }
+    const getRouting = vi
+      .spyOn(aiAgentService, "getRouting")
+      .mockResolvedValueOnce(routing)
+    try {
+      await expect(
+        aiAgentService.setRouting(workspaceId, {
+          target: "inbox",
+          inboxId: "page-1",
+          agentId: aiAgent.id,
+        }),
+      ).resolves.toEqual(routing)
+      expect(mockUpdateAutoReplyAgent).toHaveBeenCalledWith({
+        workspaceId,
+        id: "page-1",
+        agentId: aiAgent.id,
+        tx: expect.any(Object),
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    } finally {
+      getRouting.mockRestore()
+    }
+  })
+
+  test("a foreign agent cannot be assigned to Javis", async () => {
+    mockFindFirst.mockResolvedValueOnce(undefined)
+    await expect(
+      aiAgentService.setRouting(workspaceId, {
+        target: "javis",
+        agentId: "foreign",
+      }),
+    ).rejects.toThrow("AI agent not found")
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 

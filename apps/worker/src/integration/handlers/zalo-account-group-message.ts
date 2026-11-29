@@ -97,7 +97,10 @@ export const receiveZaloAccountGroupMessage = async (
       ) {
         return
       }
-      const agent = await aiAgentService.findDefault(input.workspaceId)
+      const agent = await aiAgentService.findForInbox(
+        input.workspaceId,
+        contactInbox.inboxId,
+      )
       if (!agent) {
         return
       }

@@ -4,6 +4,8 @@ import { Button } from "@chatbotx.io/ui/components/ui/button"
 
 import { SparklesIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
+import Markdown from "react-markdown"
+import remarkGfm from "remark-gfm"
 import type { z } from "zod"
 import { JavisEvidence } from "./workspace-evidence"
 import type { workspaceAssistantView } from "./workspace-schema"
@@ -38,6 +40,12 @@ export function JavisTurn({
           className="mt-1 size-4 shrink-0 text-primary"
         />
         <div className="min-w-0 flex-1">
+          {(turn.agent_name || turn.agent_id) && (
+            <p className="mb-1 text-muted-foreground text-xs">
+              {turn.agent_name || `#${turn.agent_id}`}
+              {turn.model_id && ` · ${turn.model_id}`}
+            </p>
+          )}
           {turn.status === "thinking" && (
             <p className="text-muted-foreground text-sm" role="status">
               {t("agentos.workspace.processing")}
@@ -49,9 +57,15 @@ export function JavisTurn({
             </p>
           )}
           {turn.status === "answered" && (
-            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-              {turn.text}
-            </p>
+            <div className="space-y-3 break-words text-sm leading-relaxed [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_strong]:font-semibold [&_td]:border [&_td]:p-2 [&_th]:border [&_th]:p-2 [&_ul]:list-disc [&_ul]:pl-5">
+              <Markdown
+                disallowedElements={["img"]}
+                remarkPlugins={[remarkGfm]}
+                skipHtml
+              >
+                {turn.text}
+              </Markdown>
+            </div>
           )}
           {turn.steps?.map((step, index) =>
             showInline(step) && step.result !== undefined ? (

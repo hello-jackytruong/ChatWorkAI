@@ -22,9 +22,39 @@ import {
   toPublicAIAgentResource,
 } from "../schema/resource"
 
+import { agentRoutingInput, agentRoutingView } from "../schema/routing"
+
 const workspaceTokenAuthAPI = workspaceTokenAuthAPIForScope("automation")
 
 export const aiAgentsPublicRouter = {
+  routing: workspaceTokenAuthAPI
+    .route({
+      method: "GET",
+      path: "/v1/ai-agents/routing",
+      summary: "Get AI agent assignments",
+      description:
+        "Returns the workspace and Javis defaults, eligible models, and each connected inbox’s assigned agent.",
+      tags: ["AI Agents"],
+    })
+    .output(agentRoutingView)
+    .errors(possibleErrorsOnFindingResource)
+    .handler(({ context }) => aiAgentService.getRouting(context.workspace.id)),
+  updateRouting: workspaceTokenAuthAPI
+    .route({
+      method: "PATCH",
+      path: "/v1/ai-agents/routing",
+      summary: "Update AI agent assignment",
+      description:
+        "Set the channel fallback (default), the agent for a particular inbox, or the separate workspace default for Javis. Omit agentId or pass null to clear the assignment.",
+      tags: ["AI Agents"],
+      spec: mcpSpec({ hitlPolicy: "confirm_diff" }),
+    })
+    .input(agentRoutingInput)
+    .output(agentRoutingView)
+    .errors(possibleErrorsOnMutatingResource)
+    .handler(({ context, input }) =>
+      aiAgentService.setRouting(context.workspace.id, input),
+    ),
   list: workspaceTokenAuthAPI
     .route({
       method: "GET",

@@ -129,7 +129,6 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
 
   const { workspaceId, threadId, turnId, stepId } = input
   await authorizeWorkspaceAssistant(workspaceId, actor.userId)
-  const agent = await resolveWorkspaceAgent(workspaceId)
   const scope = {
     workspace_id: workspaceId,
     user_id: actor.userId,
@@ -171,11 +170,15 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
   let status: "succeeded" | "failed" | "unknown" = "failed"
   let result: unknown
   const proposed = claimSchema.safeParse(await claim.json().catch(() => null))
-  if (proposed.success && agent.id === proposed.data.agent_id) {
+  if (proposed.success) {
     const { tool, arguments: args } = proposed.data
     const operationId = getJavisMcpMutationOperationId(tool)
     if (operationId && isJavisMcpMutationInputAllowed(tool, args)) {
       try {
+        const agent = await resolveWorkspaceAgent(
+          workspaceId,
+          proposed.data.agent_id,
+        )
         const token = await issueJavisMcpToken({
           workspace_id: workspaceId,
           user_id: actor.userId,

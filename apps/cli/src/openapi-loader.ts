@@ -124,6 +124,7 @@ const SINGLETON_RESOURCES = new Set([
 // otherwise both would derive the same command name and one would be dropped.
 const METHOD_VERBED_SINGLETON_PATHS = new Set([
   "workspace/settings",
+  "ai-agents/routing",
   "messenger/templates/{id}",
   "products/meta-catalog",
   "ecommerce/settings",

@@ -198,9 +198,19 @@ exports[`public API spec — operation naming guard > operation list (operationI
     "path": "/v1/ai-agents",
   },
   {
+    "method": "GET",
+    "operationId": "aiAgents.routing",
+    "path": "/v1/ai-agents/routing",
+  },
+  {
     "method": "PATCH",
     "operationId": "aiAgents.update",
     "path": "/v1/ai-agents/{id}",
+  },
+  {
+    "method": "PATCH",
+    "operationId": "aiAgents.updateRouting",
+    "path": "/v1/ai-agents/routing",
   },
   {
     "method": "POST",

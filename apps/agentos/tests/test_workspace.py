@@ -11,6 +11,7 @@ from agno.models.openai import OpenAIChat
 from fastapi.testclient import TestClient
 from pilot import create_app, runtime_url
 from sqlalchemy import create_engine, text, update
+from workspace import WorkspaceRuntime
 from workspace_storage import start_turn, workspace_steps, workspace_turns
 
 
@@ -189,6 +190,28 @@ def wait_for_turn(client, identity, count):
             return turns
         time.sleep(0.1)
     pytest.fail("the workspace turn did not complete")
+
+
+def test_workspace_turn_preserves_the_agent_and_model_used():
+    row = {
+        "id": str(uuid4()),
+        "request": "How many contacts today?",
+        "state": "answered",
+        "text": "42 contacts",
+        "native_id": None,
+        "config": {
+            "scope": {"agent_id": "51"},
+            "agent_name": "Operations",
+            "model_id": "gpt-4o-mini",
+        },
+    }
+    turn = WorkspaceRuntime.turn_view(row)
+    assert (turn["agent_id"], turn["agent_name"], turn["model_id"]) == (
+        "51", "Operations", "gpt-4o-mini"
+    )
+
+    row["config"].pop("agent_name")
+    assert WorkspaceRuntime.turn_view(row)["agent_name"] is None
 
 
 def test_workspace_chat_is_scoped_durable_idempotent_and_uses_tools(workspace):

@@ -37,8 +37,7 @@ export async function processZaloAccountGroupAi(
     return
   }
 
-  const [agent, conversation, contactInbox, workspace] = await Promise.all([
-    aiAgentService.findDefault(workspaceId),
+  const [conversation, contactInbox, workspace] = await Promise.all([
     conversationService.findBy({
       where: { id: groupAudience.conversationId, workspaceId },
     }),
@@ -49,12 +48,19 @@ export async function processZaloAccountGroupAi(
     workspaceService.findById({ id: workspaceId }),
   ])
   if (
-    agent?.id !== data.agentId ||
     !conversation ||
     contactInbox?.contactKind !== "channelGroup" ||
     contactInbox.contactId !== conversation.contactId ||
     !workspaceService.isActiveNow(workspace)
   ) {
+    return
+  }
+
+  const agent = await aiAgentService.findForInbox(
+    workspaceId,
+    contactInbox.inboxId,
+  )
+  if (agent?.id !== data.agentId) {
     return
   }
 

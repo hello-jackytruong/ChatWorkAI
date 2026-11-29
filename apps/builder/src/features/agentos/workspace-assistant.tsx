@@ -26,6 +26,7 @@ type Submission = {
   threadId: string
   requestId: string
   message: string
+  agentId?: string
 }
 
 function getThreadHistoryKey(workspaceId: string, threadId: string | null) {
@@ -54,6 +55,7 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
   const t = useTranslations()
   const cache = useQueryClient()
   const [selectedThread, selectThread] = useState<string | null>()
+  const [agentId, setAgentId] = useState("")
   const [draft, setDraft] = useState("")
   const pending = useRef<Submission | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -64,6 +66,13 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
     queryKey: threadKey,
     queryFn: () => client.agentosAPI.workspace({ action: "list", workspaceId }),
   })
+  const agents = threads.data?.agents ?? []
+  const effectiveAgentId = agents.some((agent) => agent.id === agentId)
+    ? agentId
+    : ""
+  const defaultAgent = agents.find(
+    (agent) => agent.id === threads.data?.defaultAgentId,
+  )
   const newestThread = threads.isError
     ? null
     : (threads.data?.threads?.[0]?.id ?? null)
@@ -170,12 +179,13 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
     // the accepted run even when its original response was lost.
     const retry = pending.current
     const submission =
-      retry?.message === message
+      retry?.message === message && (retry.agentId ?? "") === effectiveAgentId
         ? retry
         : {
             threadId: threadId ?? crypto.randomUUID(),
             requestId: crypto.randomUUID(),
             message,
+            ...(effectiveAgentId && { agentId: effectiveAgentId }),
           }
     pending.current = submission
     submit.mutate(submission)
@@ -187,6 +197,27 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
         <header className="flex h-14 shrink-0 items-center gap-3 border-b px-5">
           <SparklesIcon aria-hidden className="size-5 text-primary" />
           <h1 className="font-semibold text-lg">{t("agentos.title")}</h1>
+          <select
+            aria-label={t("agentos.workspace.selectAgent")}
+            className="ml-auto min-w-0 max-w-[70%] truncate rounded-md border bg-background px-2 py-1 text-sm"
+            disabled={isBusy || agents.length === 0}
+            onChange={(event) => setAgentId(event.target.value)}
+            value={effectiveAgentId}
+          >
+            <option value="">
+              {defaultAgent
+                ? t("agentos.workspace.defaultAgent", {
+                    name: defaultAgent.name,
+                    model: defaultAgent.javisModel ?? "",
+                  })
+                : t("agentos.workspace.noAgent")}
+            </option>
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} · {agent.javisModel}
+              </option>
+            ))}
+          </select>
         </header>
 
         <div

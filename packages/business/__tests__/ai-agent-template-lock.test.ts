@@ -89,6 +89,10 @@ vi.mock("../src/template/template-resource-locks", () => ({
   },
 }))
 
+vi.mock("../src/inbox/service", () => ({
+  inboxService: { updateAutoReplyAgent: vi.fn() },
+}))
+
 const { aiAgentService } = await import("../src/ai-agent/service")
 
 const workspaceId = "workspace-1"

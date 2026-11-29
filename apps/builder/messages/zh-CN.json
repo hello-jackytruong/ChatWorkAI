@@ -1,6 +1,9 @@
 {
   "agentos": {
     "workspace": {
+      "selectAgent": "Choose the Javis agent",
+      "defaultAgent": "Default · {name} · {model}",
+      "noAgent": "No compatible AI agent",
       "confirmChange": "Review workspace change",
       "approveChange": "Confirm change",
       "applyingChange": "Applying change…",
@@ -1135,6 +1138,22 @@
     "title": "广告"
   },
   "aiAgent": {
+    "routing": {
+      "title": "Agent assignments",
+      "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",
+      "loading": "Loading assignments…",
+      "loadError": "Could not load agent assignments.",
+      "saveError": "Could not save the assignment.",
+      "workspaceDefault": "Default for all inboxes",
+      "unassigned": "No default agent",
+      "javisDefault": "Default for Javis",
+      "javisFallback": "Use workspace fallback",
+      "modelUnavailable": "OpenAI model unavailable",
+      "inbox": "Page or connected account",
+      "selectInbox": "Choose an inbox",
+      "inboxAgent": "Agent for this inbox",
+      "inherit": "Use workspace default"
+    },
     "javisModel": "Javis 模型（OpenAI）",
     "allowJavisSend": "允许 Javis 在人工批准后发送消息",
     "javisEnabled": "从工作区侧边栏打开 Javis。",

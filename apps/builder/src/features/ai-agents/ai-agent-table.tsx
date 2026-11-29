@@ -20,6 +20,7 @@ import type { listAIAgents } from "@/features/ai-agents/queries"
 import { UpdateAIAgentDialog } from "@/features/ai-agents/update-ai-agent"
 import type { listIntegrationOpenaiCompatible } from "@/features/integration-openai-compatible/queries"
 import { TemplateLockedList } from "@/features/templates/components/lock-context"
+import { AgentRouting } from "./components/agent-routing"
 import type { AIAgentActionOptions } from "./components/ai-actions-field"
 import { BotReplyDelayDialog } from "./components/bot-reply-delay-dialog"
 import { ChangeDefault } from "./components/change-default"
@@ -98,6 +99,12 @@ export function AIAgentsTable({
         {javisSettings && (
           <JavisWorkspaceStatus
             settings={javisSettings}
+            workspaceId={workspaceId}
+          />
+        )}
+        {javisSettings && (
+          <AgentRouting
+            showJavis={javisSettings.enabled}
             workspaceId={workspaceId}
           />
         )}

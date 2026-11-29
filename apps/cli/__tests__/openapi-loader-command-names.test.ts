@@ -290,6 +290,12 @@ describe("pathAndMethodToCommandName — response SLA singleton", () => {
 
 describe("pathAndMethodToCommandName — workspace settings singleton", () => {
   test("GET and PATCH on the same path get distinct commands", () => {
+    expect(pathAndMethodToCommandName("/v1/ai-agents/routing", "GET")).toBe(
+      "ai-agents:routing:get",
+    )
+    expect(pathAndMethodToCommandName("/v1/ai-agents/routing", "PATCH")).toBe(
+      "ai-agents:routing:update",
+    )
     expect(pathAndMethodToCommandName("/v1/workspace/settings", "GET")).toBe(
       "workspace:settings:get",
     )

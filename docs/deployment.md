@@ -298,13 +298,24 @@ release enables the private `agentos` Compose profile when its production dotenv
 contains a nonempty `AGENTOS_WORKSPACE_IDS`. Enter the internal workspace IDs as
 a comma-separated list. This is the only pilot setting in the production dotenv.
 
-Configure the workspace OpenAI connection in Builder. The Javis page uses
-the default AI agent if it has a native OpenAI model, or the oldest configured
-agent with a native OpenAI model. Its prompt and introduction come from the AI agent.
-AgentOS
+Configure the workspace OpenAI connection in Builder. Under **AI → Agents**,
+workspace administrators can assign a default for all inboxes, override it for
+a connected Page or account, and set a separate Javis default. The inbox
+assignment applies when ChatWork chooses an automatic reply agent. Published
+flows and Global Router retain their own routing.
+
+On the Javis page, choose a compatible agent for the next turn. The menu shows
+the effective default, and new history entries include the agent and model
+that ran each turn. The server uses the Javis assignment, then a compatible
+workspace default, then the oldest compatible agent. The selected agent
+supplies its prompt and introduction. AgentOS
 requests credentials for the selected model from Builder through the private
 `POST /api/internal/agentos/model-credential` callback at `http://builder:3000`.
-The normal ChatWork application database migration adds nullable `AIAgent.introduction` and `AIAgent.javisCanSend` with a database default of false. Existing agents start with Javis sending disabled.
+The ChatWork application migration adds nullable `AIAgent.introduction` and
+`AIAgent.javisCanSend` with a database default of false. Existing agents start
+with Javis sending disabled. The agent assignment migration adds nullable
+`Workspace.javisAgentId` and `Inbox.autoReplyAgentId`. The deployment workflow
+applies both through its regular Builder database migration step.
 
 The release script derives a dedicated runtime database password from the raw
 Compose `POSTGRES_PASSWORD` and a service authentication secret from

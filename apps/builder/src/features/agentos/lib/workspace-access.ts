@@ -37,6 +37,7 @@ function configuredAgent(
   return agent && modelId
     ? {
         id: agent.id,
+        name: agent.name,
         modelId,
         prompt: agent.prompt,
         introduction: agent.introduction,
@@ -44,7 +45,33 @@ function configuredAgent(
     : undefined
 }
 
-export async function resolveWorkspaceAgent(workspaceId: string) {
+export async function resolveWorkspaceAgent(
+  workspaceId: string,
+  agentId?: string,
+) {
+  if (agentId) {
+    const selected = configuredAgent(
+      await aiAgentService.findByIdForWorkspace({ workspaceId, id: agentId }),
+    )
+    if (!selected) {
+      throw new ORPCError("PILOT_MODEL_REQUIRED", { status: 422 })
+    }
+    return selected
+  }
+
+  const dedicatedId = await aiAgentService.findJavisDefaultId(workspaceId)
+  if (dedicatedId) {
+    const dedicated = configuredAgent(
+      await aiAgentService.findByIdForWorkspace({
+        workspaceId,
+        id: dedicatedId,
+      }),
+    )
+    if (dedicated) {
+      return dedicated
+    }
+  }
+
   const preferred = configuredAgent(
     await aiAgentService.findDefault(workspaceId),
   )

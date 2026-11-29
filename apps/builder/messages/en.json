@@ -1,12 +1,15 @@
 {
   "agentos": {
     "workspace": {
+      "selectAgent": "Choose the Javis agent",
+      "defaultAgent": "Default · {name} · {model}",
+      "noAgent": "No compatible AI agent",
       "confirmChange": "Review workspace change",
       "approveChange": "Confirm change",
       "applyingChange": "Applying change…",
       "changeFailed": "The workspace change was rejected.",
       "changeUnknown": "Check the work history before trying this change again.",
-      "modelSelection": "Javis uses the default AI agent if it has a native OpenAI model. Otherwise it uses the oldest agent configured with one.",
+      "modelSelection": "Choose a default agent for Javis below. Without an assignment, Javis uses a compatible workspace default or the oldest agent with a native OpenAI model.",
       "totalContacts": "{count, number} contacts",
       "contacts": "Contacts",
       "openSource": "Open source conversation",
@@ -987,6 +990,22 @@
     "user": "User"
   },
   "aiAgent": {
+    "routing": {
+      "title": "Agent assignments",
+      "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",
+      "loading": "Loading assignments…",
+      "loadError": "Could not load agent assignments.",
+      "saveError": "Could not save the assignment.",
+      "workspaceDefault": "Default for all inboxes",
+      "unassigned": "No default agent",
+      "javisDefault": "Default for Javis",
+      "javisFallback": "Use workspace fallback",
+      "modelUnavailable": "OpenAI model unavailable",
+      "inbox": "Page or connected account",
+      "selectInbox": "Choose an inbox",
+      "inboxAgent": "Agent for this inbox",
+      "inherit": "Use workspace default"
+    },
     "javisModel": "Javis model (OpenAI)",
     "allowJavisSend": "Allow Javis to send after human approval",
     "javisEnabled": "Javis is available from the workspace sidebar.",

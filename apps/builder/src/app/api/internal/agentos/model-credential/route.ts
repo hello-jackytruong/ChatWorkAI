@@ -45,7 +45,10 @@ export async function POST(request: Request) {
   try {
     if ("purpose" in data) {
       await authorizeWorkspaceAssistant(data.workspace_id, data.user_id)
-      const agent = await resolveWorkspaceAgent(data.workspace_id)
+      const agent = await resolveWorkspaceAgent(
+        data.workspace_id,
+        data.agent_id,
+      )
       if (agent.id !== data.agent_id || agent.modelId !== data.model_id) {
         return new Response(null, { status: 404, headers })
       }

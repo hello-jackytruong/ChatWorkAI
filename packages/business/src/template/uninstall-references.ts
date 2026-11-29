@@ -338,6 +338,20 @@ export const COLUMN_SLOTS: readonly ColumnSlot[] = [
     column: "aiAgentId",
     workspaceColumn: WS,
   },
+  {
+    parent: "aiAgent",
+    inboundKind: null,
+    table: "Inbox",
+    column: "autoReplyAgentId",
+    workspaceColumn: WS,
+  },
+  {
+    parent: "aiAgent",
+    inboundKind: null,
+    table: "Workspace",
+    column: "javisAgentId",
+    workspaceColumn: "id",
+  },
   // Order history and catalog sync rows of a product the installer sold or synced.
   {
     parent: "product",

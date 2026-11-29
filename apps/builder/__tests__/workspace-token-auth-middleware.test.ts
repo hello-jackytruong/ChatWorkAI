@@ -591,7 +591,10 @@ describe("Javis delegation", () => {
       "/v1/tags",
     )
     expect(authorizeJavis).toHaveBeenCalledWith("11", "member-1")
-    expect(resolveAgent).toHaveBeenCalledWith("11")
+    expect(resolveAgent).toHaveBeenCalledWith(
+      grant.workspace_id,
+      grant.agent_id,
+    )
     expect(withAuditContext).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: grant.user_id,

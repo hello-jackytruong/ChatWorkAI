@@ -10,6 +10,7 @@ export const workspaceAssistantInput = z.discriminatedUnion("action", [
   thread.extend({
     action: z.literal("chat"),
     requestId: z.uuid(),
+    agentId: zodBigintIdAsString().optional(),
     message: z.string().trim().min(1).max(4000),
   }),
 ])
@@ -31,11 +32,24 @@ const turn = z.object({
   request: z.string().max(4000),
   status: z.enum(["thinking", "answered", "failed"]),
   text: z.string().max(32_000),
+  agent_id: zodBigintIdAsString().nullish(),
+  agent_name: z.string().max(256).nullish(),
+  model_id: z.string().max(128).nullish(),
   agentos_run_id: z.string().max(128).nullish(),
   steps: z.array(workspaceStep).max(20).optional(),
 })
 
 export const workspaceAssistantView = z.object({
+  agents: z
+    .array(
+      z.object({
+        id: zodBigintIdAsString(),
+        name: z.string(),
+        javisModel: z.string().nullable(),
+      }),
+    )
+    .optional(),
+  defaultAgentId: zodBigintIdAsString().nullish(),
   threads: z
     .array(z.object({ id: z.uuid(), title: z.string().max(256) }))
     .max(100)

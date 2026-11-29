@@ -420,3 +420,12 @@ export const aiMcpServerAuth = z.discriminatedUnion("type", [
   }),
 ])
 export type AIMcpServerAuth = z.infer<typeof aiMcpServerAuth>
+
+const javisModelId = /^[a-zA-Z0-9._:-]{1,128}$/
+
+export function getJavisModel(models: unknown): string | undefined {
+  const model = aiAgentProviderModels
+    .parse(models)
+    .find((entry) => "provider" in entry && entry.provider === "openai")?.model
+  return model && javisModelId.test(model) ? model : undefined
+}

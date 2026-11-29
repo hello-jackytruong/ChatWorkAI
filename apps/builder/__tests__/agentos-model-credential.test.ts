@@ -6,7 +6,6 @@ const m = vi.hoisted(() => ({
   conversation: vi.fn(),
   inbox: vi.fn(),
   agent: vi.fn(),
-  defaultAgent: vi.fn(),
   connection: vi.fn(),
   quota: vi.fn(),
 }))
@@ -28,7 +27,6 @@ vi.mock("@chatbotx.io/business", () => ({
   contactInboxService: { findByIdForWorkspace: m.inbox },
   aiAgentService: {
     findByIdForWorkspace: m.agent,
-    findDefault: m.defaultAgent,
     listAIAgents: vi.fn(async () => ({ data: [], pageCount: 0 })),
   },
   integrationOpenAIService: { findByWorkspaceId: m.connection },
@@ -170,7 +168,7 @@ test("missing or disconnected workspace credential returns an empty non-cacheabl
 })
 
 test("workspace credential authorizes the workspace agent without a customer conversation", async () => {
-  m.defaultAgent.mockResolvedValue({
+  m.agent.mockResolvedValue({
     id: "41",
     models: [{ provider: "openai", model: "gpt-4o-mini" }],
   })
@@ -187,11 +185,8 @@ test("workspace credential authorizes the workspace agent without a customer con
   expect(m.member).toHaveBeenCalledWith({ workspaceId: "11", userId: "51" })
 })
 
-test("workspace credential cannot resolve a different agent or revoked membership", async () => {
-  m.defaultAgent.mockResolvedValue({
-    id: "42",
-    models: [{ provider: "openai", model: "gpt-4o-mini" }],
-  })
+test("workspace credential rejects an agent outside the workspace or revoked membership", async () => {
+  m.agent.mockResolvedValue(undefined)
   const scope = {
     workspace_id: "11",
     user_id: "51",

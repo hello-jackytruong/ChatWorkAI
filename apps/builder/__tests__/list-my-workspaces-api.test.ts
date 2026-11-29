@@ -72,6 +72,7 @@ vi.mock("@chatbotx.io/database/schema", () => ({
       id: z.string(),
       name: z.string(),
       token: z.string().nullable(),
+      javisAgentId: z.string().nullable(),
     }),
   workspaceDeletionRecordDetailsSchema: z.object({}),
   workspaceDeletionRecordUsageSnapshotSchema: z.object({}),
@@ -99,7 +100,9 @@ describe("GET /users/me/workspaces", () => {
 
   test("output schema passes model fields through and drops unknown keys", () => {
     const parsed = procedure.outputSchema?.parse({
-      workspaces: [{ id: "ws-1", name: "Acme", extraneous: "x" }],
+      workspaces: [
+        { id: "ws-1", name: "Acme", extraneous: "x", javisAgentId: "1" },
+      ],
     }) as { workspaces: Record<string, unknown>[] }
 
     expect(parsed.workspaces[0]).toEqual({ id: "ws-1", name: "Acme" })

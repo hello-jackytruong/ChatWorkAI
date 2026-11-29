@@ -34,7 +34,7 @@ export async function POST(request: Request) {
   } = payload.data
   try {
     await authorizeWorkspaceAssistant(workspaceId, userId)
-    const agent = await resolveWorkspaceAgent(workspaceId)
+    const agent = await resolveWorkspaceAgent(workspaceId, agent_id)
     if (agent.id !== agent_id) {
       return new Response(null, { status: 404, headers })
     }

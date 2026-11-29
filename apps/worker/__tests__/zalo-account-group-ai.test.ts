@@ -42,7 +42,7 @@ vi.mock("@chatbotx.io/business/zalo-account/group-inbox", () => ({
   zaloAccountGroupInboxService: { receive: mocks.receive },
 }))
 vi.mock("@chatbotx.io/business", () => ({
-  aiAgentService: { findDefault: mocks.findAgent },
+  aiAgentService: { findForInbox: mocks.findAgent },
   contactInboxService: { findByIdForWorkspace: mocks.findInbox },
   conversationService: { findBy: mocks.findConversation },
   messageService: { findWithAttachments: mocks.findMessage },

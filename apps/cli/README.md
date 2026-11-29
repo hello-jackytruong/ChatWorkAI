@@ -530,6 +530,9 @@ chatbotx ai-agents create --name <name> --prompt <prompt> --temperature <tempera
                                                      # [--webSearchAuthorizedDomains --isRichResponse --introduction <member greeting>]
 chatbotx ai-agents update <id>                       # Same fields as create, all optional (partial update)
 chatbotx ai-agents delete <id>
+chatbotx ai-agents routing get
+chatbotx ai-agents routing update --target <default|javis|inbox> # [--agentId <id>] [--inboxId <id>]
+                                                                # Omit --agentId to clear the assignment
 ```
 
 ---

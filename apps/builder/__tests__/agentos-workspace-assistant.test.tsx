@@ -40,7 +40,10 @@ test("submits within the workspace and shows durably saved chat and tool results
     id: "1",
     request,
     status: "answered",
-    text: "42 contacts",
+    text: "There are **42 contacts**.\n\n- Webchat\n- Zalo\n\n<img src=evil>",
+    agent_id: "2",
+    agent_name: "Operations",
+    model_id: "gpt-4o-mini",
     steps: [
       {
         tool: "count_inbound_contacts",
@@ -62,6 +65,11 @@ test("submits within the workspace and shows durably saved chat and tool results
     if (input.action === "list") {
       return Promise.resolve({
         threads: sent ? [{ id: threadId, title: request }] : [],
+        defaultAgentId: "1",
+        agents: [
+          { id: "1", name: "Default agent", javisModel: "gpt-4.1-mini" },
+          { id: "2", name: "Operations", javisModel: "gpt-4o-mini" },
+        ],
       })
     }
     return Promise.resolve({ turns: sent ? [turn] : [] })
@@ -80,6 +88,16 @@ test("submits within the workspace and shows durably saved chat and tool results
   )
   try {
     await act(async () => root.render(screen()))
+    await vi.waitFor(() =>
+      expect(host.querySelector('option[value="2"]')).not.toBeNull(),
+    )
+    const select = host.querySelector("select")
+    act(() => {
+      if (select) {
+        select.value = "2"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+    })
     const textarea = host.querySelector("textarea") as HTMLTextAreaElement
     act(() => {
       Object.getOwnPropertyDescriptor(
@@ -105,7 +123,16 @@ test("submits within the workspace and shows durably saved chat and tool results
       threadId: expect.any(String),
       requestId: expect.any(String),
       message: request,
+      agentId: "2",
     })
+    expect(host.querySelector("article strong")?.textContent).toBe(
+      "42 contacts",
+    )
+    expect(host.querySelector("article ul li")?.textContent).toBe("Webchat")
+    expect(host.querySelector("article img")).toBeNull()
+    expect(host.querySelector("article")?.textContent).toContain(
+      "Operations · gpt-4o-mini",
+    )
     expect(host.textContent).toContain("count_inbound_contacts")
     expect(host.querySelector("table")?.textContent).toContain("webchat42")
     expect(host.textContent).toContain("42")

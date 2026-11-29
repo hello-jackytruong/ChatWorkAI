@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   boolean,
   index,
   pgTable,
@@ -12,6 +13,7 @@ import {
   sharedColumns,
   timestampConfig,
 } from "../partials/shared"
+import { aiAgentModel } from "./ai-agent"
 import { workspaceModel } from "./workspace"
 
 export const inboxModel = pgTable(
@@ -27,6 +29,13 @@ export const inboxModel = pgTable(
         onDelete: "cascade",
         onUpdate: "cascade",
       }),
+    autoReplyAgentId: bigintAsString().references(
+      (): AnyPgColumn => aiAgentModel.id,
+      {
+        onDelete: "set null",
+        onUpdate: "cascade",
+      },
+    ),
     status: text().notNull().default("connected"),
     markReadOnOutbound: boolean().notNull().default(false),
     disconnectedAt: timestamp(timestampConfig),
@@ -37,6 +46,7 @@ export const inboxModel = pgTable(
     threadControlSeenAt: timestamp(timestampConfig),
   },
   (table) => [
+    index("Inbox_autoReplyAgentId_idx").on(table.autoReplyAgentId),
     index("Inbox_workspaceId_idx").using(
       "btree",
       table.workspaceId.asc().nullsLast(),

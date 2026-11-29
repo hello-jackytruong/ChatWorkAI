@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
   credential: vi.fn(),
 }))
+vi.mock("@chatbotx.io/business", () => ({ aiAgentService: {} }))
 vi.mock("@/env", () => ({
   env: {
     AGENTOS_URL: "http://agentos:7777",
@@ -32,6 +33,7 @@ beforeEach(() => {
   })
   mocks.resolve.mockResolvedValue({
     id: "2",
+    name: "Javis operations",
     modelId: "gpt-4o-mini",
     prompt: "",
     introduction: "",
@@ -62,16 +64,18 @@ test("sending a workspace request starts a durable turn without any customer ide
     requestId,
     message: "Count customers",
     userId: "spoofed",
-    agentId: "spoofed",
+    agentId: "2",
   })
   await expect(runWorkspaceAssistant(input, actor)).resolves.toEqual(thinking)
   expect(mocks.authorize).toHaveBeenCalledWith("1", actor.userId)
+  expect(mocks.resolve).toHaveBeenCalledWith("1", "2")
   const [[url, init]] = fetchMock.mock.calls
   expect(url.pathname).toBe("/workspace/chat")
   expect(JSON.parse(init.body as string)).toEqual({
     workspace_id: "1",
     user_id: actor.userId,
     agent_id: "2",
+    agent_name: "Javis operations",
     thread_id: threadId,
     request_id: requestId,
     message: "Count customers",
