@@ -2,7 +2,7 @@
 
 The builder is the OAuth authorization server for the MCP resource server. Discovery is served at `/.well-known/oauth-authorization-server` (and the OpenID-compatible alias `/.well-known/openid-configuration`). Discovery advertises Better Auth's `/api/auth/oauth2/authorize`, `/api/auth/oauth2/token` and `/api/auth/oauth2/register` directly. The first authorization shows the consent screen at `/oauth/consent`, where the workspace is chosen; later authorizations reuse the stored consent and its workspace. `/oauth/sign-in` sends the user back to the authorize endpoint after login.
 
-The resource server publishes RFC 9728 metadata at `/.well-known/oauth-protected-resource`. Requests under `/mcp/*` advertise the canonical configured resource URL, `<builder-origin>/mcp`, rather than an endpoint-specific URL. Unauthenticated MCP endpoints challenge with `WWW-Authenticate: Bearer resource_metadata="..."`.
+Unauthenticated MCP endpoints challenge with `WWW-Authenticate: Bearer resource_metadata="..."`. The RFC 9728 discovery document named in the challenge advertises the exact endpoint, such as `<builder-origin>/mcp/sse` or `<builder-origin>/mcp/messages`. The authorization server normalizes both transport URLs to the shared token audience at `<builder-origin>/mcp`.
 
 The provider issues JWT access tokens for the MCP resource with a five-minute lifetime. Refresh-token and consent rows remain database-backed. Revoking a client deletes its consent and refresh credentials immediately. The public API rejects the client's access JWT on the next request because it requires a live consent; only the MCP server's introspection cache can keep an already-issued token usable, for at most its five-minute expiry.
 
@@ -10,8 +10,8 @@ The public API accepts OAuth tokens only in `Authorization: Bearer`. Only worksp
 
 Two variables describe the same resource URL and must agree:
 
-- Builder `MCP_PUBLIC_URL` is the full resource URL, defaulting to `<NEXT_PUBLIC_BUILDER_URL>/mcp`. It is the `aud` of every issued access token and the `resource` in the builder's protected-resource metadata.
-- MCP server `CHATBOTX_MCP_PUBLIC_URL` is the public origin only; the server appends `/mcp` to advertise its resource. Without it, the origin is derived from request headers, which may expose an internal HTTP host behind an incorrectly configured proxy, so set it in production.
+- Builder `MCP_PUBLIC_URL` is the full resource URL, defaulting to `<NEXT_PUBLIC_BUILDER_URL>/mcp`. It is the `aud` of every issued access token and the base path for the builder's protected-resource metadata.
+- MCP server `CHATBOTX_MCP_PUBLIC_URL` is the public origin for protected-resource discovery and bearer challenges. Without it, the origin is derived from request headers, which may expose an internal HTTP host behind an incorrectly configured proxy, so set it in production.
 
 Keep `MCP_PUBLIC_URL` equal to `<CHATBOTX_MCP_PUBLIC_URL origin>/mcp`. If they differ, clients request a resource the tokens are not issued for, and every request is rejected with 401 after an otherwise successful OAuth flow.
 
@@ -47,9 +47,9 @@ on loopback hosts during local development.
 ## Production topology
 
 The load balancer MUST expose the builder's `/mcp/*` proxy publicly. The builder
-serves RFC 9728 discovery at `/.well-known/oauth-protected-resource/mcp/*`;
-that metadata and all issued access-token audiences use the single canonical
-`MCP_PUBLIC_URL` resource (default `<builder-origin>/mcp`). Set the MCP server's
+serves RFC 9728 discovery at `/.well-known/oauth-protected-resource/mcp/*`
+with per-endpoint resource identifiers. Issued access tokens use the shared
+`MCP_PUBLIC_URL` audience. Set the MCP server's
 `CHATBOTX_MCP_PUBLIC_URL` to the same public origin so bearer challenges
 advertise HTTPS rather than an internal or HTTP proxy URL.
 
