@@ -1,7 +1,7 @@
 # Chatwork AI: Ubuntu + Cloudflare R2
 
 Production releases come from **dev** via `.github/workflows/deploy-production.yml`.
-The workflow reuses the full CI gate, builds six application images on GitHub,
+The workflow reuses the full CI gate, builds seven application images on GitHub,
 then bootstraps Ubuntu, synchronizes the exact source revision and the production
 dotenv from GitHub Secrets, and pulls images. The server never compiles source.
 Local validation does not push code or deploy to a real server.
@@ -17,8 +17,8 @@ Its Zalo Personal bridge, RustFS bootstrapping, separate deployment baselines an
 hard-coded `/root/apps/ChatbotX` path are not applicable here. This repository
 uses `apps/zalo-account-gateway` and external R2 instead.
 
-All six application images are built for each dev push. This deliberately uses
-a single coherent revision across builder/worker/realtime/MCP/executor/gateway;
+All seven application images are built for each dev push. This deliberately uses
+a single coherent revision across builder/worker/realtime/MCP/executor/gateway/AgentOS;
 selective deployment requires a reliable last-successful dependency baseline
 and is not necessary for the initial deployment. The existing release workflow
 continues to publish upstream-style images on main; production uses a distinct
@@ -79,7 +79,8 @@ when adopting an installation; URI-encode passwords in `DATABASE_URL`.
 
 ### What each workflow run does
 
-1. Runs CI and builds revision-addressed images on GitHub, keeping existing SHA tags.
+1. Runs CI, exercises the locked AgentOS runtime against a disposable PostgreSQL
+   database, and builds revision-addressed images on GitHub, keeping existing SHA tags.
 2. Streams dotenv, the job-scoped GitHub token, bootstrap script and migration
    fingerprint directly through verified SSH stdin into a mode-0700 temp directory.
 3. Creates the deploy root; installs missing bootstrap tools; takes host locks.
@@ -248,9 +249,126 @@ MCP container using its runtime `MCP_PROXY_URL`. OAuth discovery under
 and OAuth issuer from `APP_URL`. Do not proxy `/storage` to RustFS in
 this R2 configuration.
 
+The public Nginx virtual hosts are managed on the Ubuntu host. For each public
+server block that proxies to Builder, including a catch-all host if present,
+install the release's callback denial snippet and include it inside that block.
+The exact location returns HTTP 404 before proxying. The internal Compose call
+goes directly to `builder:3000`.
+
+```sh
+sudo install -m 0644 /opt/chatworkai/repo/scripts/deployment/nginx-agentos-callback.conf /etc/nginx/snippets/chatworkai-agentos-callback.conf
+```
+
+```nginx
+include /etc/nginx/snippets/chatworkai-agentos-callback.conf;
+```
+
+After adding the include, validate and reload the host configuration.
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Builder also checks the direct internal Host and forwarded-host headers before
+checking service authentication. Public requests get an empty HTTP 404 when
+the proxy preserves the public host. For a canary, send an empty POST through
+each public origin and verify HTTP 404. The request uses no credentials.
+
+```sh
+curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+  --header 'Content-Type: application/json' --data '{}' \
+  'https://<public-host>/api/internal/agentos/model-credential'
+```
+
 After activating a release, deployment runs the public MCP smoke from the
 Builder container. It checks both transport routes for the OAuth challenge
 and follows their advertised discovery URLs without workspace credentials.
 A failure marks the workflow failed and leaves the active release in place.
 To run the same check manually, use
 `node scripts/deployment/mcp-smoke.mjs <public-app-origin>`.
+
+## Optional AgentOS workspace pilot
+
+The workflow publishes the AgentOS image at the same commit SHA as Builder. A
+release enables the private `agentos` Compose profile when its production dotenv
+contains a nonempty `AGENTOS_WORKSPACE_IDS`. Enter the internal workspace IDs as
+a comma-separated list. This is the only pilot setting in the production dotenv.
+
+Select the model and configure its provider credential through the existing
+Builder UI. Edit the member-visible introduction on the AI agent. AgentOS
+requests credentials for the selected model from Builder through the private
+`POST /api/internal/agentos/model-credential` callback at `http://builder:3000`.
+The normal ChatWork application database migration adds nullable `AIAgent.introduction` and `AIAgent.javisCanSend` with a database default of false. Existing agents start with Javis sending disabled.
+
+The release script derives a dedicated runtime database password from the raw
+Compose `POSTGRES_PASSWORD` and a service authentication secret from
+`BETTER_AUTH_SECRET`, using HMAC-SHA256 with independent purpose labels. It
+writes them to a temporary private Compose interpolation file for the command.
+AgentOS receives its scoped credentials. The original database password and
+Builder signing secret stay outside the runtime. The target release's settings
+determine the credentials on activation and rollback, including upgrades from
+a managed pilot role using an earlier password. An administrator password
+rotation still follows the existing separate database credential migration.
+
+Builder calls `http://agentos:7777` on the Compose network. AgentOS has no
+published port. The deploy provisions the `chatwork_agentos` role and database
+on the existing PostgreSQL cluster, checks the runtime login, and checks for
+grants to ChatWork business tables. The role has a ten-connection limit. An
+unrelated role or database using the reserved name aborts provisioning. The
+runtime's readiness check must pass before the candidate Builder starts.
+
+After all candidate services pass readiness, the deploy runs a callback probe
+from inside AgentOS before updating the active release pointer. The private
+Builder route must return HTTP 401 for an unauthenticated empty JSON request
+and HTTP 400 for the same request with the service bearer. Both responses occur
+before any provider lookup or model call. A bad response or connection failure
+enters the existing activation rollback. Builder also sends the empty POST to
+the public `APP_URL` and requires HTTP 404. The release log records the status
+checks. To repeat the probe on an enabled release, run the host command below.
+
+```sh
+cd /opt/chatworkai
+./repo/scripts/deployment/production.sh smoke-agentos
+```
+
+Each deployment and `production.sh backup` discovers an existing pilot database
+and creates a verified `agentos-<timestamp>-<pid>.dump` beside the corresponding
+`postgres-<timestamp>-<pid>.dump`, including after the pilot is disabled. Copy
+both to the existing encrypted backup destination. They are independent database
+snapshots. For a recovery drill on a separate cluster, use the release's private Compose configuration with the
+`scripts/deployment/derive-agentos-env.py` helper and provision its dedicated role
+using `scripts/deployment/provision-agentos.sql`. Supply the derived pilot password
+as `AGENTOS_DB_PASSWORD` in the provisioning process environment, then restore
+the pilot archive into that database. Check session history and reconcile
+cross-database records before resuming work.
+
+To retire the pilot, close or hand off outstanding work, clear the workspace
+allowlist and release the configuration. The release stops the runtime and
+preserves the database. Rolling back uses the previous release's allowlist and
+image. Before rolling back to an enabled release, confirm its image can read
+the current runtime schema. Use the latest synchronized management script for
+backups after returning to a release that predates AgentOS.
+
+### Pilot acceptance
+
+After installing the repository's pnpm dependencies, run the same cross-service
+check as the deployment gate from the repository root:
+
+```sh
+bash apps/agentos/tests/local-flow.sh
+```
+
+The check builds the runtime image, provisions an ephemeral PostgreSQL 18
+database and exercises the Builder chat, approval, result and rejection paths.
+A local model and a counted channel sender supply deterministic responses.
+
+For a live canary, open a direct conversation in Inbox as a workspace owner
+or a member with workspace admin rights, open **Javis**, and select an agent
+and inbox. Ask a question and open its source. In a connected Zalo Account
+test conversation, request a draft and verify its exact recipient and text
+before approving. Match the recorded receipt to the test channel. A queued
+operation or an unknown outcome needs reconciliation. Use the work ID, Agno
+run ID and sender command ID (`agentos-<work ID>`) to investigate. The pilot
+stores conversation excerpts, prompts and receipts in its dedicated database
+and backups. Apply the workspace's data retention policy when selecting pilot
+data.

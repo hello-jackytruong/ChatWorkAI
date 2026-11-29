@@ -527,7 +527,7 @@ chatbotx ai-agents create --name <name> --prompt <prompt> --temperature <tempera
                                                      # messages: JSON array of {role,content}; models: JSON array of
                                                      # {provider,model} (or {kind:"openaiCompatible",integrationId,model})
                                                      # fallback list, first entry preferred; tools: JSON array of tool names
-                                                     # [--webSearchAuthorizedDomains --isRichResponse]
+                                                     # [--webSearchAuthorizedDomains --isRichResponse --introduction <member greeting>]
 chatbotx ai-agents update <id>                       # Same fields as create, all optional (partial update)
 chatbotx ai-agents delete <id>
 ```

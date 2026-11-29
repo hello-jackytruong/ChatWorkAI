@@ -1,6 +1,6 @@
 "use client"
 
-import type { AIAgentModel, WorkspaceModel } from "@chatbotx.io/database/types"
+import type { AIAgentModel } from "@chatbotx.io/database/types"
 import { DataTable } from "@chatbotx.io/ui/components/data-table/data-table"
 import { DataTableToolbar } from "@chatbotx.io/ui/components/data-table/data-table-toolbar"
 import {
@@ -23,6 +23,10 @@ import { TemplateLockedList } from "@/features/templates/components/lock-context
 import type { AIAgentActionOptions } from "./components/ai-actions-field"
 import { BotReplyDelayDialog } from "./components/bot-reply-delay-dialog"
 import { ChangeDefault } from "./components/change-default"
+import {
+  type JavisWorkspaceSettings,
+  JavisWorkspaceStatus,
+} from "./components/javis-workspace-settings"
 import { CreateAIAgentDialog } from "./create-ai-agent"
 import {
   type AIAgentDataTableRowAction,
@@ -31,21 +35,26 @@ import {
 
 type AIAgentsTableProps = {
   workspaceId: string
+  smartResponseDelaySeconds: number | null
   promises: Promise<
     [
       Awaited<ReturnType<typeof listAIAgents>>,
       Awaited<ReturnType<typeof listIntegrationOpenaiCompatible>>,
-      WorkspaceModel,
+      JavisWorkspaceSettings | null,
       AIAgentActionOptions,
     ]
   >
 }
 
-export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
+export function AIAgentsTable({
+  workspaceId,
+  promises,
+  smartResponseDelaySeconds,
+}: AIAgentsTableProps) {
   const [
     { data, pageCount },
     openaiCompatibleIntegrations,
-    workspace,
+    javisSettings,
     actionOptions,
   ] = use(promises)
 
@@ -60,9 +69,10 @@ export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
     () =>
       getAIAgentsColumns({
         setRowAction,
+        manageJavis: javisSettings !== null,
         t,
       }),
-    [t],
+    [javisSettings, t],
   )
 
   const { table } = useDataTable({
@@ -85,6 +95,12 @@ export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
         <CardDescription>{t("aiAgent.description")}</CardDescription>
       </CardHeader>
       <CardContent>
+        {javisSettings && (
+          <JavisWorkspaceStatus
+            settings={javisSettings}
+            workspaceId={workspaceId}
+          />
+        )}
         <TemplateLockedList
           resourceKind="aiAgent"
           rows={data}
@@ -94,6 +110,7 @@ export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
             <DataTableToolbar table={table}>
               <CreateAIAgentDialog
                 actionOptions={actionOptions}
+                manageJavis={javisSettings !== null}
                 onSuccess={() => {
                   router.refresh()
                   invalidateAIAgents()
@@ -121,6 +138,7 @@ export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
         <UpdateAIAgentDialog
           actionOptions={actionOptions}
           agent={rowAction?.row.original || null}
+          manageJavis={javisSettings !== null}
           onOpenChange={() => setRowAction(null)}
           onSuccess={() => {
             router.refresh()
@@ -147,7 +165,7 @@ export function AIAgentsTable({ workspaceId, promises }: AIAgentsTableProps) {
             router.refresh()
           }}
           open={rowAction?.variant === "botReplyDelay"}
-          smartResponseDelaySeconds={workspace.smartResponseDelaySeconds}
+          smartResponseDelaySeconds={smartResponseDelaySeconds}
           workspaceId={workspaceId}
         />
       </CardContent>

@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Valitse OpenAI-malli tämän tekoälyagentin asetuksista.",
+    "connectionRequired": "Yhdistä OpenAI tämän työtilan integraatioasetuksissa.",
+    "latest": "Uusin",
+    "references": "Viitetunnisteet",
+    "taskId": "Tehtävän tunniste",
+    "runId": "AgentOS-ajon tunniste",
+    "title": "Javis",
+    "description": "Sisäinen keskustelu henkilöstä {name}.",
+    "answered": "Vastattu",
+    "approval": "Odottaa hyväksyntääsi",
+    "accepted": "Kanava hyväksyi viestin",
+    "unknown": "Kanavan tulos on tarkistettava",
+    "greeting": "Keskustele avustajan {name} kanssa.",
+    "sources": "Lähdeviestit",
+    "unavailable": "Tulosta ei voitu ladata. Tarkista tila päivittämällä.",
+    "approve": "Hyväksy ja lähetä",
+    "readOnly": "Kokeilu lähettää viestejä vain Zalo Accountin yksityiskeskusteluissa.",
+    "question": "Kysy avustajalta"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Käyttäjä"
   },
   "aiAgent": {
+    "javisModel": "Javisin malli (OpenAI)",
+    "allowJavisSend": "Salli Javisin lähettää viestejä käyttäjän hyväksynnällä",
+    "javisEnabled": "Javis on käytössä. Avaa Javis valitsemalla keskustelu saapuneista viesteistä.",
+    "javisDisabled": "Javis ei ole käytössä tässä työtilassa.",
+    "openAISettings": "OpenAI-asetukset",
+    "approvalRequired": "Vaatii käyttäjän hyväksynnän",
+    "readOnly": "Vain luku",
+    "introduction": "Chat-tervehdys työtilan jäsenille",
     "defaultAgent": "Oletusagentti",
     "description": "Hallitse ja määritä AI-agentteja, jotka tehostavat työtilasi ominaisuuksia älykkäällä automaatiolla ja vastauksilla.",
     "title": "AI-agentit",

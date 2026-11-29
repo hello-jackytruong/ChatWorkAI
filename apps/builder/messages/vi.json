@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Chọn một mô hình OpenAI trong phần cài đặt của trợ lý AI này.",
+    "connectionRequired": "Kết nối OpenAI trong phần Tích hợp của không gian làm việc này.",
+    "latest": "Mới nhất",
+    "references": "Mã đối chiếu",
+    "taskId": "Mã việc",
+    "runId": "Mã lượt chạy AgentOS",
+    "title": "Javis",
+    "description": "Trao đổi nội bộ về {name}.",
+    "answered": "Đã trả lời",
+    "approval": "Đang chờ bạn duyệt",
+    "accepted": "Kênh đã tiếp nhận",
+    "unknown": "Cần đối chiếu kết quả với kênh",
+    "greeting": "Trò chuyện với {name}.",
+    "sources": "Tin nhắn nguồn",
+    "unavailable": "Chưa tải được kết quả hiện tại. Hãy làm mới để kiểm tra trạng thái.",
+    "approve": "Duyệt và gửi",
+    "readOnly": "Bản thử nghiệm chỉ gửi qua hội thoại riêng trên Zalo Account.",
+    "question": "Hỏi trợ lý"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Lưu proxy",
@@ -942,6 +962,14 @@
     "user": "Người dùng"
   },
   "aiAgent": {
+    "javisModel": "Mô hình Javis (OpenAI)",
+    "allowJavisSend": "Cho phép Javis gửi sau khi được người dùng duyệt",
+    "javisEnabled": "Javis đã bật. Chọn một cuộc trò chuyện trong Hộp thư để mở Javis.",
+    "javisDisabled": "Javis chưa được bật cho không gian làm việc này.",
+    "openAISettings": "Cài đặt OpenAI",
+    "approvalRequired": "Cần người duyệt",
+    "readOnly": "Chỉ đọc",
+    "introduction": "Lời chào khi thành viên mở cuộc trò chuyện",
     "defaultAgent": "Agent mặc định",
     "description": "Quản lý và cấu hình AI Agents để nâng cao khả năng workspace của bạn với tự động hóa và phản hồi thông minh.",
     "title": "AI Agents",

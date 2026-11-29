@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Bu süni intellekt agentinin ayarlarında OpenAI modeli seçin.",
+    "connectionRequired": "Bu iş sahəsinin inteqrasiya ayarlarında OpenAI bağlantısını qurun.",
+    "latest": "Ən son",
+    "references": "İstinad kodları",
+    "taskId": "Tapşırıq kodu",
+    "runId": "AgentOS icra kodu",
+    "title": "Javis",
+    "description": "{name} haqqında daxili söhbət.",
+    "answered": "Cavab verildi",
+    "approval": "Təsdiqiniz gözlənilir",
+    "accepted": "Kanal qəbul etdi",
+    "unknown": "Kanalın nəticəsi yoxlanmalıdır",
+    "greeting": "{name} ilə söhbət edin.",
+    "sources": "Mənbə mesajları",
+    "unavailable": "Nəticə yüklənmədi. Vəziyyəti yoxlamaq üçün yeniləyin.",
+    "approve": "Təsdiqlə və göndər",
+    "readOnly": "Bu sınaqda yalnız Zalo Account şəxsi söhbətlərinə mesaj göndərilir.",
+    "question": "Köməkçidən soruşun"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "İstifadəçi"
   },
   "aiAgent": {
+    "javisModel": "Javis modeli (OpenAI)",
+    "allowJavisSend": "İstifadəçi təsdiqindən sonra Javis göndərə bilsin",
+    "javisEnabled": "Javis aktivdir. Javis-i açmaq üçün gələnlər qutusunda söhbət seçin.",
+    "javisDisabled": "Bu iş sahəsində Javis söndürülüb.",
+    "openAISettings": "OpenAI parametrləri",
+    "approvalRequired": "İstifadəçi təsdiqi tələb olunur",
+    "readOnly": "Yalnız oxuma",
+    "introduction": "İş sahəsi üzvləri üçün söhbət salamlaması",
     "defaultAgent": "Standart agent",
     "description": "Ağıllı avtomatlaşdırma və cavablarla iş sahənizin imkanlarını genişləndirmək üçün AI agentlərini idarə edin və konfiqurasiya edin.",
     "title": "AI agentləri",

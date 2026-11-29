@@ -4,6 +4,7 @@ import { aiAgentService } from "@chatbotx.io/business"
 import { createAIAgentRequest } from "@/features/ai-agents/schema/action"
 import { workspaceIdrequestParams } from "@/features/common/schema"
 import { workspaceActionClient } from "@/lib/safe-action"
+import { assertJavisSendSettingAccess } from "../lib/javis-admin-access"
 
 export const createAIAgentAction = workspaceActionClient
   .bindArgsSchemas(workspaceIdrequestParams)
@@ -13,6 +14,8 @@ export const createAIAgentAction = workspaceActionClient
       parsedInput,
       bindArgsParsedInputs: [workspaceId],
     } = props
+
+    assertJavisSendSettingAccess(parsedInput.javisCanSend, props.ctx)
 
     await aiAgentService.create(workspaceId, parsedInput)
   })

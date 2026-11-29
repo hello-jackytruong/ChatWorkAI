@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Bu yapay zekâ aracısının ayarlarından bir OpenAI modeli seçin.",
+    "connectionRequired": "Bu çalışma alanının entegrasyon ayarlarından OpenAI bağlantısı kurun.",
+    "latest": "En son",
+    "references": "Referans kimlikleri",
+    "taskId": "Görev kimliği",
+    "runId": "AgentOS çalıştırma kimliği",
+    "title": "Javis",
+    "description": "{name} hakkında dahili sohbet.",
+    "answered": "Yanıtlandı",
+    "approval": "Onayınız bekleniyor",
+    "accepted": "Kanal tarafından kabul edildi",
+    "unknown": "Kanal sonucunun doğrulanması gerekiyor",
+    "greeting": "{name} ile sohbet edin.",
+    "sources": "Kaynak mesajlar",
+    "unavailable": "Sonuç yüklenemedi. Durumu kontrol etmek için yenileyin.",
+    "approve": "Onayla ve gönder",
+    "readOnly": "Bu pilot yalnızca Zalo Account doğrudan sohbetlerinde gönderim yapar.",
+    "question": "Asistana sor"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Kullanıcı"
   },
   "aiAgent": {
+    "javisModel": "Javis modeli (OpenAI)",
+    "allowJavisSend": "Kullanıcı onayından sonra Javis’in göndermesine izin ver",
+    "javisEnabled": "Javis etkin. Javis’i açmak için gelen kutusundan bir konuşma seçin.",
+    "javisDisabled": "Bu çalışma alanında Javis devre dışı.",
+    "openAISettings": "OpenAI ayarları",
+    "approvalRequired": "Kullanıcı onayı gerekli",
+    "readOnly": "Salt okunur",
+    "introduction": "Çalışma alanı üyeleri için sohbet karşılama mesajı",
     "defaultAgent": "Varsayılan Temsilci",
     "description": "Akıllı otomasyon ve yanıtlarla çalışma alanınızın yeteneklerini geliştirmek için yapay zekâ temsilcilerini yönetin ve yapılandırın.",
     "title": "Yapay Zekâ Temsilcileri",

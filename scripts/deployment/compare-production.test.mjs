@@ -27,11 +27,11 @@ const baseline = () => ({
     "redis-data": { name: "existing-redis" },
   },
 })
-const compare = (candidate) => {
+const compare = (candidate, original = baseline()) => {
   const dir = mkdtempSync(join(tmpdir(), "chatwork-env-compare-"))
   try {
     const previous = join(dir, "previous.json")
-    writeFileSync(previous, JSON.stringify(baseline()), { mode: 0o600 })
+    writeFileSync(previous, JSON.stringify(original), { mode: 0o600 })
     return spawnSync(
       "python3",
       ["scripts/deployment/compare-production.py", previous],
@@ -48,6 +48,27 @@ test("ordinary GitHub env updates are allowed without printing configuration", (
   const result = compare(config)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, "")
+})
+test("protects existing AgentOS credentials and permits first enablement or disablement", () => {
+  const previous = baseline()
+  const enabled = baseline()
+  enabled.services.agentos = {
+    environment: { AGENTOS_DB_PASSWORD: "old-fixture" },
+  }
+  assert.equal(compare(enabled, previous).status, 0)
+  assert.equal(compare(previous, enabled).status, 0)
+  const changed = structuredClone(enabled)
+  changed.services.agentos.environment.AGENTOS_DB_PASSWORD =
+    "new-private-fixture"
+  const result = compare(changed, enabled)
+  assert.notEqual(result.status, 0)
+  assert.ok(!result.stderr.includes("new-private-fixture"))
+  changed.services.agentos.environment.AGENTOS_BUILDER_URL =
+    "http://builder:3000"
+  assert.equal(compare(changed, enabled).status, 0)
+  changed.services.postgres.environment.POSTGRES_PASSWORD =
+    "rotated-admin-credential"
+  assert.notEqual(compare(changed, enabled).status, 0)
 })
 for (const key of ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"]) {
   test(`protects existing ${key} without leaking the replacement`, () => {

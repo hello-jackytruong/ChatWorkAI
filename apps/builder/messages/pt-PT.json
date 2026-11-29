@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Selecione um modelo da OpenAI nas definições deste agente de IA.",
+    "connectionRequired": "Ligue a OpenAI nas definições de integrações deste espaço de trabalho.",
+    "latest": "Mais recente",
+    "references": "Identificadores de referência",
+    "taskId": "ID da tarefa",
+    "runId": "ID da execução do AgentOS",
+    "title": "Javis",
+    "description": "Conversa interna sobre {name}.",
+    "answered": "Respondido",
+    "approval": "A aguardar a sua aprovação",
+    "accepted": "Aceite pelo canal",
+    "unknown": "É necessário verificar o resultado no canal",
+    "greeting": "Converse com {name}.",
+    "sources": "Mensagens de origem",
+    "unavailable": "Não foi possível carregar o resultado. Atualize para verificar o estado.",
+    "approve": "Aprovar e enviar",
+    "readOnly": "Este piloto só envia mensagens em conversas diretas do Zalo Account.",
+    "question": "Pergunte ao assistente"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Utilizador"
   },
   "aiAgent": {
+    "javisModel": "Modelo do Javis (OpenAI)",
+    "allowJavisSend": "Permitir que o Javis envie após aprovação humana",
+    "javisEnabled": "O Javis está ativo. Selecione uma conversa na caixa de entrada para o abrir.",
+    "javisDisabled": "O Javis está desativado nesta área de trabalho.",
+    "openAISettings": "Definições do OpenAI",
+    "approvalRequired": "Requer aprovação humana",
+    "readOnly": "Só de leitura",
+    "introduction": "Saudação do chat para os membros da área de trabalho",
     "defaultAgent": "Agente predefinido",
     "description": "Faça a gestão e configuração dos agentes de IA para melhorar as capacidades do seu espaço de trabalho com automatização e respostas inteligentes.",
     "title": "Agentes de IA",

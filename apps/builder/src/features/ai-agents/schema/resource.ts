@@ -2,6 +2,8 @@ import { aiAgentModel, createSelectSchema } from "@chatbotx.io/database/schema"
 import { z } from "zod"
 
 export const aiAgentResourceSchema = createSelectSchema(aiAgentModel, {
+  javisCanSend: z.boolean().default(false),
+  introduction: z.string().max(1000).nullable().default(null),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 })

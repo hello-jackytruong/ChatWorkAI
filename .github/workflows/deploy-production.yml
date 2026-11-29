@@ -20,6 +20,47 @@ jobs:
     permissions:
       contents: read
 
+  agentos-test:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: synthetic-deployment-test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 3s --health-retries 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the locked AgentOS runtime on its dedicated database
+        env:
+          AGENTOS_DB_HOST: 127.0.0.1
+          AGENTOS_DB_PORT: ${{ job.services.postgres.ports['5432'] }}
+          AGENTOS_DB_PASSWORD: synthetic-database-password-for-runtime-tests
+          AGENTOS_TEST_POSTGRES: "1"
+          TEST_DATABASE_CONTAINER: ${{ job.services.postgres.id }}
+        working-directory: apps/agentos
+        run: |
+          set -euo pipefail
+          docker exec -i -e AGENTOS_DB_PASSWORD "$TEST_DATABASE_CONTAINER" \
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < ../../scripts/deployment/provision-agentos.sql
+          python3 -m venv "$RUNNER_TEMP/agentos-uv"
+          "$RUNNER_TEMP/agentos-uv/bin/pip" install uv==0.12.5
+          "$RUNNER_TEMP/agentos-uv/bin/uv" run --python 3.12 --frozen pytest -q
+
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify Builder approval and channel replay against the runtime image
+        run: bash apps/agentos/tests/local-flow.sh
+
   build:
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
@@ -30,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [builder, worker, realtime, mcp, javascript-executor, zalo-account-gateway]
+        service: [builder, worker, realtime, mcp, javascript-executor, zalo-account-gateway, agentos]
     steps:
       - uses: actions/checkout@v7
       - name: Resolve repository-scoped image namespace
@@ -100,7 +141,7 @@ jobs:
           cache-to: type=gha,scope=chatworkai-${{ matrix.service }},mode=min
 
   deploy:
-    needs: [check, build]
+    needs: [check, agentos-test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production

@@ -6,6 +6,7 @@ import { InputField } from "@chatbotx.io/ui/components/form/input-field"
 import { SelectField } from "@chatbotx.io/ui/components/form/select-field"
 import { SliderField } from "@chatbotx.io/ui/components/form/slider-field"
 import { SwitchField } from "@chatbotx.io/ui/components/form/switch-field"
+import { TextareaField } from "@chatbotx.io/ui/components/form/textarea-field"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import {
   Dialog,
@@ -48,6 +49,7 @@ import {
   AIActionsField,
   type AIAgentActionOptions,
 } from "./components/ai-actions-field"
+import { JavisAgentFields } from "./components/javis-agent-fields"
 import { WebSearchAuthorizedDomainsField } from "./components/web-search-authorized-domains-field"
 import {
   buildOpenaiCompatibleAgentModels,
@@ -59,6 +61,7 @@ type CreateAIAgentDialogProps = {
   workspaceId: string
   openaiCompatibleIntegrations: IntegrationOpenaiCompatibleResource[]
   actionOptions: AIAgentActionOptions
+  manageJavis?: boolean
   onSuccess?: () => void
 }
 
@@ -66,6 +69,7 @@ export function CreateAIAgentDialog({
   workspaceId,
   openaiCompatibleIntegrations,
   actionOptions,
+  manageJavis = false,
   onSuccess,
 }: CreateAIAgentDialogProps) {
   const [open, setOpen] = useState(false)
@@ -104,6 +108,7 @@ export function CreateAIAgentDialog({
         defaultValues: {
           name: "",
           prompt: "",
+          introduction: "",
           isDefault: false,
           isRichResponse: false,
           messages: [],
@@ -219,6 +224,13 @@ export function CreateAIAgentDialog({
                     }}
                   >
                     {modelFields.map((field, index) => {
+                      if (
+                        manageJavis &&
+                        "provider" in field &&
+                        field.provider === "openai"
+                      ) {
+                        return null
+                      }
                       if ("kind" in field) {
                         const integration = openaiCompatibleIntegrations.find(
                           (item) => item.id === field.integrationId,
@@ -295,6 +307,19 @@ export function CreateAIAgentDialog({
 
               <PlainTextEditorField includeBotFieldVariables name="prompt" />
             </div>
+
+            {manageJavis && (
+              <JavisAgentFields
+                modelIndex={modelFields.findIndex(
+                  (entry) => "provider" in entry && entry.provider === "openai",
+                )}
+              />
+            )}
+            <TextareaField
+              label={t("aiAgent.introduction")}
+              maxLength={1000}
+              name="introduction"
+            />
 
             <div className="flex flex-col gap-3">
               <div className="font-medium text-sm">

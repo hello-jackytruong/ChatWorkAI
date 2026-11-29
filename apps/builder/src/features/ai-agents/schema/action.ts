@@ -45,6 +45,16 @@ export const createAIAgentRequest = z.object({
     .min(1)
     .max(10_000)
     .describe("System prompt that defines the agent's behavior."),
+  javisCanSend: z.boolean().optional(),
+  introduction: z
+    .string()
+    .trim()
+    .max(1000)
+    .transform((value) => value || null)
+    .nullish()
+    .describe(
+      "Greeting shown to workspace members when they open a new assistant chat. Clear it with null or an empty string.",
+    ),
   messages: z
     .array(
       z.object({

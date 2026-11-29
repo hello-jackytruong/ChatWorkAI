@@ -18,12 +18,21 @@ import { test } from "node:test"
 const UNSAFE_COMMAND = /compose.* (down|prune)/
 const ROLLBACK_STOPPED = /rollback stopped before restoring older applications/i
 const SDK_EVENT_STREAM = /eventStream: "([^"]+)"/
+const PRIVATE_CREDENTIAL = /^[0-9a-f]{64}$/
 const DIGEST = /^[0-9a-f]{64}\n$/
 
 // Exercise the Ubuntu script on both CI and macOS. Tiny command adapters
 // provide the GNU command semantics missing on a developer Mac.
 for (const scenario of [
   "success",
+  "agentos-enable",
+  "agentos-disable",
+  "agentos-activation-failed",
+  "agentos-callback-failed",
+  "agentos-public-callback-exposed",
+  "agentos-backup-failed",
+  "rollback-agentos",
+  "rollback-agentos-legacy",
   "no-approval-env",
   "backup-failed",
   "mcp-smoke-failed",
@@ -92,7 +101,21 @@ for (const scenario of [
         )
         writeFileSync(join(dir, "image-prefix"), "ghcr.io/owner/chatworkai")
         writeFileSync(join(dir, "migrations.sha256"), digest)
-        for (const script of ["compare-production.py", "mcp-smoke.mjs"]) {
+        for (const script of [
+          "compare-production.py",
+          "mcp-smoke.mjs",
+          ...(release === sha
+            ? [
+                "derive-agentos-env.py",
+                "agentos-callback-smoke.py",
+                "agentos-public-smoke.mjs",
+              ]
+            : []),
+          ...(release === sha ||
+          ["agentos-disable", "rollback-agentos-legacy"].includes(scenario)
+            ? ["provision-agentos.sql"]
+            : []),
+        ]) {
           copyFileSync(
             `scripts/deployment/${script}`,
             join(dir, "scripts/deployment", script),
@@ -120,11 +143,26 @@ for (const scenario of [
           )
         }
       }
-      const config = (encryptionKey) =>
+      const config = (
+        encryptionKey,
+        enabled = false,
+        password = "fixture-agentos-password",
+      ) =>
         JSON.stringify({
           services: {
+            ...(enabled
+              ? {
+                  agentos: {
+                    environment: {
+                      AGENTOS_DB_PASSWORD: password,
+                    },
+                  },
+                }
+              : {}),
             builder: {
               environment: {
+                AGENTOS_WORKSPACE_IDS: enabled ? "fixture-workspace" : "",
+                BETTER_AUTH_SECRET: "fixture-release-auth-key",
                 INITIAL_SEED_APPROVED: ["fresh-seed", "seed-failed"].includes(
                   scenario,
                 )
@@ -167,15 +205,31 @@ set -eu
 printf '%s %s env=%s\\n' "$CHATWORK_RELEASE_SHA" "$*" "$CHATWORK_ENV_FILE" >> "$CHATWORK_DEPLOY_ROOT/calls"
 case "$*" in
   *'config --format json'*)
-    if [[ "${scenario}" == credential-change && "$CHATWORK_ENV_FILE" == *"${sha}/.env" ]]; then
+    if [[ "${scenario}" == rollback-agentos-legacy && "$CHATWORK_RELEASE_SHA" == "${old.slice(0, 40)}" ]]; then
+      printf '%s' '${config("old-key", true, "legacy-private-fixture")}'
+    elif [[ ("${scenario}" == rollback-agentos-legacy || "${scenario}" == agentos-enable || "${scenario}" == agentos-public-callback-exposed || "${scenario}" == agentos-callback-failed || "${scenario}" == agentos-activation-failed || "${scenario}" == rollback-agentos) && "$CHATWORK_RELEASE_SHA" == "${sha.slice(0, 40)}" ]] || [[ "${scenario}" == agentos-disable && "$CHATWORK_RELEASE_SHA" == "${old.slice(0, 40)}" ]]; then
+      printf '%s' '${config("old-key", true)}'
+    elif [[ "${scenario}" == credential-change && "$CHATWORK_ENV_FILE" == *"${sha}/.env" ]]; then
       printf '%s' '${config("new-key")}'
     else
       printf '%s' '${config("old-key")}'
     fi ;;
   *'image inspect'*) echo "${scenario === "revision-mismatch" ? "wrong-revision" : "$CHATWORK_RELEASE_SHA"}" ;;
+  *'agentos-public-smoke'*) ${scenario === "agentos-public-callback-exposed" ? "exit 1" : ":"} ;;
   *'builder node --input-type=module'*) ${scenario === "mcp-smoke-failed" ? "exit 1" : ":"} ;;
   *'builder seed'*) ${scenario === "seed-failed" ? "exit 1" : ":"} ;;
   *'builder migrate'*) ${scenario === "migration-failed" ? "exit 1" : ":"} ;;
+  *'agentos python -'*) cat >/dev/null; ${scenario === "agentos-callback-failed" ? "exit 1" : ":"} ;;
+  *'pg_database'*) echo "${["agentos-disable", "agentos-backup-failed"].includes(scenario) ? "t" : "f"}" ;;
+  *'pg_dump'*'chatwork_agentos'*) ${scenario === "agentos-backup-failed" ? "exit 1" : "echo archive"} ;;
+  *'provision-agentos'*)
+    IFS= read -r supplied
+    if [[ "${scenario}" == rollback-agentos-legacy ]]; then
+      [[ "$supplied" == legacy-private-fixture ]] || exit 1
+      touch "$CHATWORK_DEPLOY_ROOT/legacy-role-restored"
+    fi
+    cat >/dev/null ;;
+  *'up -d --no-build'*'300 agentos'*) ${scenario === "agentos-activation-failed" ? "exit 1" : ":"} ;;
   *'pg_dump'*) ${scenario === "backup-failed" ? "exit 1" : "echo archive"} ;;
   *'pg_restore'*) cat >/dev/null ;;
   *'stop zalo-account-gateway'*) ${scenario === "rollback-stop-failed" ? "exit 1" : ":"} ;;
@@ -210,6 +264,10 @@ esac
         result.status === 0,
         [
           "success",
+          "agentos-enable",
+          "agentos-disable",
+          "rollback-agentos",
+          "rollback-agentos-legacy",
           "no-approval-env",
           "unchanged-schema",
           "env-update-same-commit",
@@ -223,6 +281,74 @@ esac
         assert.ok(!calls.includes("stop zalo-account-gateway"))
         assert.ok(!calls.includes("redis-cli --raw XLEN"))
         assert.ok(!calls.includes("up -d --no-build"))
+      }
+      if (scenario === "rollback-agentos-legacy") {
+        assert.ok(existsSync(join(root, "legacy-role-restored")))
+        assert.ok(!calls.includes("agentos python -"))
+        assert.ok(
+          calls.indexOf("stop agentos") < calls.indexOf("provision-agentos"),
+        )
+        assert.ok(
+          calls.indexOf("provision-agentos") < calls.indexOf("300 agentos "),
+        )
+        assert.ok(!calls.includes("legacy-private-fixture"))
+      }
+      if (scenario === "agentos-public-callback-exposed") {
+        assert.equal(
+          execFileSync("readlink", [join(root, "current")], {
+            encoding: "utf8",
+          }).trim(),
+          `releases/${old}`,
+        )
+        assert.ok(
+          calls.indexOf("agentos-public-smoke") >
+            calls.indexOf("agentos python -"),
+        )
+        assert.ok(
+          calls.lastIndexOf("stop agentos") >
+            calls.indexOf("agentos-public-smoke"),
+        )
+      }
+      if (scenario === "agentos-callback-failed") {
+        assert.equal(
+          execFileSync("readlink", [join(root, "current")], {
+            encoding: "utf8",
+          }).trim(),
+          `releases/${old}`,
+        )
+        assert.ok(
+          calls.indexOf("agentos python -") >
+            calls.indexOf("300 zalo-account-gateway "),
+        )
+        assert.ok(
+          calls.lastIndexOf("stop agentos") > calls.indexOf("agentos python -"),
+        )
+        assert.ok(!calls.includes("builder node --input-type=module"))
+      }
+      if (scenario === "agentos-enable") {
+        assert.ok(
+          calls.indexOf("agentos python -") >
+            calls.indexOf("300 zalo-account-gateway "),
+        )
+        assert.ok(calls.includes("300 agentos "))
+        assert.ok(calls.includes("chatworkai-agentos:sha-"))
+        assert.ok(calls.indexOf("pg_dump") < calls.indexOf("provision-agentos"))
+        assert.ok(
+          calls.indexOf("provision-agentos") < calls.indexOf("300 agentos "),
+        )
+        assert.ok(!calls.includes("fixture-agentos-password"))
+      }
+      if (
+        [
+          "agentos-disable",
+          "rollback-agentos",
+          "agentos-activation-failed",
+        ].includes(scenario)
+      ) {
+        assert.ok(calls.includes("stop agentos"))
+      }
+      if (scenario === "agentos-backup-failed") {
+        assert.ok(!calls.includes("builder migrate"))
       }
       if (scenario === "fresh-seed") {
         assert.ok(calls.includes("builder seed"))
@@ -416,41 +542,111 @@ test("production Compose preserves builder binding and executor tmpfs options", 
     writeFileSync(dotenv, "# Synthetic Compose validation only\n", {
       mode: 0o600,
     })
-    const config = JSON.parse(
-      execFileSync(
-        "docker",
-        [
-          "compose",
-          "--env-file",
-          dotenv,
-          "-f",
-          resolve("docker-compose.production.yml"),
-          "config",
-          "--format",
-          "json",
-        ],
-        {
-          encoding: "utf8",
-          env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
-            CHATWORK_ENV_FILE: dotenv,
-            CHATWORK_RELEASE_SHA: "a".repeat(40),
-            CHATWORK_IMAGE_PREFIX: "ghcr.io/fixture/chatworkai",
-            APP_URL: "https://app.example.test",
-            DATABASE_URL: "postgresql://fixture:fixture@postgres:5432/fixture",
-            NEXT_PUBLIC_STORAGE_URL: "https://media.example.test/",
-            S3_ENDPOINT: `https://${"a".repeat(32)}.r2.cloudflarestorage.com`,
-            S3_BUCKET: "fixture",
-            S3_ACCESS_KEY_ID: "fixture",
-            S3_SECRET_ACCESS_KEY: "fixture",
-            REALTIME_BROADCAST_SECRET: "b".repeat(32),
-            JAVASCRIPT_EXECUTOR_TOKEN: "c".repeat(32),
-            POSTGRES_PASSWORD: "d".repeat(32),
+    const render = (profiles = []) =>
+      JSON.parse(
+        execFileSync(
+          "docker",
+          [
+            "compose",
+            "--env-file",
+            dotenv,
+            "-f",
+            resolve("docker-compose.production.yml"),
+            ...profiles,
+            "config",
+            "--format",
+            "json",
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              CHATWORK_ENV_FILE: dotenv,
+              CHATWORK_RELEASE_SHA: "a".repeat(40),
+              CHATWORK_IMAGE_PREFIX: "ghcr.io/fixture/chatworkai",
+              APP_URL: "https://app.example.test",
+              DATABASE_URL:
+                "postgresql://fixture:fixture@postgres:5432/fixture",
+              NEXT_PUBLIC_STORAGE_URL: "https://media.example.test/",
+              S3_ENDPOINT: `https://${"a".repeat(32)}.r2.cloudflarestorage.com`,
+              S3_BUCKET: "fixture",
+              S3_ACCESS_KEY_ID: "fixture",
+              S3_SECRET_ACCESS_KEY: "fixture",
+              REALTIME_BROADCAST_SECRET: "b".repeat(32),
+              JAVASCRIPT_EXECUTOR_TOKEN: "c".repeat(32),
+              POSTGRES_PASSWORD: "d".repeat(32),
+            },
           },
-        },
-      ),
+        ),
+      )
+    const config = render()
+    assert.equal(config.services.agentos, undefined)
+    writeFileSync(
+      dotenv,
+      [
+        "AGENTOS_WORKSPACE_IDS=fixture-workspace",
+        "BETTER_AUTH_SECRET=fixture-original-builder-signing-secret",
+        "AGENTOS_INTERNAL_SECRET=fixture-internal",
+        "AGENTOS_DB_PASSWORD=fixture-agentos-db",
+        "AGENTOS_OPENAI_API_KEY=fixture-provider",
+        "OPENAI_API_KEY=fixture-global",
+        "AGENTOS_BUILDER_URL=https://fixture-external.invalid",
+        "UNRELATED_SECRET=fixture-private",
+      ].join("\n"),
     )
+    const valuesFile = join(dir, "synthetic-values.txt")
+    execFileSync(
+      "python3",
+      ["scripts/deployment/derive-agentos-env.py", valuesFile],
+      {
+        input: JSON.stringify(render()),
+      },
+    )
+    const enabled = render(["--env-file", valuesFile, "--profile", "agentos"])
+    const runtime = enabled.services.agentos.environment
+    assert.match(runtime.AGENTOS_DB_PASSWORD, PRIVATE_CREDENTIAL)
+    assert.match(runtime.AGENTOS_INTERNAL_SECRET, PRIVATE_CREDENTIAL)
+    assert.notEqual(
+      runtime.AGENTOS_INTERNAL_SECRET,
+      runtime.AGENTOS_DB_PASSWORD,
+    )
+    assert.equal(
+      runtime.AGENTOS_INTERNAL_SECRET,
+      enabled.services.builder.environment.AGENTOS_INTERNAL_SECRET,
+    )
+    assert.equal(runtime.POSTGRES_PASSWORD, undefined)
+    assert.equal(runtime.BETTER_AUTH_SECRET, undefined)
+    for (const service of Object.values(enabled.services)) {
+      assert.equal(
+        service.environment?.CHATWORK_DERIVED_AGENTOS_DB_PASSWORD,
+        undefined,
+      )
+    }
+    assert.equal(enabled.services.agentos.ports, undefined)
+    assert.equal(
+      enabled.services.agentos.environment.AGENTOS_BUILDER_URL,
+      "http://builder:3000",
+    )
+    assert.equal(enabled.services.agentos.environment.OPENAI_API_KEY, undefined)
+    assert.equal(
+      enabled.services.agentos.environment.AGENTOS_MODEL_ID,
+      undefined,
+    )
+    assert.equal(
+      enabled.services.agentos.environment.UNRELATED_SECRET,
+      undefined,
+    )
+    assert.equal(enabled.services.agentos.environment.DATABASE_URL, undefined)
+    for (const [name, service] of Object.entries(enabled.services)) {
+      if (name !== "agentos") {
+        assert.ok(!service.environment?.AGENTOS_DB_PASSWORD)
+        assert.ok(!service.environment?.AGENTOS_OPENAI_API_KEY)
+      }
+      if (!["agentos", "builder"].includes(name)) {
+        assert.ok(!service.environment?.AGENTOS_INTERNAL_SECRET)
+      }
+    }
     assert.equal(config.services.builder.environment.HOSTNAME, "0.0.0.0")
     assert.deepEqual(config.services["javascript-executor"].tmpfs, [
       "/tmp:size=16m,noexec,nosuid,nodev",

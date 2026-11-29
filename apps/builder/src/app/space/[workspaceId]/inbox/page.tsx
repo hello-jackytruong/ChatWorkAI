@@ -1,9 +1,11 @@
+import { isWorkspaceAdminMember } from "@chatbotx.io/business/workspace-member/predicates"
 import { getIdFromParams } from "@chatbotx.io/utils"
 import { Loader2Icon } from "lucide-react"
 import { cookies } from "next/headers"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import { FullBleed } from "@/components/full-bleed"
+import { isPilotWorkspace } from "@/features/agentos/lib/config"
 import { ChatLayout } from "@/features/chat/chat-layout"
 import { getInboxInitialState } from "@/features/chat/queries/get-inbox-initial-state.query"
 import { ChatStoreProvider } from "@/features/chat/store/chat-store-provider"
@@ -64,6 +66,11 @@ export default async function InboxPage({
         }
       >
         <InboxContent
+          agentosEnabled={
+            isPilotWorkspace(workspaceId) &&
+            !userAndWorkspace.isSupportSession &&
+            isWorkspaceAdminMember(targetWorkspaceMember)
+          }
           canViewEmailAndPhone={contactPermissionScope.canViewEmailAndPhone}
           contactPermissionScope={contactPermissionScope}
           conversationId={conversationId}
@@ -81,6 +88,7 @@ export default async function InboxPage({
 }
 
 async function InboxContent({
+  agentosEnabled,
   canViewEmailAndPhone,
   contactPermissionScope,
   conversationId,
@@ -88,6 +96,7 @@ async function InboxContent({
   memberScope,
   workspaceId,
 }: {
+  agentosEnabled: boolean
   canViewEmailAndPhone: boolean
   contactPermissionScope: ContactPermissionScope
   conversationId?: string
@@ -123,6 +132,7 @@ async function InboxContent({
     >
       <ChatStoreProvider initialState={initialState ?? undefined}>
         <ChatLayout
+          agentosEnabled={agentosEnabled}
           canViewEmailAndPhone={canViewEmailAndPhone}
           layout={layout}
           workspaceId={workspaceId}

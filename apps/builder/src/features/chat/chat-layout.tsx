@@ -31,6 +31,7 @@ import { ChatRealtime } from "./chat-realtime"
 import { useChatStore } from "./store/chat-store-provider"
 
 type ChatLayoutProps = {
+  agentosEnabled?: boolean
   canViewEmailAndPhone?: boolean
   workspaceId: string
   layout?: [number, number, number]
@@ -116,6 +117,7 @@ export const ChatLayout = (props: ChatLayoutProps) => {
   }, [activeConversationId, conversations])
 
   const paneState: PaneState = {
+    agentosEnabled: props.agentosEnabled,
     activeConversation,
     isResolvingConversation,
     shouldShowEmptyState,

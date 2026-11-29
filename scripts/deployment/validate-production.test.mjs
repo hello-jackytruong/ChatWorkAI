@@ -44,3 +44,36 @@ for (const [key, value] of [
     assert.ok(!result.stderr.includes(value))
   })
 }
+
+test("an enabled workspace requires AgentOS credentials and a private runtime", () => {
+  const config = valid()
+  config.services.builder.environment.AGENTOS_WORKSPACE_IDS =
+    "workspace-staging"
+  const result = run(config)
+  assert.notEqual(result.status, 0)
+  assert.equal(result.stdout, "")
+})
+
+test("AgentOS validates the enabled configuration without revealing values", () => {
+  const config = valid()
+  const builder = config.services.builder.environment
+  builder.AGENTOS_WORKSPACE_IDS = "workspace-a, workspace-b"
+  builder.AGENTOS_INTERNAL_SECRET = "x".repeat(32)
+  const runtime = {
+    AGENTOS_DB_HOST: "postgres",
+    AGENTOS_DB_PASSWORD: "s".repeat(32),
+    AGENTOS_INTERNAL_SECRET: builder.AGENTOS_INTERNAL_SECRET,
+    AGENTOS_BUILDER_URL: "http://builder:3000",
+  }
+  config.services.agentos = { environment: runtime }
+  assert.equal(run(config).status, 0)
+  for (const key of Object.keys(runtime)) {
+    const broken = structuredClone(config)
+    broken.services.agentos.environment[key] = ""
+    assert.notEqual(run(broken).status, 0)
+  }
+  runtime.AGENTOS_BUILDER_URL = "https://outside.example.test"
+  const result = run(config)
+  assert.notEqual(result.status, 0)
+  assert.ok(!result.stderr.includes(runtime.AGENTOS_BUILDER_URL))
+})

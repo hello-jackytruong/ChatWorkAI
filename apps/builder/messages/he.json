@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "יש לבחור מודל OpenAI בהגדרות של סוכן ה-AI הזה.",
+    "connectionRequired": "יש לחבר את OpenAI בהגדרות האינטגרציות של סביבת העבודה הזו.",
+    "latest": "האחרון",
+    "references": "מזהי מעקב",
+    "taskId": "מזהה משימה",
+    "runId": "מזהה ריצת AgentOS",
+    "title": "Javis",
+    "description": "שיחה פנימית על {name}.",
+    "answered": "התקבלה תשובה",
+    "approval": "ממתין לאישורך",
+    "accepted": "הערוץ קיבל את ההודעה",
+    "unknown": "יש לאמת את התוצאה מול הערוץ",
+    "greeting": "שיחה עם {name}.",
+    "sources": "הודעות מקור",
+    "unavailable": "טעינת התוצאה נכשלה. יש לרענן כדי לבדוק את המצב.",
+    "approve": "אישור ושליחה",
+    "readOnly": "הניסוי מאפשר שליחה רק בשיחות ישירות של Zalo Account.",
+    "question": "שאלה לעוזר"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "משתמש"
   },
   "aiAgent": {
+    "javisModel": "המודל של Javis ‏(OpenAI)",
+    "allowJavisSend": "לאפשר ל־Javis לשלוח לאחר אישור אנושי",
+    "javisEnabled": "‏Javis פעיל. כדי לפתוח אותו יש לבחור שיחה בתיבת הדואר הנכנס.",
+    "javisDisabled": "‏Javis מושבת בסביבת העבודה הזו.",
+    "openAISettings": "הגדרות OpenAI",
+    "approvalRequired": "נדרש אישור אנושי",
+    "readOnly": "קריאה בלבד",
+    "introduction": "ברכת פתיחה בצ׳אט לחברי סביבת העבודה",
     "defaultAgent": "סוכן ברירת מחדל",
     "description": "נהלו והגדירו סוכני AI כדי לשפר את יכולות סביבת העבודה שלכם באמצעות אוטומציה ותגובות חכמות.",
     "title": "סוכני AI",

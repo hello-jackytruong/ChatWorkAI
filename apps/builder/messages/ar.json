@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "اختر نموذج OpenAI من إعدادات وكيل الذكاء الاصطناعي هذا.",
+    "connectionRequired": "اربط OpenAI من إعدادات التكامل في مساحة العمل هذه.",
+    "latest": "الأحدث",
+    "references": "معرّفات مرجعية",
+    "taskId": "معرّف المهمة",
+    "runId": "معرّف تشغيل AgentOS",
+    "title": "Javis",
+    "description": "محادثة داخلية حول {name}.",
+    "answered": "تمت الإجابة",
+    "approval": "بانتظار موافقتك",
+    "accepted": "قبلت القناة الرسالة",
+    "unknown": "تحتاج نتيجة الإرسال إلى التحقق",
+    "greeting": "تحدث مع {name}.",
+    "sources": "الرسائل المصدر",
+    "unavailable": "تعذّر تحميل النتيجة. حدّث الصفحة للتحقق من الحالة.",
+    "approve": "الموافقة والإرسال",
+    "readOnly": "تتيح التجربة الإرسال عبر محادثات Zalo Account الخاصة فقط.",
+    "question": "اسأل المساعد"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "مستخدم"
   },
   "aiAgent": {
+    "javisModel": "نموذج Javis ‏(OpenAI)",
+    "allowJavisSend": "السماح لـ Javis بالإرسال بعد موافقة بشرية",
+    "javisEnabled": "تم تفعيل Javis. اختر محادثة من صندوق الوارد لفتحه.",
+    "javisDisabled": "Javis غير مفعّل لمساحة العمل هذه.",
+    "openAISettings": "إعدادات OpenAI",
+    "approvalRequired": "يتطلب موافقة بشرية",
+    "readOnly": "للقراءة فقط",
+    "introduction": "تحية المحادثة لأعضاء مساحة العمل",
     "defaultAgent": "الوكيل الافتراضي",
     "description": "إدارة وتهيئة وكلاء الذكاء الاصطناعي لتعزيز قدرات مساحة عملك بالأتمتة الذكية والردود.",
     "title": "وكلاء الذكاء الاصطناعي",

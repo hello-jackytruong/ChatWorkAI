@@ -21,6 +21,22 @@ describe("AI agent action schemas", () => {
     expect(result.data).toMatchObject({ isRichResponse: false })
   })
 
+  test("keeps the member greeting separate from prompt and seed messages", () => {
+    expect(updateAIAgentRequest.parse({ introduction: "  Welcome  " })).toEqual(
+      {
+        introduction: "Welcome",
+      },
+    )
+    expect(updateAIAgentRequest.parse({ introduction: "" })).toEqual({
+      introduction: null,
+    })
+    expect(updateAIAgentRequest.parse({})).not.toHaveProperty("introduction")
+    expect(
+      updateAIAgentRequest.safeParse({ introduction: "x".repeat(1001) })
+        .success,
+    ).toBe(false)
+  })
+
   test("does not default rich response on partial update", () => {
     const result = updateAIAgentRequest.safeParse({ isDefault: true })
 

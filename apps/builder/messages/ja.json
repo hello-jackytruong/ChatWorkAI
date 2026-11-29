@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "この AI エージェントの設定で OpenAI モデルを選択してください。",
+    "connectionRequired": "このワークスペースの連携設定で OpenAI に接続してください。",
+    "latest": "最新",
+    "references": "照会用 ID",
+    "taskId": "タスク ID",
+    "runId": "AgentOS 実行 ID",
+    "title": "Javis",
+    "description": "{name}についての社内チャット。",
+    "answered": "回答済み",
+    "approval": "承認待ち",
+    "accepted": "チャネルで受け付けました",
+    "unknown": "チャネルで結果の確認が必要です",
+    "greeting": "{name}とチャットします。",
+    "sources": "参照元のメッセージ",
+    "unavailable": "結果を読み込めませんでした。更新して状態を確認してください。",
+    "approve": "承認して送信",
+    "readOnly": "試験運用中は Zalo Account の個別チャットにのみ送信できます。",
+    "question": "アシスタントに質問"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "ユーザー"
   },
   "aiAgent": {
+    "javisModel": "Javis モデル（OpenAI）",
+    "allowJavisSend": "担当者の承認後に Javis の送信を許可する",
+    "javisEnabled": "Javis は有効です。受信トレイで会話を選択して Javis を開きます。",
+    "javisDisabled": "このワークスペースでは Javis は無効です。",
+    "openAISettings": "OpenAI 設定",
+    "approvalRequired": "担当者の承認が必要",
+    "readOnly": "読み取り専用",
+    "introduction": "ワークスペースメンバー向けのチャット挨拶",
     "defaultAgent": "デフォルトエージェント",
     "description": "AIエージェントを管理・設定し、インテリジェントな自動化と応答によってワークスペースの機能を強化します。",
     "title": "AIエージェント",

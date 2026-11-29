@@ -2,7 +2,17 @@ import { openaiModels } from "@chatbotx.io/ai"
 import type { IntegrationOpenAIModel } from "@chatbotx.io/database/types"
 import { z } from "zod"
 
-export type IntegrationOpenAIResource = IntegrationOpenAIModel
+export type IntegrationOpenAIResource = Pick<
+  IntegrationOpenAIModel,
+  "id" | "autoReply"
+>
+
+export function openAISettingsResource({
+  id,
+  autoReply,
+}: IntegrationOpenAIResource): IntegrationOpenAIResource {
+  return { id, autoReply }
+}
 
 export const connectOpenAISchema = z.object({
   apiKey: z.string(),

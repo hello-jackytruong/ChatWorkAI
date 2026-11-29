@@ -5,7 +5,6 @@ umask 077
 ROOT="${CHATWORK_DEPLOY_ROOT:-/opt/chatworkai}"
 RELEASE_PATTERN="^[0-9a-f]{40}(-[0-9]+-[0-9]+)?$"
 STATE="$ROOT/state"
-APPS=(javascript-executor builder realtime mcp worker zalo-account-gateway)
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ "$ROOT" =~ ^/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)+$ ]] || fail 'Use an absolute deployment path without spaces or quotes'
 mkdir -p "$STATE" "$ROOT/backups" "$ROOT/logs"
@@ -13,9 +12,12 @@ if [[ "${CHATWORK_DEPLOY_LOCK_FD:-}" != 9 || ! -e /proc/$$/fd/9 ]]; then
   exec 9>"$ROOT/deploy.lock"
 fi
 flock -n 9 || fail 'Another deployment or backup is running'
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PRIVATE_CONFIG="$(mktemp -d)"
+trap 'rm -rf -- "$PRIVATE_CONFIG"' EXIT
 
 use_release() {
-  local release="$1"
+  local release="$1" workspaces
   [[ "$release" =~ $RELEASE_PATTERN ]] || fail 'Invalid release SHA'
   RELEASE_DIR="$ROOT/releases/$release"
   [[ -f "$RELEASE_DIR/docker-compose.production.yml" && -f "$RELEASE_DIR/image-prefix" ]] || fail 'Release bundle missing'
@@ -35,6 +37,23 @@ use_release() {
     "CHATWORK_DEPLOY_ROOT=$ROOT" "CHATWORK_ENV_FILE=$CHATWORK_ENV_FILE"
     "CHATWORK_RELEASE_SHA=$CHATWORK_RELEASE_SHA" "CHATWORK_IMAGE_PREFIX=$CHATWORK_IMAGE_PREFIX"
     docker compose --project-directory "$ROOT" --env-file "$CHATWORK_ENV_FILE" -f "$RELEASE_DIR/docker-compose.production.yml")
+  APPS=(javascript-executor builder realtime mcp worker zalo-account-gateway)
+  agentos_enabled=false
+  if [[ -f "$RELEASE_DIR/scripts/deployment/provision-agentos.sql" ]]; then
+    workspaces="$(read_env_key AGENTOS_WORKSPACE_IDS)" || fail 'Cannot read AgentOS workspace configuration'
+    if [[ -n "$workspaces" ]]; then
+      if [[ -f "$RELEASE_DIR/scripts/deployment/derive-agentos-env.py" ]]; then
+        # Keep the versioned release dotenv intact. This second file is only for
+        # Compose interpolation and is removed when the management command exits.
+        "${COMPOSE[@]}" config --format json | python3 "$RELEASE_DIR/scripts/deployment/derive-agentos-env.py" "$PRIVATE_CONFIG/$release" || fail 'AgentOS configuration derivation failed'
+        COMPOSE+=(--env-file "$PRIVATE_CONFIG/$release")
+      fi
+      COMPOSE+=(--profile agentos)
+      # Runtime must be ready before the Builder that accepts its requests.
+      APPS=(agentos "${APPS[@]}")
+      agentos_enabled=true
+    fi
+  fi
 }
 
 validate() {
@@ -56,12 +75,11 @@ read_env_key() {
   "${COMPOSE[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["builder"]["environment"].get(sys.argv[1], ""))' "$1"
 }
 
-backup() {
-  local output
-  output="$ROOT/backups/postgres-$(date -u +%Y%m%dT%H%M%S)-$$.dump"
+backup_database() {
+  local output="$1" database="${2:-}"
   # Expanded inside the container, not on the host.
   # shellcheck disable=SC2016
-  "${COMPOSE[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$output.tmp" || {
+  "${COMPOSE[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d "${1:-$POSTGRES_DB}" -Fc' sh "$database" >"$output.tmp" || {
     rm -f "$output.tmp"; fail 'Database backup failed';
   }
   if ! "${COMPOSE[@]}" exec -T postgres pg_restore --list <"$output.tmp" >/dev/null; then
@@ -71,13 +89,87 @@ backup() {
   echo 'Database backup created and archive verified'
 }
 
+backup() {
+  local stamp exists
+  stamp="$(date -u +%Y%m%dT%H%M%S)-$$"
+  backup_database "$ROOT/backups/postgres-$stamp.dump"
+  # Discover persistent pilot data even after the feature or release is rolled back.
+  # shellcheck disable=SC2016
+  exists="$("${COMPOSE[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "$1"' sh \
+    "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname='chatwork_agentos')")" || fail 'Cannot inspect AgentOS backup state'
+  case "$exists" in
+    t) backup_database "$ROOT/backups/agentos-$stamp.dump" chatwork_agentos ;;
+    f) ;;
+    *) fail 'Unexpected AgentOS backup probe result' ;;
+  esac
+}
+
+provision_agentos() {
+  # Provide the password to the container over stdin. The PostgreSQL service
+  # keeps its original environment and works with existing data volumes.
+  # shellcheck disable=SC2016
+  {
+    "${COMPOSE[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["agentos"]["environment"]["AGENTOS_DB_PASSWORD"])'
+    # Use current management SQL even for an older target. Older provisioners
+    # only create the role and cannot restore a legacy release's password.
+    cat "$SCRIPT_DIR/provision-agentos.sql"
+  } | "${COMPOSE[@]}" exec -T postgres sh -ec '
+    IFS= read -r AGENTOS_DB_PASSWORD
+    export AGENTOS_DB_PASSWORD
+    psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres >/dev/null
+    PGPASSWORD="$AGENTOS_DB_PASSWORD" psql -Xqw -v ON_ERROR_STOP=1 -h postgres -U chatwork_agentos -d chatwork_agentos -c "SELECT 1" >/dev/null
+  ' provision-agentos || return 1
+}
+
+verify_agentos_isolation() {
+  # Extension-managed and PostgreSQL catalog relations can be public. Check the
+  # application's tables and views, including grants made to PUBLIC or columns.
+  # shellcheck disable=SC2016
+  "${COMPOSE[@]}" exec -T postgres sh -ec 'psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                      AND d.objid = c.oid AND d.deptype = 'e')
+      AND (has_any_column_privilege('chatwork_agentos',c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+           OR has_table_privilege('chatwork_agentos',c.oid,'DELETE,TRUNCATE,TRIGGER'))
+  ) THEN
+    RAISE EXCEPTION 'AgentOS role has access to ChatWork business tables';
+  END IF;
+END $$;
+SQL
+}
+
+stop_agentos() {
+  [[ "$agentos_enabled" != true ]] || "${COMPOSE[@]}" stop agentos
+}
+
+smoke_agentos_callback() {
+  # Releases with derived service credentials use the Builder callback.
+  if [[ "$agentos_enabled" == true && -f "$RELEASE_DIR/scripts/deployment/derive-agentos-env.py" ]]; then
+    "${COMPOSE[@]}" exec -T agentos python - <"$RELEASE_DIR/scripts/deployment/agentos-callback-smoke.py" || return 1
+    if [[ -f "$RELEASE_DIR/scripts/deployment/agentos-public-smoke.mjs" ]]; then
+      "${COMPOSE[@]}" exec -T builder node --input-type=module - agentos-public-smoke <"$RELEASE_DIR/scripts/deployment/agentos-public-smoke.mjs"
+    fi
+  fi
+}
+
 activate() {
   local service
   gateway_activation_attempted=false
+  if [[ "$agentos_enabled" == true ]]; then
+    provision_agentos && verify_agentos_isolation || return 1
+  fi
+  if [[ "$agentos_enabled" != true && "$previous" =~ $RELEASE_PATTERN ]]; then
+    ( use_release "$previous"; stop_agentos ) || return 1
+  fi
   for service in "${APPS[@]}"; do
     [[ "$service" != zalo-account-gateway ]] || gateway_activation_attempted=true
     "${COMPOSE[@]}" up -d --no-build --no-deps --pull never --wait --wait-timeout 300 "$service" || return 1
   done
+  smoke_agentos_callback
 }
 
 stop_zalo_producer_and_drain() {
@@ -102,10 +194,13 @@ stop_zalo_producer_and_drain() {
 
 restore_apps() {
   local service failed=0
+  if [[ "$agentos_enabled" == true ]]; then
+    provision_agentos && verify_agentos_isolation || return 1
+  fi
   for service in "${APPS[@]}"; do
     "${COMPOSE[@]}" up -d --no-build --no-deps --pull never --wait --wait-timeout 300 "$service" || failed=1
   done
-  return "$failed"
+  [[ "$failed" == 0 ]] && smoke_agentos_callback
 }
 
 point_to() {
@@ -134,6 +229,10 @@ use_release "$sha"
 validate
 case "$command" in
   check) echo 'Production configuration valid' ;;
+  smoke-agentos)
+    [[ "$agentos_enabled" == true && -f "$RELEASE_DIR/scripts/deployment/derive-agentos-env.py" ]] || fail 'Active release has no enabled AgentOS credential callback'
+    smoke_agentos_callback
+    ;;
   backup) backup ;;
   deploy)
     digest="$(cat "$RELEASE_DIR/migrations.sha256")"
@@ -165,6 +264,7 @@ case "$command" in
         if [[ "$gateway_activation_attempted" == true ]]; then
           stop_zalo_producer_and_drain || fail 'Application rollback stopped before restoring older applications: gateway shutdown or event drain failed; inspect restricted host logs'
         fi
+        stop_agentos || fail 'Failed to stop candidate AgentOS before rollback'
         use_release "$previous"
         restore_apps || fail 'Application rollback also failed; inspect restricted host logs'
       else
@@ -185,6 +285,7 @@ case "$command" in
     previous="$(basename "$(readlink -f "$ROOT/previous")")"
     ( use_release "$previous"; validate ) || fail 'Previous application release failed validation; rollback not started'
     stop_zalo_producer_and_drain || fail 'Application rollback stopped before restoring older applications: gateway shutdown or event drain failed; inspect restricted host logs'
+    stop_agentos || fail 'Failed to stop current AgentOS before rollback'
     use_release "$previous"
     validate
     restore_apps || fail 'Rollback readiness checks failed'
@@ -193,5 +294,5 @@ case "$command" in
     point_env "$previous"
     echo 'Previous application release restored; schema left unchanged'
     ;;
-  *) fail 'Usage: production.sh check|deploy SHA|backup|rollback' ;;
+  *) fail 'Usage: production.sh check|deploy SHA|backup|rollback|smoke-agentos' ;;
 esac

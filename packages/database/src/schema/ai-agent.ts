@@ -7,6 +7,7 @@ import {
   jsonb,
   pgTable,
   text,
+  varchar,
 } from "drizzle-orm/pg-core"
 import { bigintAsString, sharedColumns } from "../partials/shared"
 import { workspaceModel } from "./workspace"
@@ -23,6 +24,8 @@ export const aiAgentModel = pgTable(
       }),
     name: text().notNull(),
     prompt: text(),
+    introduction: varchar({ length: 1000 }),
+    javisCanSend: boolean().notNull().default(false),
     actionPrompt: text(),
     actionRules: jsonb().array().notNull().default(sql`ARRAY[]::jsonb[]`),
     messages: jsonb().array().notNull().default(sql`[]`),

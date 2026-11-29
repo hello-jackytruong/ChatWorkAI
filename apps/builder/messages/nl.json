@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Selecteer een OpenAI-model in de instellingen van deze AI-agent.",
+    "connectionRequired": "Koppel OpenAI bij de integraties van deze werkruimte.",
+    "latest": "Meest recent",
+    "references": "Referentie-ID’s",
+    "taskId": "Taak-ID",
+    "runId": "AgentOS-uitvoerings-ID",
+    "title": "Javis",
+    "description": "Interne chat over {name}.",
+    "answered": "Beantwoord",
+    "approval": "Wacht op je goedkeuring",
+    "accepted": "Geaccepteerd door het kanaal",
+    "unknown": "Controleer het resultaat bij het kanaal",
+    "greeting": "Chat met {name}.",
+    "sources": "Bronberichten",
+    "unavailable": "Het resultaat kon niet worden geladen. Vernieuw om de status te controleren.",
+    "approve": "Goedkeuren en verzenden",
+    "readOnly": "Deze proef verstuurt alleen via privéchats van Zalo Account.",
+    "question": "Vraag de assistent"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Gebruiker"
   },
   "aiAgent": {
+    "javisModel": "Javis-model (OpenAI)",
+    "allowJavisSend": "Laat Javis verzenden na menselijke goedkeuring",
+    "javisEnabled": "Javis is ingeschakeld. Kies een gesprek in het postvak om Javis te openen.",
+    "javisDisabled": "Javis is uitgeschakeld voor deze werkruimte.",
+    "openAISettings": "OpenAI-instellingen",
+    "approvalRequired": "Menselijke goedkeuring vereist",
+    "readOnly": "Alleen-lezen",
+    "introduction": "Chatbegroeting voor werkruimteleden",
     "defaultAgent": "Standaardagent",
     "description": "Beheer en configureer AI-agents om de mogelijkheden van je werkruimte uit te breiden met intelligente automatisering en antwoorden.",
     "title": "AI-agents",

@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Select an OpenAI model in this AI agent’s settings.",
+    "connectionRequired": "Connect OpenAI in this workspace’s Integrations settings.",
+    "latest": "Latest",
+    "references": "Reference IDs",
+    "taskId": "Task ID",
+    "runId": "AgentOS run ID",
+    "title": "Javis",
+    "description": "Internal chat about {name}.",
+    "answered": "Answered",
+    "approval": "Awaiting your approval",
+    "accepted": "Accepted by the channel",
+    "unknown": "Channel outcome needs verification",
+    "greeting": "Chat with {name}.",
+    "sources": "Source messages",
+    "unavailable": "Could not load the current result. Refresh to check its status.",
+    "approve": "Approve and send",
+    "readOnly": "This pilot sends through direct Zalo Account chats only.",
+    "question": "Ask the assistant"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "User"
   },
   "aiAgent": {
+    "javisModel": "Javis model (OpenAI)",
+    "allowJavisSend": "Allow Javis to send after human approval",
+    "javisEnabled": "Javis is enabled. Select a conversation in the Inbox to open Javis.",
+    "javisDisabled": "Javis is disabled for this workspace.",
+    "openAISettings": "OpenAI settings",
+    "approvalRequired": "Human approval required",
+    "readOnly": "Read only",
+    "introduction": "Chat greeting for workspace members",
     "defaultAgent": "Default Agent",
     "description": "Manage and configure AI Agents to enhance your workspace's capabilities with intelligent automation and responses.",
     "title": "AI Agents",

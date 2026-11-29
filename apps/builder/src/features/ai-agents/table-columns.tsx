@@ -3,6 +3,7 @@
 import type { AIAgentModel } from "@chatbotx.io/database/types"
 import { DataTableColumnHeader } from "@chatbotx.io/ui/components/data-table/data-table-column-header"
 import { Badge } from "@chatbotx.io/ui/components/ui/badge"
+import { Button } from "@chatbotx.io/ui/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,6 +27,7 @@ import type { useTranslations } from "next-intl"
 import type { Dispatch, SetStateAction } from "react"
 import { LockBadge } from "@/features/templates/components/lock-badge"
 import { UndeletableGuard } from "@/features/templates/components/lock-context"
+import { javisOpenAIModel } from "./lib/javis-model"
 
 export type AIAgentDataTableRowAction<TData> = {
   row: Row<TData>
@@ -41,6 +43,7 @@ export type AIAgentDataTableRowAction<TData> = {
 }
 
 type GetAIAgentsColumnsProps = {
+  manageJavis: boolean
   setRowAction: Dispatch<
     SetStateAction<AIAgentDataTableRowAction<AIAgentModel> | null>
   >
@@ -49,20 +52,27 @@ type GetAIAgentsColumnsProps = {
 
 export function getAIAgentsColumns({
   setRowAction,
+  manageJavis,
   t,
 }: GetAIAgentsColumnsProps): ColumnDef<AIAgentModel>[] {
   return [
     {
       accessorKey: "name",
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="Name" />
+        <DataTableColumnHeader column={column} title={t("fields.name.label")} />
       ),
       cell: ({ row }) => (
         <div className="flex max-w-100 items-center">
           <Tooltip>
             <TooltipTrigger
               render={
-                <div className="max-w-100 truncate">{row.original.name}</div>
+                <Button
+                  className="max-w-100 truncate px-0"
+                  onClick={() => setRowAction({ row, variant: "update" })}
+                  variant="link"
+                >
+                  {row.original.name}
+                </Button>
               }
             />
             <TooltipContent>
@@ -76,6 +86,28 @@ export function getAIAgentsColumns({
       enableSorting: true,
       enableHiding: false,
     },
+    ...(manageJavis
+      ? [
+          {
+            id: "javis",
+            header: t("aiAgent.javisModel"),
+            cell: ({ row }: { row: Row<AIAgentModel> }) => (
+              <div className="grid gap-1 text-sm">
+                <span>
+                  {javisOpenAIModel(row.original.models) ??
+                    t("agentos.modelRequired")}
+                </span>
+                <span className="text-muted-foreground">
+                  {row.original.javisCanSend
+                    ? t("aiAgent.approvalRequired")
+                    : t("aiAgent.readOnly")}
+                </span>
+              </div>
+            ),
+            enableSorting: false,
+          },
+        ]
+      : []),
     {
       accessorKey: "isDefault",
       header: ({ column }) => (
@@ -110,7 +142,7 @@ export function getAIAgentsColumns({
       header: t("actions.actions"),
       cell: ({ row }) => (
         <DropdownMenu>
-          <DropdownMenuTrigger>
+          <DropdownMenuTrigger aria-label={t("actions.actions")}>
             <EllipsisVerticalIcon aria-hidden="true" className="size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-40">
