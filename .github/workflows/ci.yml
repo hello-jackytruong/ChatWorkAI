@@ -4,7 +4,7 @@ name: CI
 #
 # The `check-types` job is the ONLY type gate for apps/builder: `next build`
 # runs with `typescript.ignoreBuildErrors: true` (see apps/builder/next.config.ts),
-# so `turbo run check-types` here must stay green — never remove it without
+# so the full Builder type-check here must stay green — never remove it without
 # re-enabling type-checking inside the build.
 #
 # The three phases run as separate jobs rather than one `turbo run` invocation.
@@ -44,7 +44,7 @@ jobs:
   # database/business graph itself: the 65 tasks summed ~284s locally, with
   # builder (48s) and worker (19s) the largest, and one 4-vCPU runner took
   # ~450s on a full run. builder + worker on one runner and the other 63 on
-  # the second balance roughly evenly; the two filters partition every task.
+  # the second balance roughly evenly.
   check-types-shard:
     name: Types (${{ matrix.group }})
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
       matrix:
         include:
           - group: apps
-            filter: --filter=builder --filter=worker
+            filter: --filter=worker
           - group: packages
             filter: --filter=!builder --filter=!worker
     steps:
@@ -105,9 +105,15 @@ jobs:
           key: tsbuildinfo-${{ runner.os }}-${{ matrix.group }}-${{ github.sha }}
           restore-keys: tsbuildinfo-${{ runner.os }}-${{ matrix.group }}-
 
-      # Independent `tsc --noEmit` runs: no type-check task waits for another
-      # (no `composite`/`references` in this repo — see turbo.json).
-      # Each is single-threaded, so concurrency can fill all 4 vCPUs.
+      # Builder exceeded its local 6 GiB heap on the release runner.
+      # Run the full project (including tests) before Worker to limit peak RAM.
+      - name: Type-check Builder
+        if: matrix.group == 'apps'
+        working-directory: apps/builder
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: pnpm exec tsc --noEmit --incremental
+
       - name: Type-check
         run: pnpm turbo run check-types --concurrency=4 ${{ matrix.filter }} -- --incremental
 
