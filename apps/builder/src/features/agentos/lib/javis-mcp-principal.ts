@@ -1,11 +1,14 @@
 import { userService } from "@chatbotx.io/business"
-import type { WorkspaceApiTokenScope } from "@chatbotx.io/database/partials"
+import { workspaceApiTokenScopes } from "@chatbotx.io/database/partials"
 import { ORPCError } from "@orpc/server"
 import { recipientLookupInput } from "@/features/contacts/schema/recipient-lookup"
 import { fingerprintInput } from "@/lib/idempotency/api-idempotency"
 import { toSessionUser } from "@/lib/mobile-auth/resolve-mobile-principal"
 import { verifyJavisMcpToken } from "./javis-mcp-token"
 import {
+  allowedMcpOperations,
+  ensurePublicCatalog,
+  isCatalogOperation,
   isJavisMcpMutationInputAllowed,
   matchJavisMcpRoute,
 } from "./mcp-catalog"
@@ -14,13 +17,6 @@ import {
   authorizeWorkspaceAssistant,
   resolveWorkspaceAgent,
 } from "./workspace-access"
-
-const discoverableScopes: WorkspaceApiTokenScope[] = [
-  "analytics",
-  "contacts",
-  "inbox",
-  "settings",
-]
 
 export async function resolveJavisMcpPrincipal(props: {
   token: string
@@ -38,7 +34,11 @@ export async function resolveJavisMcpPrincipal(props: {
       message: "Workspace does not match the delegated request",
     })
   }
-  const route = matchJavisMcpRoute(props.method, props.path)
+  let route = matchJavisMcpRoute(props.method, props.path)
+  if (!route) {
+    await ensurePublicCatalog()
+    route = matchJavisMcpRoute(props.method, props.path)
+  }
   if (
     !route ||
     (route.access === "manage" &&
@@ -64,6 +64,7 @@ export async function resolveJavisMcpPrincipal(props: {
     !allowsJavisMcpTool(agent.mcpGroups, route.tool) ||
     (route.tool === "contacts_list" &&
       !agent.mcpGroups.includes("read") &&
+      !agent.mcpGroups.includes("api_contacts") &&
       !recipientLookupInput.safeParse(props.input).success) ||
     !user ||
     user.deletionRequestedAt ||
@@ -72,6 +73,24 @@ export async function resolveJavisMcpPrincipal(props: {
     throw new ORPCError("FORBIDDEN")
   }
 
+  // Introspection advertises only routes available to this agent. Each concrete
+  // procedure receives its own scopes, including explicit grants for secondary checks.
+  const configuredScopes = workspaceApiTokenScopes.options.filter((scope) =>
+    agent.mcpGroups.some((group) => group === `api_${scope}`),
+  )
+  let legacyScopes = isCatalogOperation(route.tool) ? [] : route.scopes
+  if (route.tool === "token_get") {
+    if (configuredScopes.length) {
+      await ensurePublicCatalog()
+    }
+    legacyScopes = allowedMcpOperations
+      .filter(
+        (operation) =>
+          !isCatalogOperation(operation.tool) &&
+          allowsJavisMcpTool(agent.mcpGroups, operation.tool),
+      )
+      .flatMap((operation) => operation.scopes)
+  }
   return {
     member,
     workspace,
@@ -81,8 +100,10 @@ export async function resolveJavisMcpPrincipal(props: {
       id: `javis:${workspaceId}:${userId}`,
       workspaceId,
       permission:
-        grant.access === "manage" ? ("full" as const) : ("read_only" as const),
-      scopes: [...new Set([...discoverableScopes, ...route.scopes])],
+        grant.access === "manage" && route.access === "manage"
+          ? ("full" as const)
+          : ("read_only" as const),
+      scopes: [...new Set([...configuredScopes, ...legacyScopes])],
       isDefault: false,
     },
     approvedRecipientVersion:

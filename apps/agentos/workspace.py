@@ -15,8 +15,15 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
+
+from workspace_actions import (
+    advance_write,
+    completed_writes,
+    dispatch_authorized,
+    parent_authorizes,
+)
 from workspace_delivery import refresh_delivery
-from workspace_integrity import safe_unverified_reply
+from workspace_integrity import answer_digest
 from workspace_memory import MAX_PREFERENCE_LENGTH, change_preference, read_memory
 from workspace_storage import (
     scope_filters,
@@ -64,12 +71,22 @@ class WorkspaceMemoryEdit(WorkspaceMemoryItem):
     ]
 
 
+OperationName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,127}$")]
+
+
 class WorkspaceChat(WorkspaceHistory):
     agent_id: Id
-    mcp_operations: list[str] = Field(default_factory=list, max_length=256)
-    mcp_groups: list[Literal["read", "crm", "settings", "send"]] = Field(
-        default_factory=lambda: ["read", "crm", "settings"], max_length=4
+    execution_mode: Literal["safe", "full"] = "safe"
+    mcp_operations: list[OperationName] = Field(default_factory=list, max_length=4096)
+    mcp_write_operations: list[OperationName] = Field(
+        default_factory=list, max_length=4096
     )
+    mcp_groups: list[
+        Annotated[
+            str,
+            StringConstraints(pattern=r"^(read|crm|settings|send|api_[a-z0-9_-]+)$"),
+        ]
+    ] = Field(default_factory=lambda: ["read", "crm", "settings"], max_length=256)
     agent_name: str = Field("", max_length=256)
     request_id: UUID
     message: Annotated[
@@ -121,7 +138,7 @@ class WorkspaceRuntime:
 
     @staticmethod
     def step_status(step, turn_state):
-        if step.status == "running" and turn_state != "thinking":
+        if step.status == "running" and turn_state not in {"thinking", "continuing"}:
             return "failed" if step.tool == "messages_create" else "unknown"
         if step.status == "executing":
             claimed_at = (step.result or {}).get("claimedAt")
@@ -133,6 +150,32 @@ class WorkspaceRuntime:
 
     @staticmethod
     def turn_view(row, steps=()):
+        cfg = row["config"]
+        write_tools = MCP_WRITE_TOOLS | set(cfg.get("mcp_write_operations", []))
+        state = row["state"]
+        if state == "continuing":
+            state = "thinking"
+        if state == "waiting":
+            active = next(
+                (step for step in steps if step.id == cfg.get("active_write")), None
+            )
+            automatic = active and (
+                cfg.get("execution_mode") == "full"
+                or (active.result or {}).get("parentStepId")
+            )
+            state = (
+                "thinking"
+                if active
+                and (
+                    active.status == "succeeded"
+                    or (
+                        automatic
+                        and WorkspaceRuntime.step_status(active, "waiting")
+                        in {"executing", "pending"}
+                    )
+                )
+                else "answered"
+            )
         return {
             "id": row["id"],
             "request": row["request"],
@@ -141,7 +184,8 @@ class WorkspaceRuntime:
                 if "model_calls" in row["config"]
                 else {}
             ),
-            "status": row["state"],
+            "status": state,
+            "execution_mode": cfg.get("execution_mode", "safe"),
             "text": ""
             if any(
                 step.tool in {"messages_create", "get_message_delivery"}
@@ -159,7 +203,7 @@ class WorkspaceRuntime:
             "model_id": row["config"].get("model_id"),
             "steps": [
                 {
-                    **({"id": step.id} if step.tool in MCP_WRITE_TOOLS else {}),
+                    **({"id": step.id} if step.tool in write_tools else {}),
                     "tool": step.tool,
                     "status": WorkspaceRuntime.step_status(step, row["state"]),
                     "result": step.result,
@@ -187,14 +231,21 @@ class WorkspaceRuntime:
                 steps[step.turn_id].append(step)
         return {"turns": [self.turn_view(row, steps[row["id"]]) for row in rows]}
 
-    def save(self, turn_id, **values):
+    def save(self, row, **values):
+        turn_id = row["id"]
         with self.engine.begin() as conn:
             updated = (
                 conn.execute(
                     update(workspace_turns)
                     .where(
                         workspace_turns.c.id == turn_id,
-                        workspace_turns.c.state == "thinking",
+                        workspace_turns.c.state == row["state"],
+                        workspace_turns.c.native_id.is_not_distinct_from(
+                            row["native_id"]
+                        ),
+                        workspace_turns.c.config["generation"]
+                        .as_string()
+                        .is_not_distinct_from(row["config"].get("generation")),
                     )
                     .values(**values)
                     .returning(workspace_turns)
@@ -214,16 +265,26 @@ class WorkspaceRuntime:
 
     async def enqueue(self, api, row):
         cfg = row["config"]
-        if row["native_id"] or row["state"] != "thinking":
+        if row["native_id"] or row["state"] not in {"thinking", "continuing"}:
             return row
         if cfg["scope"]["workspace_id"] not in self.workspace_ids:
-            return self.save(row["id"], state="failed", text="agent_run_failed")
+            return self.save(row, state="failed", text="agent_run_failed")
         owner = {key: cfg["scope"][key] for key in ("workspace_id", "user_id")}
         with self.engine.connect() as conn:
             entries, revision = read_memory(conn, owner)
+            writes = (
+                completed_writes(
+                    conn,
+                    row["id"],
+                    MCP_WRITE_TOOLS | set(cfg.get("mcp_write_operations", [])),
+                )
+                if cfg.get("generation")
+                else []
+            )
         request = json.dumps(
             {
                 "member_request": row["request"],
+                **({"completed_actions": writes} if writes else {}),
                 "previous_turns": cfg["previous_turns"]
                 if cfg.get("memory_revision", 0) == revision
                 else [],
@@ -254,22 +315,25 @@ class WorkspaceRuntime:
                 "background": "true",
                 "factory_input": json.dumps(cfg | {"turn_id": row["id"]}),
             },
-            headers={"Idempotency-Key": row["id"]},
+            headers={"Idempotency-Key": cfg.get("generation") or row["id"]},
         )
         if response.status_code in (400, 404, 422):
-            return self.save(row["id"], state="failed", text="agent_run_failed")
+            return self.save(row, state="failed", text="agent_run_failed")
         response.raise_for_status()
-        return self.save(row["id"], native_id=response.json()["run_id"])
+        return self.save(row, native_id=response.json()["run_id"])
 
     async def requeue_interrupted(self, api, row):
         """Grant at most one read-only replay for documented native interruption."""
         with self.engine.begin() as conn:
             state = conn.scalar(
                 select(workspace_turns.c.state)
-                .where(workspace_turns.c.id == row["id"])
+                .where(
+                    workspace_turns.c.id == row["id"],
+                    workspace_turns.c.native_id == row["native_id"],
+                )
                 .with_for_update(skip_locked=True)
             )
-            if state != "thinking":
+            if state not in {"thinking", "continuing"}:
                 return
             ticket = await asyncio.to_thread(self.db.get_job, row["native_id"], True)
             if (
@@ -296,18 +360,34 @@ class WorkspaceRuntime:
             )
         )
 
+    async def advance(self, row):
+        row, callback = advance_write(self.engine, row)
+        if callback:
+            await dispatch_authorized(
+                self.private, self.builder_url, self.secret, callback
+            )
+        return row
+
     async def refresh(self, api, row):
-        if row["state"] != "thinking":
+        if row["state"] == "waiting":
+            if row["config"]["scope"]["workspace_id"] not in self.workspace_ids:
+                return self.save(row, state="failed", text="agent_run_failed")
+            return await self.advance(row)
+        if row["state"] not in {"thinking", "continuing"}:
             return row
         if row["config"]["scope"]["workspace_id"] not in self.workspace_ids:
-            return self.save(row["id"], state="failed", text="agent_run_failed")
+            return self.save(row, state="failed", text="agent_run_failed")
         row = await self.enqueue(api, row)
-        if row["state"] != "thinking" or not row["native_id"]:
+        if row["state"] not in {"thinking", "continuing"} or not row["native_id"]:
             return row
         ticket = await asyncio.to_thread(self.db.get_job, row["native_id"], True)
         if ticket is None:
-            if datetime.now(UTC) - row["created"] >= timedelta(minutes=10):
-                return self.save(row["id"], state="failed", text="agent_run_failed")
+            started_at = row["config"].get("generation_started_at")
+            started = (
+                datetime.fromisoformat(started_at) if started_at else row["created"]
+            )
+            if datetime.now(UTC) - started >= timedelta(minutes=10):
+                return self.save(row, state="failed", text="agent_run_failed")
             return row
         if ticket["status"] in {"queued", "running"}:
             return row
@@ -315,7 +395,21 @@ class WorkspaceRuntime:
             await self.requeue_interrupted(api, row)
             return row
         if ticket["status"] != "completed":
-            return self.save(row["id"], state="failed", text="agent_run_failed")
+            return self.save(row, state="failed", text="agent_run_failed")
+        # Tool admission writes active_write after native acceptance. Reload the turn
+        # before deciding whether this native completion is a preview or a final reply.
+        with self.engine.connect() as conn:
+            latest = (
+                conn.execute(
+                    select(workspace_turns).where(workspace_turns.c.id == row["id"])
+                )
+                .mappings()
+                .one()
+            )
+        if latest["native_id"] != row["native_id"] or latest["state"] != row["state"]:
+            return latest
+        if latest["config"].get("active_write"):
+            return await self.advance(latest)
         response = await api.get(
             f"/agents/{WORKSPACE_AGENT}/runs/{row['native_id']}",
             params={
@@ -324,43 +418,19 @@ class WorkspaceRuntime:
             },
         )
         if response.status_code == 404:
-            return self.save(row["id"], state="failed", text="agent_run_failed")
+            return self.save(row, state="failed", text="agent_run_failed")
         response.raise_for_status()
         result = response.json()
         if str(result.get("status", "")).lower() == "completed" and isinstance(
             result.get("content"), str
         ):
-            with self.engine.connect() as conn:
-                steps = (
-                    conn.execute(
-                        select(
-                            workspace_steps.c.tool,
-                            workspace_steps.c.status,
-                            workspace_steps.c.result,
-                        )
-                        .where(workspace_steps.c.turn_id == row["id"])
-                        .order_by(workspace_steps.c.created, workspace_steps.c.id)
-                    )
-                    .mappings()
-                    .all()
-                )
-            has_delivery = any(
-                step["tool"] in {"messages_create", "get_message_delivery"}
-                for step in steps
+            cfg = latest["config"]
+            reviewed = cfg.get("reviewed_answer") == answer_digest(
+                result["content"], cfg.get("generation", 0)
             )
-            answer = (
-                ""
-                if has_delivery
-                else safe_unverified_reply(
-                    result["content"][:16000],
-                    request=row["request"],
-                    read_steps=[
-                        step for step in steps if step["tool"] not in MCP_WRITE_TOOLS
-                    ],
-                )
-            )
-            return self.save(row["id"], state="answered", text=answer)
-        return self.save(row["id"], state="failed", text="agent_run_failed")
+            answer = result["content"][:16000] if reviewed else ""
+            return self.save(row, state="answered", text=answer)
+        return self.save(row, state="failed", text="agent_run_failed")
 
     async def progress(self, api, row, *, enqueue_only=False):
         try:
@@ -397,7 +467,9 @@ class WorkspaceRuntime:
     def lock_write(conn, data, expected_status):
         row = (
             conn.execute(
-                select(workspace_steps, workspace_turns.c.config)
+                select(
+                    workspace_steps, workspace_turns.c.config, workspace_turns.c.state
+                )
                 .join(
                     workspace_turns, workspace_turns.c.id == workspace_steps.c.turn_id
                 )
@@ -409,7 +481,6 @@ class WorkspaceRuntime:
                     workspace_steps.c.id == str(data.step_id),
                     workspace_turns.c.id == str(data.turn_id),
                     workspace_threads.c.id == str(data.thread_id),
-                    workspace_steps.c.tool.in_(MCP_WRITE_TOOLS),
                     *scope_filters(workspace_threads, data.owner_scope()),
                 )
                 .with_for_update(of=workspace_steps)
@@ -417,7 +488,9 @@ class WorkspaceRuntime:
             .mappings()
             .first()
         )
-        if row is None:
+        if row is None or row["tool"] not in (
+            MCP_WRITE_TOOLS | set(row["config"].get("mcp_write_operations", []))
+        ):
             raise HTTPException(404, "Unknown workspace change")
         if row["status"] != expected_status:
             raise HTTPException(
@@ -514,12 +587,22 @@ class WorkspaceRuntime:
                 )
             return {}
 
-        @app.post("/workspace/claim-write", dependencies=[Depends(authenticate)])
-        def claim_write(data: WorkspaceWrite):
+        def claim(data, automatic):
             self.check(data)
             with self.engine.begin() as conn:
                 row = self.lock_write(conn, data, "pending")
                 proposal = row["result"]
+                expected_tag = parent_authorizes(conn, row)
+                if automatic and (
+                    row["state"] != "waiting"
+                    or row["config"].get("active_write") != row["id"]
+                    or (
+                        row["config"].get("execution_mode", "safe") != "full"
+                        and not expected_tag
+                    )
+                    or (proposal.get("parentStepId") and not expected_tag)
+                ):
+                    raise HTTPException(403, "This change requires member approval")
                 conn.execute(
                     update(workspace_steps)
                     .where(workspace_steps.c.id == row["id"])
@@ -541,6 +624,25 @@ class WorkspaceRuntime:
                 return {
                     "tool": row["tool"],
                     "arguments": proposal["proposed"],
+                    **(
+                        {
+                            "expected_tag": {
+                                "id": expected_tag["id"],
+                                "name": expected_tag["name"],
+                            }
+                        }
+                        if expected_tag
+                        else {}
+                    ),
+                    **(
+                        {
+                            "current_state_unavailable": proposal[
+                                "currentStateUnavailable"
+                            ]
+                        }
+                        if "currentStateUnavailable" in proposal
+                        else {}
+                    ),
                     "agent_id": row["config"]["scope"]["agent_id"],
                     **(
                         {"current_state": proposal["currentState"]}
@@ -548,6 +650,16 @@ class WorkspaceRuntime:
                         else {}
                     ),
                 }
+
+        @app.post("/workspace/claim-write", dependencies=[Depends(authenticate)])
+        def claim_write(data: WorkspaceWrite):
+            return claim(data, False)
+
+        @app.post(
+            "/workspace/claim-authorized-write", dependencies=[Depends(authenticate)]
+        )
+        def claim_authorized(data: WorkspaceWrite):
+            return claim(data, True)
 
         @app.post("/workspace/settle-write", dependencies=[Depends(authenticate)])
         def settle_write(data: WorkspaceWriteSettlement):
@@ -600,6 +712,8 @@ class WorkspaceRuntime:
                         "mcp_groups": data.mcp_groups,
                         "model_calls": 0,
                         "mcp_operations": data.mcp_operations,
+                        "mcp_write_operations": data.mcp_write_operations,
+                        "execution_mode": data.execution_mode,
                         "agent_name": data.agent_name,
                         "agent_prompt": data.agent_prompt,
                         "introduction": data.introduction,

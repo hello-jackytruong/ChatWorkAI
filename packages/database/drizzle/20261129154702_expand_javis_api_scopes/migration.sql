@@ -1,0 +1,19 @@
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_contacts';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_inbox';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_automation';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_broadcasts';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_analytics';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_ecommerce';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_channels';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_integrations';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_minigames';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_appointments';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_media';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_ads';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_settings';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_mini-apps';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_leaderboards';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_pipelines';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_places';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_polls';--> statement-breakpoint
+ALTER TYPE "javisMcpGroup" ADD VALUE 'api_templates';

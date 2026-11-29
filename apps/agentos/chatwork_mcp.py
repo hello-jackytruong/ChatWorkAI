@@ -145,8 +145,11 @@ class ChatWorkMcp:
     async def call(self, name, arguments):
         return await self._rpc("call_tool", {"name": name, "arguments": arguments})
 
-    async def search(self, query):
-        return await self._rpc("search_tools", {"query": query, "limit": 20})
+    async def search(self, query, allowed_names):
+        return await self._rpc(
+            "search_tools",
+            {"query": query, "limit": 20, "candidateNames": sorted(allowed_names)},
+        )
 
     async def _rpc(self, tool, arguments):
         # A session belongs to this one delegation and is always closed. No

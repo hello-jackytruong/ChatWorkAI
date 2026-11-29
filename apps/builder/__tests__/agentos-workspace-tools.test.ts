@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   authorizeWorkspace: vi.fn(),
   resolveAgent: vi.fn(),
   findConversation: vi.fn(),
+  contactScope: vi.fn(),
+  findContact: vi.fn(),
   listMessages: vi.fn(),
   assertAccess: vi.fn(),
 }))
@@ -19,6 +21,8 @@ vi.mock("@/features/agentos/lib/workspace-access", () => ({
 }))
 
 vi.mock("@chatbotx.io/business", () => ({
+  UNSCOPED: Symbol("unscoped"),
+  contactService: { findByIdOrFail: mocks.findContact },
   conversationService: { findDMByContact: mocks.findConversation },
   messageService: { listEvidence: mocks.listMessages },
 }))
@@ -29,6 +33,7 @@ vi.mock("@chatbotx.io/business/zalo-account/message-projection", () => ({
 
 vi.mock("@/lib/public-api/member-scope", () => ({
   assertConversationAccessForCaller: mocks.assertAccess,
+  contactScopeForCaller: mocks.contactScope,
 }))
 
 vi.mock("@/lib/log", () => ({ logger: { error: vi.fn() } }))
@@ -105,6 +110,39 @@ describe("workspace AgentOS tool bridge", () => {
   ])("rejects the former adapter for %s", async (tool) => {
     expect((await call({ tool, arguments: {} })).status).toBe(400)
     expect(mocks.authorizeWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("returns only the live name of the exact visible contact for a CRM proposal", async () => {
+    const target = {
+      tool: "prepare_tag_contact",
+      arguments: { contactId: "31" },
+    }
+    expect((await call(target)).status).toBe(404)
+    mocks.resolveAgent.mockResolvedValue({ id: "42", mcpGroups: ["crm"] })
+    mocks.contactScope.mockResolvedValue({
+      restrictToAssignedUserId: "member-1",
+    })
+    mocks.findContact.mockResolvedValue({
+      id: "31",
+      fullName: "Alice",
+      email: "private@example.org",
+    })
+    expect(await (await call(target)).json()).toEqual({
+      result: { contactId: "31", contactName: "Alice" },
+    })
+    expect(mocks.findContact).toHaveBeenCalledWith({
+      workspaceId: "12",
+      id: "31",
+      accessScope: { restrictToAssignedUserId: "member-1" },
+    })
+    expect(
+      (
+        await call({
+          ...target,
+          arguments: { contactId: "31", contactName: "Mallory" },
+        })
+      ).status,
+    ).toBe(400)
   })
 
   it("requires a date bound so unbounded history uses MCP", async () => {

@@ -1,11 +1,13 @@
 import { withAuditContext } from "@chatbotx.io/business/audit"
 import { ChatbotXException } from "@chatbotx.io/business/errors"
 import { authorizeInternalAgentOS } from "@/features/agentos/lib/internal-auth"
+import { allowsJavisMcpTool } from "@/features/agentos/lib/mcp-tool-access"
 import {
   authorizeWorkspaceAssistant,
   resolveWorkspaceAgent,
 } from "@/features/agentos/lib/workspace-access"
 import {
+  prepareTagContact,
   readWorkspaceContactMessages,
   workspaceToolRequest,
 } from "@/features/agentos/lib/workspace-tools"
@@ -23,6 +25,12 @@ export async function POST(request: Request) {
     return new Response(null, { status: denial, headers })
   }
   const raw = await request.json().catch(() => null)
+  if (raw?.tool === "execute_write") {
+    const { executeAuthorizedWriteCallback } = await import(
+      "@/features/agentos/lib/workspace-mcp-approval"
+    )
+    return executeAuthorizedWriteCallback(raw)
+  }
   if (
     raw?.tool === "prepare_message" ||
     raw?.tool === "inspect_message_delivery"
@@ -53,25 +61,30 @@ export async function POST(request: Request) {
   try {
     member = await authorizeWorkspaceAssistant(workspaceId, userId)
     const agent = await resolveWorkspaceAgent(workspaceId, agent_id)
-    if (agent.id !== agent_id || !agent.mcpGroups.includes("read")) {
+    const operation =
+      payload.data.tool === "prepare_tag_contact"
+        ? "contacts_add_tags"
+        : "contacts_list_messages"
+    if (
+      agent.id !== agent_id ||
+      !allowsJavisMcpTool(agent.mcpGroups, operation)
+    ) {
       return new Response(null, { status: 404, headers })
     }
   } catch {
     return new Response(null, { status: 404, headers })
   }
   try {
+    const context = { member, workspace: { id: workspaceId } }
+    const input = payload.data
     const result = await withAuditContext(
       { workspaceId, userId, source: `javis:${run_id}` },
-      () =>
-        readWorkspaceContactMessages(
-          workspaceId,
-          payload.data.arguments,
-          (id) =>
-            assertConversationAccessForCaller(
-              { member, workspace: { id: workspaceId } },
-              id,
+      async () =>
+        input.tool === "prepare_tag_contact"
+          ? prepareTagContact(context, input.arguments.contactId)
+          : readWorkspaceContactMessages(workspaceId, input.arguments, (id) =>
+              assertConversationAccessForCaller(context, id),
             ),
-        ),
     )
     return Response.json({ result }, { headers })
   } catch (error) {

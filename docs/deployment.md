@@ -318,8 +318,10 @@ with Javis sending disabled. The agent assignment migration adds nullable
 applies these through its regular Builder database migration step. Deploy
 the additive `configure_javis_mcp_groups` ChatWork migration before starting
 Builder with per-agent tools. Under **AI → Agents → Tools**, an administrator
-can enable workspace reads, CRM tags, settings and working hours, and customer
-sends separately. An agent with only the send group can look up recipients by
+can enable the existing read, CRM, settings and send groups. The additive
+`expand_javis_api_scopes` migration exposes the public API resource areas as
+additional opt-in choices. An agent can search any enabled area's delegated MCP
+operations. Existing agents keep their saved selection through the upgrade. An agent with only the send group can look up recipients by
 name or contact ID. The `contacts.list` recipient view returns up to 20
 matches with their names, conversation IDs and named inbox routes. Reading
 profiles and conversation previews requires the read group. New agents start with all groups off. A pre-existing agent
@@ -412,10 +414,13 @@ For a live canary, sign in as a workspace owner or administrator and open
 messages today by channel. Check the date range and channel counts against
 known inbound data. Ask who is still waiting for a human reply, then reload
 the page and verify the thread, work status and tool results are still present.
-Sending a question starts the work immediately. Javis can prepare changes
-for tags, working-hours schedules and selected workspace settings using
-the existing MCP tools. The workspace member reviews and confirms the
-proposal in chat. Builder claims the proposal once, rechecks the saved state
+Sending a question starts work immediately. Safe mode is the default.
+The member reviews the proposed write in chat. A displayed create-tag-and-assign
+plan covers both steps for that named contact. Other actions whose arguments
+become known later are presented separately. Turning on Full access in the chat
+header applies to subsequently submitted turns, within that agent's tool groups
+and the current member's permissions. Opening another chat or switching agents
+selects Safe mode. A turn retains its submitted mode during recovery. Builder claims the proposal once, rechecks the saved state
 for updates and uses a grant scoped to the approved operation. If the outcome
 is uncertain, check the resource in ChatWork before submitting another change.
 The current working-hours update endpoint replaces interval arrays. Javis
@@ -445,12 +450,18 @@ reconcile against channel records.
 The link and copy button under the agent selector identify the current Javis chat.
 Each new turn can use up to four prior turns from the same chat. The chat
 shows the recorded model request count and tool steps on new turns. Each turn
-admits up to eight tool steps and one write proposal. A repeated identical
+admits up to eight tool steps across the request. Dependent writes resume from
+the recorded result of the previous action. A repeated identical
 tool request is rejected. Model request counts vary with the work performed.
 The AgentOS bootstrap also installs an index for reconciling unresolved sends
 in its private database. Restarting the runtime resumes receipt checks.
-To save a preference, send a separate message such as `/remember use short replies`,
-`Remember to call me Mai`, or `Nhớ gọi tôi là anh`. **Memory** shows the saved
+Members can express a lasting preference naturally, for example “Lần sau gọi là
+sếp nha”. Javis can propose the exact member statement for storage. A tool-free
+model check verifies attribution against the current message. An explicit
+`/remember use short replies` also saves a preference. For other free-text
+answers, semantic review uses the same configured model and compares the draft
+with the recorded results. Receipt cards remain authoritative for actions.
+These checks can add model requests; opening the history only reads the saved result. **Memory** shows the saved
 preferences, source messages and last update times. Changes apply to subsequent
 requests across that member’s Javis chats and agents in the workspace. Each member
 can save 16 preferences of up to 320 characters each. Saving or correcting a

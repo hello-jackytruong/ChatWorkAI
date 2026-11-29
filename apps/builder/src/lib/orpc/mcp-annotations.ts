@@ -16,6 +16,8 @@ export type McpHitlPolicy =
 type McpVisibility = "default" | "hidden"
 
 export type McpRouteMeta = {
+  /** Override delegation for this workspace-token procedure. Sensitive operations can explicitly deny discovery and calls. */
+  workspaceDelegation?: "allow" | "deny"
   /** Absent ⇒ treated as `"hidden"` by the mcp-server loader. */
   visibility?: McpVisibility
   /**

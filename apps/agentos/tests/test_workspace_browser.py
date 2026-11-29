@@ -8,10 +8,12 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from uuid import uuid4
 
 import pytest
-from test_workspace import workspace  # noqa: F401 -- shared real AgentOS fixture
+
+pytest_plugins = ["test_workspace"]
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -19,13 +21,20 @@ ROOT = Path(__file__).resolve().parents[3]
 class BrowserPeer:
     """External provider/MCP peer. Model replies are derived from the tool payload delivered by Agno."""
 
-    recipient_labels = {"name": "Mai", "inboxName": "Support A"}
+    recipient_labels: ClassVar[dict[str, str]] = {
+        "name": "Mai",
+        "inboxName": "Support A",
+    }
 
     def complete(self, message):
         if message["role"] == "user":
             question = json.loads(message["content"])["member_request"]
             tasks = {
                 "Who just messaged?": ("list_latest_inbound_messages", {"limit": 3}),
+                "Lần sau gọi là sếp nha": (
+                    "save_member_preference",
+                    {"statement": question},
+                ),
                 "Send Hello to Mai": ("search_contacts", {"query": "Mai", "limit": 3}),
             }
             if question in tasks:
@@ -142,6 +151,7 @@ def test_member_remembers_corrects_and_forgets_in_chromium(workspace, tmp_path):
     def browser(*args):
         result = subprocess.run(
             ["agent-browser", "--session", session, *args],
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,
@@ -211,6 +221,7 @@ def test_member_remembers_corrects_and_forgets_in_chromium(workspace, tmp_path):
                     return
                 scoped = dict(owner)
                 for source, target in [
+                    ("executionMode", "execution_mode"),
                     ("memoryId", "memory_id"),
                     ("threadId", "thread_id"),
                     ("sourceTurnId", "source_turn_id"),
@@ -251,7 +262,8 @@ def test_member_remembers_corrects_and_forgets_in_chromium(workspace, tmp_path):
                                 "id": scope["agent_id"],
                                 "name": "Support",
                                 "javisModel": "offline",
-                            }
+                            },
+                            {"id": "52", "name": "Sales", "javisModel": "offline"},
                         ],
                         defaultAgentId=scope["agent_id"],
                     )
@@ -265,7 +277,31 @@ def test_member_remembers_corrects_and_forgets_in_chromium(workspace, tmp_path):
             try:
                 browser("open", f"http://127.0.0.1:{server.server_port}/")
                 browser("wait", "textarea")
+                browser("wait", '[role="switch"][aria-checked="false"]')
+                click("switch", "Full access")
+                browser("wait", '[role="switch"][aria-checked="true"]')
+                browser("select", "select", "52")
+                browser("wait", '[role="switch"][aria-checked="false"]')
+                browser("select", "select", scope["agent_id"])
+                click("switch", "Full access")
                 send("workspace count", "There are 42 contacts.")
+                browser(
+                    "wait",
+                    "--fn",
+                    "document.querySelector('article')?.textContent.includes('Full access')",
+                )
+                assert (
+                    runtime.post(
+                        "/workspace/history",
+                        json=owner
+                        | {
+                            "thread_id": runtime.post(
+                                "/workspace/list", json=owner
+                            ).json()["threads"][0]["id"]
+                        },
+                    ).json()["turns"][0]["execution_mode"]
+                    == "full"
+                )
                 assert calls[0]["name"] == "analytics_unique_contact_profiles_count"
                 send("Who just messaged?", "Mai wrote “Do you have blue shoes?”")
                 browser("find", "last", "article details summary", "click")
@@ -274,15 +310,20 @@ def test_member_remembers_corrects_and_forgets_in_chromium(workspace, tmp_path):
                 assert "Thanks, our agent will check." not in browser(
                     "get", "text", "article:last-of-type"
                 )
-                send("Nhớ gọi tôi là anh", "Preference saved.")
                 click("tab", "Memory")
-                browser("wait", "--text", "gọi tôi là anh")
+                browser("wait", "--text", "No saved preferences yet.")
+                send("Lần sau gọi là sếp nha", "Preference saved.")
+                browser("wait", "--text", "Lần sau gọi là sếp nha")
                 click("link", "Source message")
                 browser("wait", "--url", "**?thread=**&turn=**")
                 browser("wait", "--text", "Preference saved.")
+                browser("wait", '[role="switch"][aria-checked="false"]')
+                click("switch", "Full access")
                 click("button", "New chat")
+                browser("wait", '[role="switch"][aria-checked="false"]')
                 send(
-                    "What is my preference?", "Preference from context: gọi tôi là anh"
+                    "What is my preference?",
+                    "Preference from context: Lần sau gọi là sếp nha",
                 )
                 click("tab", "Memory")
                 browser("wait", "[role=tabpanel] time")

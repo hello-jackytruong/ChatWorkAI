@@ -77,6 +77,73 @@ function getRequestHandler(
 }
 
 describe("createMcpServer", () => {
+  test("search and call a newly mounted operation after the spec TTL without tools/list", async () => {
+    const path = "/v1/service-tickets"
+    let added = false
+    const catalog = () =>
+      specResponse(
+        added
+          ? {
+              [path]: {
+                get: {
+                  operationId: "serviceTickets.list",
+                  summary: "List service tickets",
+                  "x-mcp": { scope: "contacts" },
+                },
+              },
+            }
+          : {},
+      )
+    globalThis.fetch = vi.fn(async (url) =>
+      String(url).includes("public-spec.json")
+        ? catalog()
+        : jsonExecuteResponse({ total: 5 }),
+    ) as unknown as typeof fetch
+    const { createMcpServer } = await import("../src/server/create-mcp-server")
+    const call = getRequestHandler(
+      createMcpServer({
+        getCredentials: () => ({ token: "test", workspaceId: "42" }),
+      }),
+      "tools/call",
+    )
+    const search = () =>
+      call(
+        {
+          method: "tools/call",
+          params: {
+            name: "search_tools",
+            arguments: {
+              query: "service_tickets_list",
+              candidateNames: ["service_tickets_list"],
+            },
+          },
+        },
+        {},
+      )
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      expect(JSON.stringify(await search())).not.toContain(
+        "List service tickets",
+      )
+      added = true
+      vi.setSystemTime(Date.now() + 3_600_000)
+      expect(JSON.stringify(await search())).toContain("List service tickets")
+      const result = (await call(
+        {
+          method: "tools/call",
+          params: {
+            name: "call_tool",
+            arguments: { name: "service_tickets_list", arguments: {} },
+          },
+        },
+        {},
+      )) as CallToolResult
+      expect(result.isError).toBeFalsy()
+      expect(JSON.parse(result.content[0].text)).toEqual({ total: 5 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   const originalFetch = globalThis.fetch
 
   beforeEach(() => {

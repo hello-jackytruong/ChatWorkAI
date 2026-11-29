@@ -1,4 +1,8 @@
-import { conversationService } from "@chatbotx.io/business"
+import {
+  contactService,
+  conversationService,
+  UNSCOPED,
+} from "@chatbotx.io/business"
 import { notFoundException } from "@chatbotx.io/business/errors"
 import { zodBigintIdAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
@@ -7,6 +11,10 @@ import {
   validRange,
 } from "@/features/analytics/schema/workspace-conversations"
 import { readMessageEvidence } from "@/features/messages/queries/message-evidence"
+import {
+  contactScopeForCaller,
+  type MemberScopeContext,
+} from "@/lib/public-api/member-scope"
 
 const dateFilteredMessageInput = z
   .strictObject({
@@ -26,14 +34,38 @@ const dateFilteredMessageInput = z
     { path: ["to"] },
   )
 
-export const workspaceToolRequest = z.strictObject({
+const toolScope = z.strictObject({
   workspace_id: zodBigintIdAsString(),
   user_id: z.string().min(1).max(128),
   agent_id: zodBigintIdAsString(),
   run_id: z.uuid(),
-  tool: z.literal("list_contact_messages"),
-  arguments: dateFilteredMessageInput,
 })
+export const workspaceToolRequest = z.discriminatedUnion("tool", [
+  toolScope.extend({
+    tool: z.literal("list_contact_messages"),
+    arguments: dateFilteredMessageInput,
+  }),
+  toolScope.extend({
+    tool: z.literal("prepare_tag_contact"),
+    arguments: z.strictObject({ contactId: zodBigintIdAsString() }),
+  }),
+])
+
+export async function prepareTagContact(
+  context: MemberScopeContext,
+  id: string,
+) {
+  const scope = await contactScopeForCaller(context)
+  const contact = await contactService.findByIdOrFail({
+    workspaceId: context.workspace.id,
+    id,
+    accessScope: scope === UNSCOPED ? undefined : scope,
+  })
+  return {
+    contactId: contact.id,
+    contactName: (contact.fullName || contact.id).slice(0, 256),
+  }
+}
 
 export async function readWorkspaceContactMessages(
   workspaceId: string,

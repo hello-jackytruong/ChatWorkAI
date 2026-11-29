@@ -9,6 +9,24 @@ Published skill/agent distribution docs live in the separate `chatbotx-agent` pa
 On startup the server fetches `{CHATBOTX_API_URL}/public-spec.json` and registers one MCP tool per API operation the spec marks `x-mcp.visibility: "default"`. `CHATBOTX_API_URL` is the origin **including** the `/api` path prefix (e.g. `https://app.chatbotx.io/api`). Adding a new default-visible API endpoint in ChatWorkAI automatically makes it available as a tool — the spec is re-fetched in the background whenever it's older than `CHATBOTX_SPEC_TTL_MS` (default 5 minutes), so a new/changed operation shows up on the next `tools/list` call without a server restart.
 
 
+### Workspace Javis discovery
+
+Javis uses the Builder's deployed `/api/public-spec.json?view=javis` to
+derive callable operations from scoped public procedures. Both the MCP
+server and Builder use the same OpenAPI parser. Ordinary APIs added to a
+selected scope become discoverable when the new Builder is running.
+`search_tools` accepts an optional `candidateNames` array, applies it before
+ranking, and returns the matching schemas. Direct calls and searches refresh
+a stale spec using its ETag. Full tool schemas reach the model on demand.
+
+The projection excludes operations with channel/mobile-only authentication,
+outbound dispatch outside the verified send tool, sensitive control surfaces,
+and jobs requiring a separate completion receipt. Use
+`spec: mcpSpec({ workspaceDelegation: "deny" })` for a scoped API whose results
+or side effects need a dedicated authorization contract. Builder rechecks the
+real member, agent configuration and concrete procedure on each request.
+See [Javis deployment and acceptance](../../docs/deployment.md#pilot-acceptance).
+
 ## OAuth 2.1
 
 Remote MCP clients should authenticate through OAuth 2.1. The production endpoints are

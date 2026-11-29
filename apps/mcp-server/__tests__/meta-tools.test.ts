@@ -121,6 +121,12 @@ describe("searchTools", () => {
     const { searchTools } = await import("../src/server/meta-tools")
 
     expect(searchTools("keyword", 100)).toHaveLength(25)
+    expect(
+      searchTools("keyword", 1, new Set(["keyword29_list"])).map(
+        (tool) => tool.name,
+      ),
+    ).toEqual(["keyword29_list"])
+    expect(searchTools("keyword", 25, new Set())).toEqual([])
   })
 
   test("uses the default limit when limit is NaN", async () => {

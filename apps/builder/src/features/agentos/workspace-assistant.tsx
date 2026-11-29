@@ -1,6 +1,7 @@
 "use client"
 
 import { Button } from "@chatbotx.io/ui/components/ui/button"
+import { Switch } from "@chatbotx.io/ui/components/ui/switch"
 import {
   Tabs,
   TabsContent,
@@ -19,9 +20,10 @@ import {
 import { useTranslations } from "next-intl"
 import { type FormEvent, useEffect, useRef, useState } from "react"
 import type { z } from "zod"
+import { javisGroupLabel } from "@/features/ai-agents/lib/javis-group-label"
 import { client } from "@/lib/orpc/orpc"
 import { memoryQueryKey, WorkspaceMemory } from "./workspace-memory"
-import type { workspaceAssistantView } from "./workspace-schema"
+import type { ExecutionMode, workspaceAssistantView } from "./workspace-schema"
 import { ThreadLink } from "./workspace-thread-link"
 import { JavisTurn } from "./workspace-turn"
 
@@ -29,6 +31,7 @@ type Submission = {
   threadId: string
   requestId: string
   message: string
+  executionMode: ExecutionMode
   agentId?: string
 }
 
@@ -84,6 +87,7 @@ export function WorkspaceAssistant({
   const sourceScrolled = useRef(false)
   const [panel, setPanel] = useState("history")
   const [agentId, setAgentId] = useState("")
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>("safe")
   const [draft, setDraft] = useState("")
   const pending = useRef<Submission | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -138,6 +142,14 @@ export function WorkspaceAssistant({
     retry: 1,
   })
   const turns = history.isError ? [] : (history.data?.turns ?? [])
+  const latestMemorySave = turns.findLast(
+    (turn) => turn.memory_status === "saved",
+  )?.id
+  useEffect(() => {
+    if (latestMemorySave) {
+      cache.invalidateQueries({ queryKey: memoryQueryKey(workspaceId) })
+    }
+  }, [latestMemorySave, workspaceId, cache])
   const isThinking = turns.some((turn) => turn.status === "thinking")
   const submit = useMutation({
     mutationFn: (submission: Submission) =>
@@ -168,7 +180,6 @@ export function WorkspaceAssistant({
       setSourceTurnId(undefined)
       await Promise.all([
         cache.invalidateQueries({ queryKey: threadKey }),
-        cache.invalidateQueries({ queryKey: memoryQueryKey(workspaceId) }),
         cache.invalidateQueries({
           queryKey: getThreadHistoryKey(workspaceId, id),
         }),
@@ -206,6 +217,7 @@ export function WorkspaceAssistant({
   }, [latestTurnId, latestTurnStatus, sourceTurnId])
 
   function openThread(id: string | null) {
+    setExecutionMode("safe")
     selectThread(id)
     updateThreadUrl(id)
     setSourceTurnId(undefined)
@@ -240,6 +252,7 @@ export function WorkspaceAssistant({
             threadId: threadId ?? crypto.randomUUID(),
             requestId: crypto.randomUUID(),
             message,
+            executionMode,
             ...(effectiveAgentId && { agentId: effectiveAgentId }),
           }
     pending.current = submission
@@ -249,14 +262,17 @@ export function WorkspaceAssistant({
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b px-5">
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 sm:gap-3 sm:px-5">
           <SparklesIcon aria-hidden className="size-5 text-primary" />
           <h1 className="font-semibold text-lg">{t("agentos.title")}</h1>
           <select
             aria-label={t("agentos.workspace.selectAgent")}
-            className="ml-auto min-w-0 max-w-[70%] truncate rounded-md border bg-background px-2 py-1 text-sm"
+            className="ms-auto min-w-0 max-w-[70%] truncate rounded-md border bg-background px-2 py-1 text-sm"
             disabled={isBusy || agents.length === 0}
-            onChange={(event) => setAgentId(event.target.value)}
+            onChange={(event) => {
+              setAgentId(event.target.value)
+              setExecutionMode("safe")
+            }}
             value={effectiveAgentId}
           >
             <option value="">
@@ -273,13 +289,35 @@ export function WorkspaceAssistant({
               </option>
             ))}
           </select>
+          <div
+            className="flex items-center gap-2 text-sm"
+            title={t("agentos.workspace.modeHint")}
+          >
+            <Switch
+              aria-label={t("agentos.workspace.fullMode")}
+              checked={executionMode === "full"}
+              disabled={
+                submit.isPending ||
+                (submit.isError && pending.current?.message === draft.trim())
+              }
+              onCheckedChange={(checked) =>
+                setExecutionMode(checked ? "full" : "safe")
+              }
+              size="sm"
+            />
+            {t(
+              executionMode === "full"
+                ? "agentos.workspace.fullMode"
+                : "agentos.workspace.safeMode",
+            )}
+          </div>
           <details className="relative shrink-0">
             <summary className="cursor-pointer rounded-md border px-2 py-1 text-sm">
               {t("aiAgent.javisTools.title")}
             </summary>
-            <div className="absolute end-0 z-10 mt-1 w-48 rounded-md border bg-background p-3 text-sm shadow">
+            <div className="absolute end-0 z-10 mt-1 max-h-80 w-48 overflow-auto rounded-md border bg-background p-3 text-sm shadow">
               {activeGroups.map((group) => (
-                <div key={group}>{t(`aiAgent.javisTools.${group}`)}</div>
+                <div key={group}>{t(javisGroupLabel(group))}</div>
               ))}
               {activeGroups.length === 0 && t("aiAgent.javisTools.off")}
             </div>

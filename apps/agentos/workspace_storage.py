@@ -1,6 +1,7 @@
 """Durable workspace chat and turn scope, separate from the Inbox pilot."""
 
 from collections import defaultdict
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -15,8 +16,10 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
+
 from storage import metadata
 from workspace_integrity import source_refs
 from workspace_memory import explicit_preference, read_memory, save_preference
@@ -69,6 +72,15 @@ Index(
     workspace_turns.c.thread_id,
     unique=True,
     postgresql_where=workspace_turns.c.state == "thinking",
+)
+
+
+# Match the recovery predicate even when the driver uses a generic query plan.
+recoverable_state = text("state IN ('thinking', 'continuing', 'waiting')")
+workspace_recovery_index = Index(
+    "workspace_turn_recovery",
+    workspace_turns.c.created,
+    postgresql_where=recoverable_state,
 )
 
 
@@ -206,7 +218,7 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
         .order_by(workspace_turns.c.created.desc())
         .limit(4)
     ).all()
-    if latest and latest[0].state == "thinking":
+    if latest and latest[0].state in {"thinking", "continuing"}:
         raise HTTPException(409, "A request is already running")
     turn_id = str(uuid4())
     preference = explicit_preference(request)
@@ -301,11 +313,39 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
 
 
 def unfinished_turns(conn):
-    # A small index backs one active job per thread and the recovery scan.
+    step = workspace_steps
+    cfg = workspace_turns.c.config
+    # Manual approvals and pending receipts have no background work until a
+    # decision or acknowledgement arrives. Exclude them before limiting the scan.
+    ready = (
+        select(step.c.id)
+        .where(
+            step.c.id == cfg["active_write"].as_string(),
+            step.c.turn_id == workspace_turns.c.id,
+            step.c.status.in_(("failed", "succeeded", "canceled"))
+            | ((step.c.status == "unknown") & (step.c.tool != "messages_create"))
+            | (
+                (step.c.status == "pending")
+                & (
+                    (cfg["execution_mode"].as_string() == "full")
+                    | step.c.result["parentStepId"].as_string().is_not(None)
+                )
+                & (
+                    func.coalesce(step.c.result["dispatchAfter"].as_string(), "")
+                    <= datetime.now(UTC).isoformat()
+                )
+            ),
+        )
+        .exists()
+    )
     return list(
         conn.execute(
             select(workspace_turns)
-            .where(workspace_turns.c.state == "thinking")
+            .where(
+                recoverable_state,
+                workspace_turns.c.state.in_(("thinking", "continuing"))
+                | ((workspace_turns.c.state == "waiting") & ready),
+            )
             .order_by(workspace_turns.c.created)
             .limit(20)
         ).mappings()

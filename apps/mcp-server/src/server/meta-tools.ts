@@ -41,6 +41,13 @@ export const META_TOOLS = [
           description:
             'Short business intent: one action plus one resource (e.g. "add tag to contact"), in English or supported Vietnamese, Spanish, French, or Chinese. An exact tool name also works. Do not combine independent tasks.',
         },
+        candidateNames: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 4096,
+          description:
+            "Optional tool names to search within. Used by clients with a delegated subset of the catalog.",
+        },
         limit: {
           type: "number",
           description: "Max results (default 10, max 25).",
@@ -109,7 +116,11 @@ const MAX_NAME_SUGGESTIONS = 3
  * Ranks the full cached catalog against an English `query` and returns the
  * top matches. See `search/rank.ts` for the IDF-weighted scoring model.
  */
-export function searchTools(query: string, limit?: number): DynamicTool[] {
+export function searchTools(
+  query: string,
+  limit?: number,
+  candidates?: ReadonlySet<string>,
+): DynamicTool[] {
   const cappedLimit = Math.min(
     Math.max(
       limit !== undefined && Number.isFinite(limit)
@@ -119,7 +130,12 @@ export function searchTools(query: string, limit?: number): DynamicTool[] {
     ),
     MAX_SEARCH_LIMIT,
   )
-  return rankTools(getCachedTools(), query, cappedLimit)
+  const catalog = getCachedTools()
+  return rankTools(
+    candidates ? catalog.filter((tool) => candidates.has(tool.name)) : catalog,
+    query,
+    cappedLimit,
+  )
 }
 
 /**
@@ -153,7 +169,24 @@ export function handleSearchTools(
   const isNonEnglishQuery = looksNonEnglish(query)
   const queryWasExpanded = expandSearchQuery(query) !== query
 
-  const matches: SearchMatch[] = searchTools(query, limit).map((tool) => ({
+  const names = args.candidateNames
+  if (
+    names !== undefined &&
+    !(
+      Array.isArray(names) &&
+      names.length <= 4096 &&
+      names.every((name) => typeof name === "string" && name.length <= 128)
+    )
+  ) {
+    return errorResult(
+      "candidateNames must be an array of up to 4096 tool names.",
+    )
+  }
+  const matches: SearchMatch[] = searchTools(
+    query,
+    limit,
+    names ? new Set<string>(names) : undefined,
+  ).map((tool) => ({
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,

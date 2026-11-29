@@ -2,6 +2,9 @@ import { javisMcpGroup } from "@chatbotx.io/database/partials"
 import { zodBigintIdAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 
+const executionMode = z.enum(["safe", "full"])
+export type ExecutionMode = z.infer<typeof executionMode>
+
 const scope = z.object({ workspaceId: zodBigintIdAsString() })
 const thread = scope.extend({ threadId: z.uuid() })
 // AgentOS counts Unicode code points, including emoji, toward the 320-character limit.
@@ -26,6 +29,7 @@ export const workspaceAssistantInput = z.discriminatedUnion("action", [
   }),
   thread.extend({
     action: z.literal("chat"),
+    executionMode: executionMode.optional(),
     requestId: z.uuid(),
     agentId: zodBigintIdAsString().optional(),
     message: z.string().trim().min(1).max(4000),
@@ -48,6 +52,7 @@ const workspaceStep = z.object({
 const turn = z.object({
   id: z.uuid(),
   request: z.string().max(4000),
+  execution_mode: executionMode.optional(),
   status: z.enum(["thinking", "answered", "failed"]),
   text: z.string().max(32_000),
   memory_status: z.enum(["saved", "too_long", "full"]).optional(),
