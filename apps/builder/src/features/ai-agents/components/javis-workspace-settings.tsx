@@ -28,6 +28,11 @@ export function JavisWorkspaceStatus({
           ? t("aiAgent.javisEnabled")
           : t("aiAgent.javisDisabled")}
       </p>
+      {settings.enabled && (
+        <p className="text-muted-foreground text-sm">
+          {t("agentos.workspace.modelSelection")}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span>
           {t("fields.openai.label")} ·{" "}
@@ -44,9 +49,9 @@ export function JavisWorkspaceStatus({
         {settings.enabled && (
           <Link
             className={buttonVariants({ variant: "outline", size: "sm" })}
-            href={`/space/${workspaceId}/inbox`}
+            href={`/space/${workspaceId}/javis`}
           >
-            {t("fields.inbox.label")}
+            {t("agentos.title")}
           </Link>
         )}
       </div>

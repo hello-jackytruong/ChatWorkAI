@@ -1,0 +1,180 @@
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query"
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterAll, beforeAll, expect, test, vi } from "vitest"
+import { WorkspaceAssistant } from "@/features/agentos/workspace-assistant"
+
+const { workspace, approveWorkspaceWrite } = vi.hoisted(() => ({
+  workspace: vi.fn(),
+  approveWorkspaceWrite: vi.fn(),
+}))
+vi.mock("@/lib/orpc/orpc", () => ({
+  client: { agentosAPI: { workspace, approveWorkspaceWrite } },
+}))
+vi.mock("next-intl", () => ({
+  useTranslations: () => (key: string, values?: { count?: number }) =>
+    values?.count ?? key,
+  useFormatter: () => ({ number: String }),
+}))
+
+beforeAll(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  notifyManager.setNotifyFunction((notify) => {
+    act(notify)
+  })
+})
+afterAll(() => {
+  notifyManager.setNotifyFunction((notify) => notify())
+  vi.unstubAllGlobals()
+})
+
+test("submits within the workspace and shows durably saved chat and tool results", async () => {
+  let sent = false
+  let threadId = ""
+  const request = "How many contacts today?"
+  const turn = {
+    id: "1",
+    request,
+    status: "answered",
+    text: "42 contacts",
+    steps: [
+      {
+        tool: "count_inbound_contacts",
+        status: "succeeded",
+        result: {
+          from: "2026-11-30T00:00:00+07:00",
+          to: "2026-11-30T12:00:00+07:00",
+          total: 42,
+          channels: [{ channel: "webchat", count: 42 }],
+        },
+      },
+    ],
+  }
+  workspace.mockImplementation((input) => {
+    if (input.action === "chat") {
+      sent = true
+      threadId = input.threadId
+    }
+    if (input.action === "list") {
+      return Promise.resolve({
+        threads: sent ? [{ id: threadId, title: request }] : [],
+      })
+    }
+    return Promise.resolve({ turns: sent ? [turn] : [] })
+  })
+
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const screen = () => (
+    <QueryClientProvider client={cache}>
+      <WorkspaceAssistant workspaceId="11" />
+    </QueryClientProvider>
+  )
+  try {
+    await act(async () => root.render(screen()))
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set?.call(textarea, request)
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () =>
+      host
+        .querySelector("form")
+        ?.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    )
+    await vi.waitFor(() => expect(host.textContent).toContain("42 contacts"))
+    const accepted = workspace.mock.calls.find(
+      ([input]) => input.action === "chat",
+    )?.[0]
+    expect(accepted).toEqual({
+      action: "chat",
+      workspaceId: "11",
+      threadId: expect.any(String),
+      requestId: expect.any(String),
+      message: request,
+    })
+    expect(host.textContent).toContain("count_inbound_contacts")
+    expect(host.querySelector("table")?.textContent).toContain("webchat42")
+    expect(host.textContent).toContain("42")
+
+    await act(async () => root.render(null))
+    await act(async () => root.render(screen()))
+    await vi.waitFor(() => expect(host.textContent).toContain("42 contacts"))
+    expect(
+      workspace.mock.calls.filter(([input]) => input.action === "chat"),
+    ).toHaveLength(1)
+  } finally {
+    await act(async () => root.unmount())
+    cache.clear()
+    host.remove()
+  }
+})
+
+test("a pending MCP change waits for a click and sends only the persisted proposal IDs", async () => {
+  const turn = {
+    id: "turn-1",
+    request: "Create a VIP tag",
+    status: "answered",
+    text: "Please review the change",
+    steps: [
+      {
+        id: "step-1",
+        tool: "tags_create",
+        status: "pending",
+        result: { proposed: { name: "VIP" } },
+      },
+    ],
+  }
+  workspace.mockImplementation(async ({ action }) =>
+    action === "list"
+      ? { threads: [{ id: "thread-1", title: turn.request }] }
+      : { turns: [turn] },
+  )
+  approveWorkspaceWrite.mockResolvedValue({ status: "succeeded" })
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={cache}>
+          <WorkspaceAssistant workspaceId="11" />
+        </QueryClientProvider>,
+      ),
+    )
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain("agentos.workspace.approveChange"),
+    )
+    expect(approveWorkspaceWrite).not.toHaveBeenCalled()
+    const confirm = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent === "agentos.workspace.approveChange",
+    )
+    await act(async () => confirm?.click())
+    expect(approveWorkspaceWrite).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "11",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      stepId: "step-1",
+    })
+  } finally {
+    await act(async () => root.unmount())
+    cache.clear()
+    host.remove()
+  }
+})

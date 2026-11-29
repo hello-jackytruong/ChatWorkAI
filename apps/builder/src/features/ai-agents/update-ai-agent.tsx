@@ -128,14 +128,7 @@ export function UpdateAIAgentDialog({
     name: "models",
   })
 
-  const onSubmit = form.handleSubmit(({ javisCanSend, ...values }) => {
-    // Saving unrelated settings must preserve a rollback made from another session.
-    if (manageJavis && javisCanSend !== (agent?.javisCanSend ?? false)) {
-      action.execute({ ...values, javisCanSend })
-    } else {
-      action.execute(values)
-    }
-  })
+  const onSubmit = form.handleSubmit((values) => action.execute(values))
 
   const messageRoleOptions = useMemo(
     () => [
@@ -178,9 +171,6 @@ export function UpdateAIAgentDialog({
       setValue("name", agent.name)
       setValue("prompt", agent.prompt ?? "")
       setValue("introduction", agent.introduction ?? "")
-      if (manageJavis) {
-        setValue("javisCanSend", agent.javisCanSend ?? false)
-      }
       setValue("models", [
         ...normalizedModels,
         ...openaiCompatibleModels,
@@ -202,7 +192,7 @@ export function UpdateAIAgentDialog({
         ),
       )
     }
-  }, [agent, manageJavis, openaiCompatibleIntegrations, setValue])
+  }, [agent, openaiCompatibleIntegrations, setValue])
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>

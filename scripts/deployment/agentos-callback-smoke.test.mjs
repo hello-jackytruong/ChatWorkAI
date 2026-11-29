@@ -11,7 +11,7 @@ import { promisify } from "node:util"
 
 const run = promisify(execFile)
 
-test("the Nginx public vhost denies the credential path and the deployment probe requires HTTP 404", async () => {
+test("the Nginx public vhost denies AgentOS callbacks and the deployment probe requires HTTP 404", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agentos-nginx-"))
   const name = `agentos-nginx-test-${randomUUID()}`
   const config = join(dir, "default.conf")
@@ -48,20 +48,36 @@ test("the Nginx public vhost denies the credential path and the deployment probe
         env: { ...process.env, APP_URL: origin },
       })
     const result = await probe()
-    assert.ok(result.stdout.includes("HTTP 404"))
-    writeFileSync(config, "server { listen 80; location / { return 200; } }")
+    assert.ok(
+      result.stdout.includes("model-credential denial verified: HTTP 404"),
+    )
+    assert.ok(
+      result.stdout.includes("workspace-tools denial verified: HTTP 404"),
+    )
+    assert.ok(
+      result.stdout.includes("mcp-credential denial verified: HTTP 404"),
+    )
+    writeFileSync(
+      config,
+      "server { listen 80; location = /api/internal/agentos/model-credential { return 404; } location / { return 200; } }",
+    )
     docker("exec", name, "nginx", "-s", "reload")
     // The old worker may accept requests for a moment during graceful reload.
     for (let attempt = 0; attempt < 30; attempt++) {
       const response = await fetch(
-        new URL("/api/internal/agentos/model-credential", origin),
+        new URL("/api/internal/agentos/workspace-tools", origin),
       )
       if (response.status === 200) {
         break
       }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
     }
-    await assert.rejects(probe(), (err) => err.stderr.includes("received 200"))
+    await assert.rejects(
+      probe(),
+      (err) =>
+        err.stderr.includes("workspace-tools") &&
+        err.stderr.includes("received 200"),
+    )
   } finally {
     try {
       docker("rm", "-fv", name)
@@ -118,12 +134,17 @@ for (const secondStatus of [400, 401, 302, 200]) {
       }
       assert.deepEqual(
         requests,
-        [undefined, `Bearer ${secret}`].map((bearer) => ({
-          method: "POST",
-          path: "/api/internal/agentos/model-credential",
-          body: "{}",
-          bearer,
-        })),
+        (secondStatus === 400
+          ? ["model-credential", "workspace-tools", "mcp-credential"]
+          : ["model-credential"]
+        ).flatMap((route) =>
+          [undefined, `Bearer ${secret}`].map((bearer) => ({
+            method: "POST",
+            path: `/api/internal/agentos/${route}`,
+            body: "{}",
+            bearer,
+          })),
+        ),
       )
     } finally {
       server.close()

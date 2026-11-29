@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   conversation: vi.fn(),
   inbox: vi.fn(),
   agent: vi.fn(),
+  defaultAgent: vi.fn(),
   connection: vi.fn(),
   quota: vi.fn(),
 }))
@@ -25,7 +26,11 @@ vi.mock("@/lib/public-api/member-scope", () => ({
 vi.mock("@chatbotx.io/business", () => ({
   workspaceMemberService: { findMembership: m.member },
   contactInboxService: { findByIdForWorkspace: m.inbox },
-  aiAgentService: { findByIdForWorkspace: m.agent },
+  aiAgentService: {
+    findByIdForWorkspace: m.agent,
+    findDefault: m.defaultAgent,
+    listAIAgents: vi.fn(async () => ({ data: [], pageCount: 0 })),
+  },
   integrationOpenAIService: { findByWorkspaceId: m.connection },
   isWorkspaceScheduledForDeletion: (workspace: {
     scheduledDeletionAt?: string
@@ -162,4 +167,41 @@ test("missing or disconnected workspace credential returns an empty non-cacheabl
   expect(response.status).toBe(404)
   expect(response.headers.get("cache-control")).toBe("no-store")
   expect(await response.text()).toBe("")
+})
+
+test("workspace credential authorizes the workspace agent without a customer conversation", async () => {
+  m.defaultAgent.mockResolvedValue({
+    id: "41",
+    models: [{ provider: "openai", model: "gpt-4o-mini" }],
+  })
+  const scope = {
+    workspace_id: "11",
+    user_id: "51",
+    agent_id: "41",
+    model_id: "gpt-4o-mini",
+  }
+  const response = await call({ ...scope, purpose: "workspace" })
+  expect(response.status).toBe(200)
+  expect(m.conversation).not.toHaveBeenCalled()
+  expect(m.inbox).not.toHaveBeenCalled()
+  expect(m.member).toHaveBeenCalledWith({ workspaceId: "11", userId: "51" })
+})
+
+test("workspace credential cannot resolve a different agent or revoked membership", async () => {
+  m.defaultAgent.mockResolvedValue({
+    id: "42",
+    models: [{ provider: "openai", model: "gpt-4o-mini" }],
+  })
+  const scope = {
+    workspace_id: "11",
+    user_id: "51",
+    agent_id: "41",
+    model_id: "gpt-4o-mini",
+  }
+  expect((await call({ ...scope, purpose: "workspace" })).status).toBe(404)
+  m.member.mockResolvedValueOnce(undefined)
+  expect(
+    (await call({ ...scope, agent_id: "42", purpose: "workspace" })).status,
+  ).toBe(404)
+  expect(m.connection).not.toHaveBeenCalled()
 })

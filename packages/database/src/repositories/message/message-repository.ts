@@ -573,6 +573,13 @@ export interface IMessageRepository {
 
   listByConversation(query: ListMessagesQuery): Promise<PaginatedMessages>
 
+  listInboundContactInboxIds(input: {
+    workspaceId: string
+    from: Date
+    to: Date
+    limit: number
+  }): Promise<string[]>
+
   listIncomingTextsByContactInbox(
     params: ListIncomingTextsByContactInboxParams,
   ): Promise<string[]>

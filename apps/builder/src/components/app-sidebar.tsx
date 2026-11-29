@@ -18,6 +18,7 @@ import {
   PhoneCallIcon,
   RadioIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   SquareKanbanIcon,
   UsersIcon,
   WebhookIcon,
@@ -62,6 +63,7 @@ export function AppSidebar({
   callHistoryNavVisible,
   canAccessManage,
   isSuperAdmin,
+  javisVisible = false,
   permissions,
   quota,
   scheduledForDeletion = false,
@@ -74,6 +76,7 @@ export function AppSidebar({
   callHistoryNavVisible: boolean
   canAccessManage?: boolean
   isSuperAdmin?: boolean
+  javisVisible?: boolean
   // Runtime may be a partial object (the jsonb column defaults to `{}`);
   // `hasWorkspacePermission` fails closed on any missing flag.
   permissions: WorkspaceMemberPermissions
@@ -101,6 +104,13 @@ export function AppSidebar({
         url: `/space/${workspaceId}/inbox`,
         icon: MessageCircleMoreIcon,
         permission: PERMISSION_NAV.contacts,
+      },
+      {
+        title: t("agentos.title"),
+        url: `/space/${workspaceId}/javis`,
+        icon: SparklesIcon,
+        permission: "superAdmin",
+        visible: javisVisible,
       },
       {
         title: t("fields.pipelines.label"),

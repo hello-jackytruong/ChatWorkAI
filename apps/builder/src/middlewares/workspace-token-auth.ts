@@ -16,6 +16,8 @@ import type {
   WorkspaceModel,
 } from "@chatbotx.io/database/types"
 import { ORPCError } from "@orpc/server"
+import { resolveJavisMcpPrincipal } from "@/features/agentos/lib/javis-mcp-principal"
+import { JAVIS_MCP_TOKEN_PREFIX } from "@/features/agentos/lib/javis-mcp-token"
 import { logger } from "@/lib/log"
 import { mobileCredentialId } from "@/lib/mobile-auth/mobile-credential-id"
 import {
@@ -71,7 +73,7 @@ const invalidTokenError = () =>
   })
 
 export const workspaceTokenAuthMidddleware = base.middleware(
-  async ({ context, next, procedure }) => {
+  async ({ context, next, procedure }, input) => {
     // Read before any membership lookup so a permission change racing this
     // request is detected by the realtime gateway (see realtime connect token).
     const requestIssuedAtMs = Date.now()
@@ -100,11 +102,23 @@ export const workspaceTokenAuthMidddleware = base.middleware(
     await assertPreAuthNotRateLimited(context.headers, context.resHeaders)
 
     let mobile: MobileWorkspacePrincipal | undefined
+    let javis: Awaited<ReturnType<typeof resolveJavisMcpPrincipal>> | undefined
     let workspaceTokenAuth:
       | { workspace: WorkspaceModel; apiToken: WorkspaceApiTokenModel }
       | undefined
 
-    if (bearerToken && isMobileAccessTokenCandidate(bearerToken)) {
+    if (token.startsWith(JAVIS_MCP_TOKEN_PREFIX)) {
+      if (!bearerToken) {
+        throw invalidTokenError()
+      }
+      javis = await resolveJavisMcpPrincipal({
+        token: bearerToken,
+        requestedWorkspaceId,
+        method: procedure["~orpc"].route.method,
+        path: procedure["~orpc"].route.path,
+        input,
+      })
+    } else if (bearerToken && isMobileAccessTokenCandidate(bearerToken)) {
       mobile = await resolveMobileWorkspacePrincipal({
         bearerToken,
         requestedWorkspaceId,
@@ -139,7 +153,9 @@ export const workspaceTokenAuthMidddleware = base.middleware(
       apiToken: RequestApiToken
       audit: { userId: string; source: string }
     }
-    if (workspaceTokenAuth) {
+    if (javis) {
+      resolved = javis
+    } else if (workspaceTokenAuth) {
       resolved = {
         workspace: workspaceTokenAuth.workspace,
         apiToken: {
@@ -278,7 +294,9 @@ export const workspaceTokenAuthMidddleware = base.middleware(
     if (mobile) {
       apiCredentialId = mobileCredentialId(mobile)
     }
-
+    if (javis) {
+      apiCredentialId = javis.apiToken.id
+    }
     return await withAuditContext(
       {
         userId: resolved.audit.userId,
@@ -293,6 +311,14 @@ export const workspaceTokenAuthMidddleware = base.middleware(
             workspace,
             apiToken,
             apiCredentialId,
+            ...(javis && {
+              user: javis.user,
+              member: javis.member,
+              requestIssuedAtMs,
+            }),
+            ...(javis?.approvalId && {
+              approvedIdempotencyKey: javis.approvalId,
+            }),
             ...(mobile && {
               user: mobile.user,
               member: mobile.member,

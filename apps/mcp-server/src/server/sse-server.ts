@@ -130,7 +130,7 @@ const getCredentialsFromState = (state: CredentialState) => () =>
 
 const enableCors = (res: ServerResponse): void => {
   res.setHeader("Access-Control-Allow-Origin", env.CHATBOTX_MCP_CORS_ORIGIN)
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
   res.setHeader("Access-Control-Allow-Headers", "*")
   res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate")
 }
@@ -246,6 +246,50 @@ const writePlainText = (
   res.end(message)
 }
 
+const matchesSessionCredentials = (
+  state: CredentialState,
+  req: IncomingMessage,
+): boolean => {
+  const requestCredentials = makeCredentialState(req)
+  return (
+    requestCredentials.token === state.token &&
+    requestCredentials.workspaceId === state.workspaceId
+  )
+}
+
+const allowsSessionCredentialUpdate = (
+  state: CredentialState,
+  req: IncomingMessage,
+): boolean => {
+  const token = getApiTokenFromRequest(req)
+  // Javis issues one bearer per short-lived tool session. Do not let that
+  // session inherit or exchange the credentials of an external client.
+  if (state.token.startsWith("javis.") || token?.startsWith("javis.")) {
+    return matchesSessionCredentials(state, req)
+  }
+  return true
+}
+
+const handleSessionDelete = async (
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> => {
+  const sessionId = getSessionId(req)
+  const session = sessionId && sseSessions.get(sessionId)
+  if (
+    !(
+      sessionId &&
+      session &&
+      matchesSessionCredentials(session.credentialState, req)
+    )
+  ) {
+    writePlainText(res, 404, "Unknown sessionId")
+    return
+  }
+  setSessionIdHeader(req, sessionId)
+  await session.transport.handleRequest(req, res)
+}
+
 const handleSseRequest = async (
   req: IncomingMessage,
   res: ServerResponse,
@@ -291,6 +335,10 @@ const handleSseRequest = async (
   }
 
   const { session } = resolvedSession
+  if (!allowsSessionCredentialUpdate(session.credentialState, req)) {
+    writePlainText(res, 404, "Unknown sessionId")
+    return
+  }
   updateCredentialStateFromRequest(session.credentialState, req)
   setSessionIdHeader(req, sessionId)
   await session.transport.handleRequest(req, res)
@@ -351,7 +399,15 @@ const handleMessagesRequest = async (
 
     if (sessionId) {
       const resolvedSession = resolveSession(sessionId)
-      if (!resolvedSession) {
+      if (
+        !(
+          resolvedSession &&
+          allowsSessionCredentialUpdate(
+            resolvedSession.session.credentialState,
+            req,
+          )
+        )
+      ) {
         writePlainText(res, 404, "Unknown sessionId")
         return
       }
@@ -427,6 +483,14 @@ export const createRequestListener =
           url.pathname === env.CHATBOTX_MCP_MESSAGES_PATH) &&
         !(await authorizeRequest(req, res, url.pathname))
       ) {
+        return
+      }
+      if (
+        req.method === "DELETE" &&
+        (url.pathname === env.CHATBOTX_MCP_SSE_PATH ||
+          url.pathname === env.CHATBOTX_MCP_MESSAGES_PATH)
+      ) {
+        await handleSessionDelete(req, res)
         return
       }
       // A POST to the SSE path comes from a Streamable HTTP client pointed at

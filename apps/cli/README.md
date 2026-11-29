@@ -722,6 +722,9 @@ chatbotx analytics blocked-contacts-per-day
 chatbotx analytics blocked-contacts-count
 chatbotx analytics new-contacts-count
 chatbotx analytics contacts-count
+chatbotx analytics unique-contact-profiles-count      # Each person profile counts once across inboxes
+chatbotx analytics inbound-contacts-by-channel --from <ISO_DATETIME> --to <ISO_DATETIME>
+chatbotx analytics waiting-conversations             # [--from <ISO_DATETIME> --to <ISO_DATETIME>] [--limit <n>]
 chatbotx analytics active-contacts-count
 chatbotx analytics contacts-by-dimension --dimension <country|channel|source|language>   # [--metric <new|total>]
 chatbotx analytics messages-by-admin
