@@ -71,7 +71,7 @@ services:
       RUN_DB_MIGRATE: "false"
       RUN_DB_SEED: "false"
       REALTIME_PROXY_URL: http://realtime:1999
-      MCP_PROXY_URL: http://mcp:3333
+      MCP_PROXY_URL: http://mcp:3333/mcp
     healthcheck:
       test: [CMD, node, -e, 'fetch("http://127.0.0.1:3000/api/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
       interval: 15s
@@ -126,9 +126,17 @@ services:
     environment:
       <<: *environment
       CHATBOTX_API_URL: http://builder:3000/api
+      CHATBOTX_API_KEY: ""
       CHATBOTX_MCP_TRANSPORT: sse
+      CHATBOTX_MCP_HOST: "0.0.0.0"
+      CHATBOTX_MCP_PORT: "3333"
+      CHATBOTX_MCP_SSE_PATH: /mcp/sse
+      CHATBOTX_MCP_MESSAGES_PATH: /mcp/messages
+      CHATBOTX_MCP_OAUTH_ENABLED: "true"
+      CHATBOTX_MCP_OAUTH_ISSUER: ${APP_URL:?Set APP_URL}
+      CHATBOTX_MCP_PUBLIC_URL: ${APP_URL:?Set APP_URL}
     healthcheck:
-      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3333/.well-known/oauth-authorization-server").then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))']
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3333/mcp/sse").then(r=>process.exit(r.status===401 && r.headers.has("www-authenticate")?0:1)).catch(()=>process.exit(1))']
       interval: 15s
       timeout: 10s
       retries: 10

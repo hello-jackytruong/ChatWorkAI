@@ -77,6 +77,20 @@ describe("OAuth protected-resource metadata", () => {
     ).toContain('error="invalid_token"')
   })
 
+  test.each([
+    "/messages",
+    "/mcp/messages",
+    "/mcp/sse",
+  ])("advertises a single public MCP prefix for %s", async (path) => {
+    process.env.CHATBOTX_MCP_PUBLIC_URL = "https://mcp.public.example.com"
+    const { buildWwwAuthenticate } = await loadOAuth()
+    const publicPath = path.startsWith("/mcp/") ? path : `/mcp${path}`
+
+    expect(buildWwwAuthenticate(request(), path)).toBe(
+      `Bearer resource_metadata="https://mcp.public.example.com/.well-known/oauth-protected-resource${publicPath}"`,
+    )
+  })
+
   test("derives the issuer without the API path", async () => {
     process.env.CHATBOTX_API_URL = "https://builder.example.com/api/"
     const { buildProtectedResourceMetadata } = await loadOAuth()

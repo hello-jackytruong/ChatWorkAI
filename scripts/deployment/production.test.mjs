@@ -26,6 +26,7 @@ for (const scenario of [
   "success",
   "no-approval-env",
   "backup-failed",
+  "mcp-smoke-failed",
   "activation-failed",
   "revision-mismatch",
   "migration-failed",
@@ -91,10 +92,12 @@ for (const scenario of [
         )
         writeFileSync(join(dir, "image-prefix"), "ghcr.io/owner/chatworkai")
         writeFileSync(join(dir, "migrations.sha256"), digest)
-        copyFileSync(
-          "scripts/deployment/compare-production.py",
-          join(dir, "scripts/deployment/compare-production.py"),
-        )
+        for (const script of ["compare-production.py", "mcp-smoke.mjs"]) {
+          copyFileSync(
+            `scripts/deployment/${script}`,
+            join(dir, "scripts/deployment", script),
+          )
+        }
         if (versioned) {
           writeFileSync(
             join(dir, ".env"),
@@ -170,6 +173,7 @@ case "$*" in
       printf '%s' '${config("old-key")}'
     fi ;;
   *'image inspect'*) echo "${scenario === "revision-mismatch" ? "wrong-revision" : "$CHATWORK_RELEASE_SHA"}" ;;
+  *'builder node --input-type=module'*) ${scenario === "mcp-smoke-failed" ? "exit 1" : ":"} ;;
   *'builder seed'*) ${scenario === "seed-failed" ? "exit 1" : ":"} ;;
   *'builder migrate'*) ${scenario === "migration-failed" ? "exit 1" : ":"} ;;
   *'pg_dump'*) ${scenario === "backup-failed" ? "exit 1" : "echo archive"} ;;
@@ -351,7 +355,18 @@ esac
           ),
         )
       }
-      if (scenario === "success") {
+      if (scenario === "success" || scenario === "mcp-smoke-failed") {
+        assert.ok(
+          calls.indexOf("builder node --input-type=module") >
+            calls.lastIndexOf("up -d --no-build"),
+        )
+        if (scenario === "mcp-smoke-failed") {
+          assert.ok(
+            result.stderr.includes(
+              "Release is active, but the public MCP smoke failed",
+            ),
+          )
+        }
         assert.ok(calls.indexOf("pg_dump") < calls.indexOf("builder migrate"))
         assert.ok(
           calls.indexOf("builder migrate") < calls.indexOf("up -d --no-build"),

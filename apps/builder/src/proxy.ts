@@ -6,11 +6,13 @@ import {
 import { getSessionCookie } from "better-auth/cookies"
 import { headers } from "next/headers"
 import { type NextRequest, NextResponse } from "next/server"
+import { env } from "@/env"
 import { auth } from "@/lib/auth/auth"
 import { isPublicRoute } from "@/lib/public-routes"
 import { httpLogger } from "./lib/log"
 
 const signinPath = "/auth/sign-in"
+const trailingSlash = /\/$/
 
 async function _logRequest(request: NextRequest) {
   try {
@@ -39,6 +41,21 @@ export async function proxy(request: NextRequest) {
   // await logRequest(request)
 
   const { pathname, search } = request.nextUrl
+
+  if (pathname === "/mcp/sse" || pathname === "/mcp/messages") {
+    const proxyUrl =
+      env.MCP_PROXY_URL ??
+      (process.env.NODE_ENV === "development"
+        ? "http://localhost:3333"
+        : undefined)
+    if (proxyUrl) {
+      // The standalone image receives its MCP upstream at runtime.
+      const upstream = new URL(proxyUrl)
+      upstream.pathname = `${upstream.pathname.replace(trailingSlash, "")}${pathname.slice("/mcp".length)}`
+      upstream.search = search
+      return NextResponse.rewrite(upstream)
+    }
+  }
 
   if (isPublicRoute(pathname)) {
     return attachProxyUrl(request)
