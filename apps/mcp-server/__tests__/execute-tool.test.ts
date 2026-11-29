@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
+import { env } from "../src/env"
 import type { DynamicTool } from "../src/openapi-loader"
 import { executeTool } from "../src/server/execute-tool"
 
@@ -28,12 +29,29 @@ const successfulResponse = {
   json: async () => ({ data: [] }),
   ok: true,
 }
+const trailingSlash = /\/$/u
 
 describe("executeTool", () => {
   const originalFetch = globalThis.fetch
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+  })
+
+  test("sends a delegated Javis credential only to the configured Builder API", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(successfulResponse)
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    await executeTool(
+      { ...tool, baseUrl: "https://builder:3000/api" },
+      {},
+      { token: "javis.fixture", workspaceId: "1" },
+    )
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `${env.CHATBOTX_API_URL.replace(trailingSlash, "")}/v1/contacts`,
+      expect.objectContaining({ redirect: "error" }),
+    )
   })
 
   test("passes an AbortSignal timeout to fetch", async () => {

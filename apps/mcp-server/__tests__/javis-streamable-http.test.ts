@@ -95,7 +95,7 @@ test("Streamable HTTP forwards the Javis bearer and workspace, and requires MCP 
     const token = request.headers.authorization
     const workspace = request.headers["x-workspace-id"]
     if (request.url === "/api/public-spec.json") {
-      json(tagsSpec)
+      json({ ...tagsSpec, servers: [{ url: "https://builder:3000/api" }] })
       return
     }
     upstreamCalls.push({
