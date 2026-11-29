@@ -212,6 +212,27 @@ class InboxService extends BaseService {
     return inbox
   }
 
+  async updateAutoReplyAgent(props: {
+    workspaceId: string
+    id: string
+    agentId: string | null
+  }): Promise<void> {
+    const [inbox] = await db
+      .update(inboxModel)
+      .set({ autoReplyAgentId: props.agentId })
+      .where(
+        and(
+          eq(inboxModel.id, props.id),
+          eq(inboxModel.workspaceId, props.workspaceId),
+        ),
+      )
+      .returning({ id: inboxModel.id })
+
+    if (!inbox) {
+      throw notFoundException("Inbox not found")
+    }
+  }
+
   async updateMarkReadOnOutbound(props: {
     workspaceId: string
     id: string

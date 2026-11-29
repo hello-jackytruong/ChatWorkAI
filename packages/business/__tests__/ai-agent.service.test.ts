@@ -19,6 +19,7 @@ const {
   mockInsert,
   mockInvalidateCacheByTags,
   mockListInboxTeams,
+  mockUpdateAutoReplyAgent,
   mockTransaction,
   mockUpdate,
   mockWithCache,
@@ -68,6 +69,7 @@ const {
     mockInsert,
     mockInvalidateCacheByTags: vi.fn(),
     mockListInboxTeams: vi.fn(async () => []),
+    mockUpdateAutoReplyAgent: vi.fn(),
     mockTransaction: dbClient.transaction,
     mockUpdate,
     mockWithCache: vi.fn(
@@ -148,6 +150,10 @@ vi.mock("../src/enterprise/inbox-team/service", () => ({
 
 vi.mock("../src/flow/service", () => ({
   flowService: { findActiveById: mockFindActiveFlow },
+}))
+
+vi.mock("../src/inbox/service", () => ({
+  inboxService: { updateAutoReplyAgent: mockUpdateAutoReplyAgent },
 }))
 
 vi.mock("../src/tag/service", () => ({
@@ -255,6 +261,35 @@ describe("AI agent assignments", () => {
     expect(mockFindFirst).toHaveBeenCalledWith({
       where: { isDefault: true, workspaceId },
     })
+  })
+
+  test("inbox assignments use the inbox service with the same workspace scope", async () => {
+    const routing = {
+      defaultAgentId: null,
+      javisAgentId: null,
+      agents: [],
+      inboxes: [],
+    }
+    const getRouting = vi
+      .spyOn(aiAgentService, "getRouting")
+      .mockResolvedValueOnce(routing)
+    try {
+      await expect(
+        aiAgentService.setRouting(workspaceId, {
+          target: "inbox",
+          inboxId: "page-1",
+          agentId: aiAgent.id,
+        }),
+      ).resolves.toEqual(routing)
+      expect(mockUpdateAutoReplyAgent).toHaveBeenCalledWith({
+        workspaceId,
+        id: "page-1",
+        agentId: aiAgent.id,
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    } finally {
+      getRouting.mockRestore()
+    }
   })
 
   test("a foreign agent cannot be assigned to Javis", async () => {

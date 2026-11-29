@@ -12,11 +12,7 @@ import {
   aiAgentActionRulesSchema,
   getJavisModel,
 } from "@chatbotx.io/database/partials"
-import {
-  aiAgentModel,
-  inboxModel,
-  workspaceModel,
-} from "@chatbotx.io/database/schema"
+import { aiAgentModel, workspaceModel } from "@chatbotx.io/database/schema"
 import type { AIAgentModel } from "@chatbotx.io/database/types"
 import {
   getPaginationWithDefaults,
@@ -31,6 +27,7 @@ import { customFieldService } from "../custom-field/service"
 import { inboxTeamService } from "../enterprise/inbox-team/service"
 import { notFoundException, validationException } from "../errors"
 import { flowService } from "../flow/service"
+import { inboxService } from "../inbox/service"
 import { tagService } from "../tag/service"
 import {
   assertReferencable,
@@ -526,19 +523,11 @@ class AiAgentService extends BaseService {
         .set({ javisAgentId: input.agentId ?? null })
         .where(eq(workspaceModel.id, workspaceId))
     } else if (input.inboxId) {
-      const [inbox] = await db
-        .update(inboxModel)
-        .set({ autoReplyAgentId: input.agentId ?? null })
-        .where(
-          and(
-            eq(inboxModel.id, input.inboxId),
-            eq(inboxModel.workspaceId, workspaceId),
-          ),
-        )
-        .returning({ id: inboxModel.id })
-      if (!inbox) {
-        throw notFoundException("Inbox not found")
-      }
+      await inboxService.updateAutoReplyAgent({
+        workspaceId,
+        id: input.inboxId,
+        agentId: input.agentId ?? null,
+      })
     }
     await this.audit("update", "updated AI agent routing")
     return this.getRouting(workspaceId)
