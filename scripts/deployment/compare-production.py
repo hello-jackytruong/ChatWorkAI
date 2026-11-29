@@ -22,3 +22,12 @@ for key in ("ENCRYPTION_KEY", "DATABASE_URL"):
     new = candidate["services"]["builder"]["environment"].get(key)
     if old != new:
         sys.exit(f"Changing {key} requires a separate migration; preserve the existing value")
+
+# Old releases and a disabled profile have no AgentOS service.
+old_runtime = previous["services"].get("agentos")
+new_runtime = candidate["services"].get("agentos")
+if old_runtime and new_runtime and not new_runtime["environment"].get("AGENTOS_BUILDER_URL"):
+    # A legacy target expects a separately configured password. New releases
+    # rotate only the marked pilot role to their derived credential at activation.
+    if old_runtime["environment"].get("AGENTOS_DB_PASSWORD") != new_runtime["environment"].get("AGENTOS_DB_PASSWORD"):
+        sys.exit("Changing AGENTOS_DB_PASSWORD requires a separate database credential migration")
