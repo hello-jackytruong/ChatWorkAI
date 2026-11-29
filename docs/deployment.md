@@ -239,8 +239,18 @@ to encrypted off-host storage, set retention for dumps/logs/images, and test a
 restore before relying on recovery. R2 also needs an independent object backup
 policy; a database dump does not contain attachments.
 
-Nginx must terminate TLS and proxy `/` to `127.0.0.1:3123`, `/ws/` to
-`127.0.0.1:1999/` with WebSocket upgrade, and `/mcp` plus its subpaths to the
-builder's existing MCP proxy route. Configure the public OAuth issuer/MCP URL
-from `.env.example` for the actual domain. Do not proxy `/storage` to RustFS
-in this R2 configuration.
+Nginx terminates TLS and proxies `/` to `127.0.0.1:3123` and `/ws/` to
+`127.0.0.1:1999/` with WebSocket upgrade. Forward `/mcp/messages` and
+`/mcp/sse` to Builder with their paths intact and disable proxy buffering
+for these streaming routes. Builder forwards both routes to the private
+MCP container using its runtime `MCP_PROXY_URL`. OAuth discovery under
+`/.well-known/` stays on Builder. Compose sets the public MCP origin
+and OAuth issuer from `APP_URL`. Do not proxy `/storage` to RustFS in
+this R2 configuration.
+
+After activating a release, deployment runs the public MCP smoke from the
+Builder container. It checks both transport routes for the OAuth challenge
+and follows their advertised discovery URLs without workspace credentials.
+A failure marks the workflow failed and leaves the active release in place.
+To run the same check manually, use
+`node scripts/deployment/mcp-smoke.mjs <public-app-origin>`.

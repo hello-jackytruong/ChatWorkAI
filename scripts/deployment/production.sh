@@ -177,6 +177,9 @@ case "$command" in
     point_to current "$sha"
     point_env "$sha"
     echo "Activated release $sha"
+    "${COMPOSE[@]}" exec -T builder node --input-type=module \
+      <"$RELEASE_DIR/scripts/deployment/mcp-smoke.mjs" \
+      || fail 'Release is active, but the public MCP smoke failed'
     ;;
   rollback)
     previous="$(basename "$(readlink -f "$ROOT/previous")")"

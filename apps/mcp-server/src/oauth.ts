@@ -50,9 +50,11 @@ export const buildWwwAuthenticate = (
   pathSuffix: string,
   error?: "invalid_token",
 ) => {
-  const metadataPath = env.CHATBOTX_MCP_PUBLIC_URL
-    ? `${protectedResourcePrefix}/mcp${pathSuffix}`
-    : `${protectedResourcePrefix}${pathSuffix}`
+  const publicPath =
+    env.CHATBOTX_MCP_PUBLIC_URL && !pathSuffix.startsWith("/mcp/")
+      ? `/mcp${pathSuffix}`
+      : pathSuffix
+  const metadataPath = `${protectedResourcePrefix}${publicPath}`
   const metadataUrl = resolveMetadataUrl(req, metadataPath)
   const attributes = [`resource_metadata="${metadataUrl}"`]
   if (error) {
