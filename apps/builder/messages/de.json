@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Wähle in den Einstellungen dieses KI-Agenten ein OpenAI-Modell aus.",
+    "connectionRequired": "Verbinde OpenAI in den Integrationseinstellungen dieses Arbeitsbereichs.",
+    "latest": "Aktuell",
+    "references": "Referenz-IDs",
+    "taskId": "Aufgaben-ID",
+    "runId": "AgentOS-Ausführungs-ID",
+    "title": "Javis",
+    "description": "Interner Chat über {name}.",
+    "answered": "Beantwortet",
+    "approval": "Deine Freigabe steht aus",
+    "accepted": "Vom Kanal angenommen",
+    "unknown": "Kanalergebnis muss geprüft werden",
+    "greeting": "Chatte mit {name}.",
+    "sources": "Quellnachrichten",
+    "unavailable": "Ergebnis konnte nicht geladen werden. Aktualisiere den Status.",
+    "approve": "Freigeben und senden",
+    "readOnly": "Der Pilot sendet nur über Direktchats in Zalo Account.",
+    "question": "Assistenten fragen"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Benutzer"
   },
   "aiAgent": {
+    "javisModel": "Javis-Modell (OpenAI)",
+    "allowJavisSend": "Javis darf nach menschlicher Freigabe senden",
+    "javisEnabled": "Javis ist aktiviert. Wähle eine Unterhaltung im Posteingang, um Javis zu öffnen.",
+    "javisDisabled": "Javis ist für diesen Workspace deaktiviert.",
+    "openAISettings": "OpenAI-Einstellungen",
+    "approvalRequired": "Menschliche Freigabe erforderlich",
+    "readOnly": "Nur Lesen",
+    "introduction": "Chat-Begrüßung für Workspace-Mitglieder",
     "defaultAgent": "Standard-Agent",
     "description": "Verwalten und konfigurieren Sie KI-Agenten, um die Funktionen Ihres Arbeitsbereichs durch intelligente Automatisierung und Antworten zu erweitern.",
     "title": "KI-Agenten",

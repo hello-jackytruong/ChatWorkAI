@@ -69,6 +69,7 @@ describe("aiAgents sync handler", () => {
     workspaceId: "ws-1",
     name: "Support",
     prompt: "Be kind",
+    introduction: "Ask about an order",
     messages: [{ role: "user", content: "hi" }],
     models: [{ provider: "openai", model: "gpt" }],
     temperature: 0.5,
@@ -109,6 +110,7 @@ describe("aiAgents sync handler", () => {
     expect(update.set).toMatchObject({
       name: "Support v2",
       prompt: "Be brief",
+      introduction: null,
       temperature: 0.2,
       maxOutputTokens: 900,
       isRichResponse: true,
@@ -160,6 +162,7 @@ describe("aiAgents sync handler", () => {
     expect(callsOn(target.calls, "update", "AIAgent")[0].set).toMatchObject({
       name: "Support",
       messages: agentRow.messages,
+      introduction: agentRow.introduction,
     })
 
     const foreign = await rejection(

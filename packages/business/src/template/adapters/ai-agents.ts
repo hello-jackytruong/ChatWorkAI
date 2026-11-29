@@ -30,6 +30,7 @@ const AI_AGENT_INSTALLER_OWNED_FIELDS = ["isDefault"] as const
 const aiAgentContentSchema = z.object({
   name: z.string(),
   prompt: z.string().nullable(),
+  introduction: z.string().max(1000).nullish(),
   messages: z.array(z.unknown()),
   models: z.array(z.unknown()),
   temperature: z.number(),
@@ -44,6 +45,7 @@ type AIAgentInsert = typeof aiAgentModel.$inferInsert
 const toColumns = (content: AIAgentContent) => ({
   name: content.name,
   prompt: content.prompt,
+  introduction: content.introduction ?? null,
   messages: content.messages as AIAgentInsert["messages"],
   models: content.models as AIAgentInsert["models"],
   temperature: content.temperature,
@@ -68,6 +70,7 @@ const readContent = async (
     ? {
         name: row.name,
         prompt: row.prompt,
+        ...(row.introduction && { introduction: row.introduction }),
         messages: row.messages,
         models: row.models,
         temperature: row.temperature,
@@ -107,6 +110,7 @@ type TemplateAIAgentEntry = {
   sourceId: string
   name: string
   prompt: string | null
+  introduction?: string | null
   messages: Array<{ role: string; content: string }>
   models: AIAgentModelConfig[]
   temperature: number
@@ -163,6 +167,7 @@ export const aiAgentsAdapter: ResourceAdapter<TemplateAIAgentEntry> = {
         workspaceId: ctx.workspaceId,
         name: entry.name,
         prompt: entry.prompt,
+        introduction: entry.introduction ?? null,
         messages: entry.messages,
         models,
         temperature: entry.temperature,
@@ -174,6 +179,7 @@ export const aiAgentsAdapter: ResourceAdapter<TemplateAIAgentEntry> = {
         // "one default per workspace" invariant `aiAgentService.create`
         // otherwise enforces by clearing the flag first.
         isDefault: false,
+        javisCanSend: false,
         isRichResponse: entry.isRichResponse,
         webSearchAuthorizedDomains: entry.webSearchAuthorizedDomains ?? [],
         actionRules: [],
@@ -225,6 +231,7 @@ export const aiAgentsAdapter: ResourceAdapter<TemplateAIAgentEntry> = {
             toColumns({
               name: entry.name,
               prompt: entry.prompt,
+              introduction: entry.introduction ?? null,
               messages: entry.messages,
               models,
               temperature: entry.temperature,
@@ -256,6 +263,7 @@ export const aiAgentsAdapter: ResourceAdapter<TemplateAIAgentEntry> = {
         sourceId: row.id,
         name: row.name,
         prompt: row.prompt,
+        ...(row.introduction && { introduction: row.introduction }),
         messages: row.messages,
         // `models[].integrationId` (the `openaiCompatible` variant) still
         // points at the source workspace's own credential here — dropped at

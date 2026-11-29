@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Vælg en OpenAI-model i denne AI-agents indstillinger.",
+    "connectionRequired": "Forbind OpenAI under integrationer i dette arbejdsområde.",
+    "latest": "Seneste",
+    "references": "Reference-id’er",
+    "taskId": "Opgave-id",
+    "runId": "AgentOS-kørsels-id",
+    "title": "Javis",
+    "description": "Intern chat om {name}.",
+    "answered": "Besvaret",
+    "approval": "Afventer din godkendelse",
+    "accepted": "Accepteret af kanalen",
+    "unknown": "Resultatet skal kontrolleres hos kanalen",
+    "greeting": "Chat med {name}.",
+    "sources": "Kildebeskeder",
+    "unavailable": "Resultatet kunne ikke hentes. Opdater for at se status.",
+    "approve": "Godkend og send",
+    "readOnly": "Forsøget sender kun via direkte samtaler på Zalo Account.",
+    "question": "Spørg assistenten"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Bruger"
   },
   "aiAgent": {
+    "javisModel": "Javis-model (OpenAI)",
+    "allowJavisSend": "Tillad Javis at sende efter menneskelig godkendelse",
+    "javisEnabled": "Javis er aktiveret. Vælg en samtale i indbakken for at åbne Javis.",
+    "javisDisabled": "Javis er deaktiveret for dette arbejdsområde.",
+    "openAISettings": "OpenAI-indstillinger",
+    "approvalRequired": "Kræver menneskelig godkendelse",
+    "readOnly": "Skrivebeskyttet",
+    "introduction": "Chathilsen til arbejdsområdets medlemmer",
     "defaultAgent": "Standardagent",
     "description": "Administrer og konfigurer AI-agenter for at udvide dit arbejdsområde med intelligent automatisering og intelligente svar.",
     "title": "AI-agenter",

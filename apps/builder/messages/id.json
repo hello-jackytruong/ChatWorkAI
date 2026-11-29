@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Pilih model OpenAI di pengaturan agen AI ini.",
+    "connectionRequired": "Hubungkan OpenAI di pengaturan integrasi ruang kerja ini.",
+    "latest": "Terbaru",
+    "references": "ID referensi",
+    "taskId": "ID tugas",
+    "runId": "ID eksekusi AgentOS",
+    "title": "Javis",
+    "description": "Obrolan internal tentang {name}.",
+    "answered": "Sudah dijawab",
+    "approval": "Menunggu persetujuan Anda",
+    "accepted": "Diterima oleh kanal",
+    "unknown": "Hasil dari kanal perlu diverifikasi",
+    "greeting": "Mengobrol dengan {name}.",
+    "sources": "Pesan sumber",
+    "unavailable": "Hasil belum dapat dimuat. Segarkan untuk memeriksa statusnya.",
+    "approve": "Setujui dan kirim",
+    "readOnly": "Uji coba ini hanya mengirim melalui obrolan langsung Zalo Account.",
+    "question": "Tanya asisten"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Pengguna"
   },
   "aiAgent": {
+    "javisModel": "Model Javis (OpenAI)",
+    "allowJavisSend": "Izinkan Javis mengirim setelah mendapat persetujuan pengguna",
+    "javisEnabled": "Javis aktif. Pilih percakapan di kotak masuk untuk membuka Javis.",
+    "javisDisabled": "Javis dinonaktifkan untuk ruang kerja ini.",
+    "openAISettings": "Pengaturan OpenAI",
+    "approvalRequired": "Memerlukan persetujuan pengguna",
+    "readOnly": "Hanya baca",
+    "introduction": "Sapaan chat untuk anggota ruang kerja",
     "defaultAgent": "Agen Default",
     "description": "Kelola dan konfigurasikan Agen AI untuk meningkatkan kemampuan workspace Anda dengan otomatisasi dan respons cerdas.",
     "title": "Agen AI",

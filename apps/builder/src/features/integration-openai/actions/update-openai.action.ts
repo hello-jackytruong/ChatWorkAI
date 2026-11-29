@@ -4,6 +4,7 @@ import { integrationOpenAIService } from "@chatbotx.io/business"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { workspaceActionClient } from "@/lib/safe-action"
 import {
+  openAISettingsResource,
   type UpdateOpenAIRequest,
   updateOpenAIRequest,
 } from "../schema/request"
@@ -31,5 +32,5 @@ export const updateIntegrationOpenAI = async (
 
   await aiIntegrationService.invalidateCache(ctx.workspaceId, "openai")
 
-  return result
+  return openAISettingsResource(result)
 }

@@ -11,6 +11,7 @@ import { InputField } from "@chatbotx.io/ui/components/form/input-field"
 import { SelectField } from "@chatbotx.io/ui/components/form/select-field"
 import { SliderField } from "@chatbotx.io/ui/components/form/slider-field"
 import { SwitchField } from "@chatbotx.io/ui/components/form/switch-field"
+import { TextareaField } from "@chatbotx.io/ui/components/form/textarea-field"
 import { Button } from "@chatbotx.io/ui/components/ui/button"
 import {
   Dialog,
@@ -53,6 +54,7 @@ import {
   type AIAgentActionOptions,
   normalizeAIAgentActionRulesForForm,
 } from "./components/ai-actions-field"
+import { JavisAgentFields } from "./components/javis-agent-fields"
 import { WebSearchAuthorizedDomainsField } from "./components/web-search-authorized-domains-field"
 import {
   buildOpenaiCompatibleAgentModels,
@@ -65,6 +67,7 @@ export function UpdateAIAgentDialog({
   agent,
   openaiCompatibleIntegrations,
   actionOptions,
+  manageJavis = false,
   open,
   onOpenChange,
   onSuccess,
@@ -75,13 +78,14 @@ export function UpdateAIAgentDialog({
   agent: AIAgentModel | null
   openaiCompatibleIntegrations: IntegrationOpenaiCompatibleResource[]
   actionOptions: AIAgentActionOptions
+  manageJavis?: boolean
   onSuccess?: () => void
 }) {
   const t = useTranslations()
 
   const {
     form,
-    handleSubmitWithAction,
+    action,
     form: { setValue, control },
   } = useHookFormAction(
     updateAIAgentAction.bind(null, workspaceId, agent?.id ?? ""),
@@ -124,6 +128,15 @@ export function UpdateAIAgentDialog({
     name: "models",
   })
 
+  const onSubmit = form.handleSubmit(({ javisCanSend, ...values }) => {
+    // Saving unrelated settings must preserve a rollback made from another session.
+    if (manageJavis && javisCanSend !== (agent?.javisCanSend ?? false)) {
+      action.execute({ ...values, javisCanSend })
+    } else {
+      action.execute(values)
+    }
+  })
+
   const messageRoleOptions = useMemo(
     () => [
       { label: "User", value: aiMessageRoles.enum.user },
@@ -164,6 +177,10 @@ export function UpdateAIAgentDialog({
 
       setValue("name", agent.name)
       setValue("prompt", agent.prompt ?? "")
+      setValue("introduction", agent.introduction ?? "")
+      if (manageJavis) {
+        setValue("javisCanSend", agent.javisCanSend ?? false)
+      }
       setValue("models", [
         ...normalizedModels,
         ...openaiCompatibleModels,
@@ -185,7 +202,7 @@ export function UpdateAIAgentDialog({
         ),
       )
     }
-  }, [agent, openaiCompatibleIntegrations, setValue])
+  }, [agent, manageJavis, openaiCompatibleIntegrations, setValue])
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -198,10 +215,7 @@ export function UpdateAIAgentDialog({
         </DialogHeader>
 
         <Form {...form}>
-          <form
-            className="flex flex-1 flex-col space-y-6"
-            onSubmit={handleSubmitWithAction}
-          >
+          <form className="flex flex-1 flex-col space-y-6" onSubmit={onSubmit}>
             <InputField label={t("fields.name.label")} name="name" required />
 
             <div>
@@ -233,6 +247,13 @@ export function UpdateAIAgentDialog({
                     }}
                   >
                     {modelFields.map((field, index) => {
+                      if (
+                        manageJavis &&
+                        "provider" in field &&
+                        field.provider === "openai"
+                      ) {
+                        return null
+                      }
                       if ("kind" in field) {
                         const integration = openaiCompatibleIntegrations.find(
                           (item) => item.id === field.integrationId,
@@ -309,6 +330,19 @@ export function UpdateAIAgentDialog({
 
               <PlainTextEditorField includeBotFieldVariables name="prompt" />
             </div>
+
+            {manageJavis && (
+              <JavisAgentFields
+                modelIndex={modelFields.findIndex(
+                  (entry) => "provider" in entry && entry.provider === "openai",
+                )}
+              />
+            )}
+            <TextareaField
+              label={t("aiAgent.introduction")}
+              maxLength={1000}
+              name="introduction"
+            />
 
             <div className="flex flex-col gap-3">
               <div className="font-medium text-sm">

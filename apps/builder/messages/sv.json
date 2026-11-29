@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Välj en OpenAI-modell i inställningarna för den här AI-agenten.",
+    "connectionRequired": "Anslut OpenAI i arbetsytans integrationsinställningar.",
+    "latest": "Senaste",
+    "references": "Referens-ID:n",
+    "taskId": "Uppgifts-ID",
+    "runId": "Körnings-ID för AgentOS",
+    "title": "Javis",
+    "description": "Intern chatt om {name}.",
+    "answered": "Besvarad",
+    "approval": "Väntar på ditt godkännande",
+    "accepted": "Accepterat av kanalen",
+    "unknown": "Resultatet behöver verifieras i kanalen",
+    "greeting": "Chatta med {name}.",
+    "sources": "Källmeddelanden",
+    "unavailable": "Resultatet kunde inte hämtas. Uppdatera för att kontrollera status.",
+    "approve": "Godkänn och skicka",
+    "readOnly": "Försöket skickar endast via direktchattar på Zalo Account.",
+    "question": "Fråga assistenten"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -902,6 +922,14 @@
     "adminActivityLogs": "Administratörsaktivitetslogg"
   },
   "aiAgent": {
+    "javisModel": "Javis-modell (OpenAI)",
+    "allowJavisSend": "Tillåt Javis att skicka efter mänskligt godkännande",
+    "javisEnabled": "Javis är aktiverat. Välj en konversation i inkorgen för att öppna Javis.",
+    "javisDisabled": "Javis är inaktiverat för den här arbetsytan.",
+    "openAISettings": "OpenAI-inställningar",
+    "approvalRequired": "Kräver mänskligt godkännande",
+    "readOnly": "Skrivskyddad",
+    "introduction": "Chatthälsning till arbetsytans medlemmar",
     "defaultAgent": "Standardagent",
     "description": "Hantera och konfigurera AI-agenter för att förbättra arbetsytans funktioner med intelligent automatisering och intelligenta svar.",
     "name": "Agenter",

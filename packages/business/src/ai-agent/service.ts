@@ -104,6 +104,18 @@ function hasOtherFieldChanges(
   aiAgent: AIAgentModel,
   data: UpdateAIAgentRequest,
 ): boolean {
+  if (
+    data.javisCanSend !== undefined &&
+    data.javisCanSend !== aiAgent.javisCanSend
+  ) {
+    return true
+  }
+  if (
+    data.introduction !== undefined &&
+    data.introduction !== aiAgent.introduction
+  ) {
+    return true
+  }
   if (data.name !== undefined && data.name !== aiAgent.name) {
     return true
   }
@@ -192,6 +204,8 @@ function normalizeWebSearchDomains(
 export type CreateAIAgentRequest = {
   name: string
   prompt: string
+  introduction?: string | null
+  javisCanSend?: boolean
   messages: Array<{ role: string; content: string }>
   models: Array<
     | { provider: string; model: string }

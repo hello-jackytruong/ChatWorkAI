@@ -9,6 +9,9 @@ import { authorizedAPI } from "@/orpc"
 // start and the rpc/api route chunks small. See .agents/rules/no-dynamic-import.md
 // — dynamic import() is allowed in apps/builder (Next.js-built).
 export const router = {
+  agentosAPI: lazy(() =>
+    import("@/features/agentos/api").then((m) => ({ default: m.agentosAPI })),
+  ),
   adsAPI: lazy(() =>
     import("@/features/ads/api").then((m) => ({ default: m.adsAPI })),
   ),

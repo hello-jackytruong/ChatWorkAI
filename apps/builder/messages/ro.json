@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Selectează un model OpenAI în setările acestui agent AI.",
+    "connectionRequired": "Conectează OpenAI în setările de integrare ale acestui spațiu de lucru.",
+    "latest": "Cea mai recentă",
+    "references": "Identificatori de referință",
+    "taskId": "ID sarcină",
+    "runId": "ID execuție AgentOS",
+    "title": "Javis",
+    "description": "Conversație internă despre {name}.",
+    "answered": "Răspuns disponibil",
+    "approval": "Așteaptă aprobarea ta",
+    "accepted": "Acceptat de canal",
+    "unknown": "Rezultatul trebuie verificat în canal",
+    "greeting": "Discută cu {name}.",
+    "sources": "Mesaje sursă",
+    "unavailable": "Rezultatul nu a putut fi încărcat. Reîmprospătează pentru a verifica starea.",
+    "approve": "Aprobă și trimite",
+    "readOnly": "Acest pilot trimite numai în conversații directe Zalo Account.",
+    "question": "Întreabă asistentul"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -2339,6 +2359,14 @@
     "user": "Utilizator"
   },
   "aiAgent": {
+    "javisModel": "Model Javis (OpenAI)",
+    "allowJavisSend": "Permite Javis să trimită după aprobarea unei persoane",
+    "javisEnabled": "Javis este activ. Selectați o conversație din căsuța de intrare pentru a-l deschide.",
+    "javisDisabled": "Javis este dezactivat pentru acest spațiu de lucru.",
+    "openAISettings": "Setări OpenAI",
+    "approvalRequired": "Necesită aprobare umană",
+    "readOnly": "Doar citire",
+    "introduction": "Salut în chat pentru membrii spațiului de lucru",
     "defaultAgent": "Agent implicit",
     "description": "Gestionează și configurează agenți AI pentru a îmbunătăți capacitățile spațiului tău de lucru prin automatizări și răspunsuri inteligente.",
     "title": "Agenți AI",

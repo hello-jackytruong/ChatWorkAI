@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "請在此 AI 代理程式的設定中選擇 OpenAI 模型。",
+    "connectionRequired": "請在此工作區的整合設定中連接 OpenAI。",
+    "latest": "最新",
+    "references": "追蹤編號",
+    "taskId": "任務編號",
+    "runId": "AgentOS 執行編號",
+    "title": "Javis",
+    "description": "關於 {name} 的內部對話。",
+    "answered": "已回覆",
+    "approval": "等待你核准",
+    "accepted": "管道已接受",
+    "unknown": "需要核對管道結果",
+    "greeting": "與 {name} 對話。",
+    "sources": "來源訊息",
+    "unavailable": "無法載入目前結果。請重新整理以查看狀態。",
+    "approve": "核准並傳送",
+    "readOnly": "試辦期間僅支援透過 Zalo Account 私聊傳送。",
+    "question": "向助理提問"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -2919,6 +2939,14 @@
     "user": "使用者"
   },
   "aiAgent": {
+    "javisModel": "Javis 模型（OpenAI）",
+    "allowJavisSend": "允許 Javis 在人工核准後傳送訊息",
+    "javisEnabled": "Javis 已啟用。請在收件匣選擇對話以開啟 Javis。",
+    "javisDisabled": "此工作區尚未啟用 Javis。",
+    "openAISettings": "OpenAI 設定",
+    "approvalRequired": "需要人工核准",
+    "readOnly": "唯讀",
+    "introduction": "工作區成員的聊天歡迎詞",
     "defaultAgent": "預設 AI Agent",
     "description": "管理與設定 AI Agent，以透過智慧自動化與回應提升工作區能力。",
     "title": "AI Agent",

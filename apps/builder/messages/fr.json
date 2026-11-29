@@ -1,4 +1,24 @@
 {
+  "agentos": {
+    "modelRequired": "Sélectionnez un modèle OpenAI dans les paramètres de cet agent IA.",
+    "connectionRequired": "Connectez OpenAI dans les paramètres d’intégration de cet espace de travail.",
+    "latest": "Dernier échange",
+    "references": "Identifiants de référence",
+    "taskId": "Identifiant de tâche",
+    "runId": "Identifiant d’exécution AgentOS",
+    "title": "Javis",
+    "description": "Discussion interne au sujet de {name}.",
+    "answered": "Réponse disponible",
+    "approval": "En attente de votre approbation",
+    "accepted": "Accepté par le canal",
+    "unknown": "Le résultat doit être vérifié auprès du canal",
+    "greeting": "Discutez avec {name}.",
+    "sources": "Messages sources",
+    "unavailable": "Impossible de charger le résultat. Actualisez pour consulter son état.",
+    "approve": "Approuver et envoyer",
+    "readOnly": "Cet essai permet uniquement les envois par discussion directe sur Zalo Account.",
+    "question": "Interroger l’assistant"
+  },
   "zaloAccount": {
     "dashboard": {
       "saveProxy": "Save proxy",
@@ -942,6 +962,14 @@
     "user": "Utilisateur"
   },
   "aiAgent": {
+    "javisModel": "Modèle de Javis (OpenAI)",
+    "allowJavisSend": "Autoriser Javis à envoyer après validation humaine",
+    "javisEnabled": "Javis est activé. Ouvrez une conversation dans la boîte de réception pour accéder à Javis.",
+    "javisDisabled": "Javis est désactivé pour cet espace de travail.",
+    "openAISettings": "Paramètres OpenAI",
+    "approvalRequired": "Validation humaine requise",
+    "readOnly": "Lecture seule",
+    "introduction": "Message d’accueil du chat pour les membres de l’espace de travail",
     "defaultAgent": "Agent par défaut",
     "description": "Gérez et configurez les agents IA pour enrichir les capacités de votre espace de travail grâce à l’automatisation et aux réponses intelligentes.",
     "title": "Agents IA",

@@ -14,6 +14,7 @@ export const TEMPLATE_LOCKED_CONTENT_KEYS: Readonly<
   aiAgent: [
     "name",
     "prompt",
+    "introduction",
     "actionPrompt",
     "actionRules",
     "messages",

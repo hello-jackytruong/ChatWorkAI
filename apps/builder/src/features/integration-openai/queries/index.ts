@@ -1,5 +1,8 @@
 import { integrationOpenAIService } from "@chatbotx.io/business"
-import type { IntegrationOpenAIResource } from "../schema/request"
+import {
+  type IntegrationOpenAIResource,
+  openAISettingsResource,
+} from "../schema/request"
 
 export const findIntegrationOpenAI = async ({
   workspaceId,
@@ -11,6 +14,6 @@ export const findIntegrationOpenAI = async ({
   const data = await integrationOpenAIService.findByWorkspaceId(workspaceId)
 
   return {
-    data: data ?? null,
+    data: data ? openAISettingsResource(data) : null,
   }
 }

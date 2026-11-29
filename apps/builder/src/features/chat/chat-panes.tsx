@@ -11,6 +11,7 @@ import { useTranslations } from "next-intl"
 import { useAction } from "next-safe-action/hooks"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import { PilotLauncher } from "../agentos/pilot-dialog"
 import { ContactInboxPanel } from "../contacts/contact-inbox-panel"
 import { disableBotAction } from "../conversations/actions/disable-bot.action"
 import ConversationList from "../conversations/conversation-list"
@@ -37,6 +38,7 @@ import { useChatStore } from "./store/chat-store-provider"
  */
 
 export type PaneState = {
+  agentosEnabled?: boolean
   activeConversation: ConversationResource | null
   isResolvingConversation: boolean
   shouldShowEmptyState: boolean
@@ -83,6 +85,7 @@ export function ConversationListPane({
 }
 
 export function MessageThreadPane({
+  agentosEnabled,
   activeConversation,
   isResolvingConversation,
   onBack,
@@ -147,6 +150,16 @@ export function MessageThreadPane({
             onOpenContact={onOpenContact}
             timelineSlotRef={setTimelineSlot}
           />
+          {agentosEnabled &&
+            activeListConversation &&
+            !activeListConversation.sourceId &&
+            !typingGroup && (
+              <PilotLauncher
+                conversation={activeListConversation}
+                key={activeListConversation.id}
+                workspaceId={workspaceId}
+              />
+            )}
           {isConversationActive(activeConversation) &&
             !getZaloGroupConversation(activeConversation) &&
             !isThreadOnStandby && (
