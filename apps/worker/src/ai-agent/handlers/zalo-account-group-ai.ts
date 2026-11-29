@@ -10,7 +10,10 @@ import {
   zaloAccountGroupService,
   zaloAccountMessageRecallService,
 } from "@chatbotx.io/business/zalo-account"
-import { zaloAccountGroupMessageContextSchema } from "@chatbotx.io/sdk"
+import {
+  zaloAccountGroupAudienceSchema,
+  zaloAccountGroupMessageContextSchema,
+} from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
 import {
   type AIJobProcessZaloAccountGroupAi,
@@ -22,9 +25,12 @@ import { generateAIReplyText } from "../../integration/handlers/automated-respon
 export async function processZaloAccountGroupAi(
   data: AIJobProcessZaloAccountGroupAi["data"],
 ): Promise<void> {
-  const { workspaceId, groupAudience, messageId } = data
+  const { workspaceId, messageId } = data
+  const groupAudience = zaloAccountGroupAudienceSchema.safeParse(
+    data.groupAudience,
+  ).data
   if (
-    groupAudience.origin !== "ai" ||
+    groupAudience?.origin !== "ai" ||
     groupAudience.workspaceId !== workspaceId ||
     !(await zaloAccountGroupService.validateAudience(groupAudience))
   ) {

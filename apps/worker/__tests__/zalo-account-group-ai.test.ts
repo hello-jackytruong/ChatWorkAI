@@ -276,3 +276,16 @@ it("does not pass a recalled group message to the model", async () => {
   expect(mocks.generate).not.toHaveBeenCalled()
   expect(mocks.addChatJob).not.toHaveBeenCalled()
 })
+
+it("rejects an invalid job audience before consulting group data", async () => {
+  const { processZaloAccountGroupAi } = await import(
+    "../src/ai-agent/handlers/zalo-account-group-ai"
+  )
+  await receiveZaloAccountGroupMessage(input)
+  await processZaloAccountGroupAi({
+    ...mocks.addAiJob.mock.calls[0]?.[1].data,
+    groupAudience: { ...audience, providerGroupId: "" },
+  })
+  expect(mocks.validateAudience).not.toHaveBeenCalled()
+  expect(mocks.generate).not.toHaveBeenCalled()
+})

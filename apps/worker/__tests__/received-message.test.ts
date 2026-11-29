@@ -461,11 +461,7 @@ vi.mock("@chatbotx.io/realtime-protocol", () => ({
   routeForConversation: vi.fn(),
 }))
 
-vi.mock("@chatbotx.io/sdk", async (importOriginal) => ({
-  // The real queue registry validates this payload even when the test uses another channel.
-  zaloAccountGroupAudienceSchema: (
-    await importOriginal<typeof import("@chatbotx.io/sdk")>()
-  ).zaloAccountGroupAudienceSchema,
+vi.mock("@chatbotx.io/sdk", () => ({
   contentTypes: { enum: { text: "text", location: "location" } },
   // Mirror of the real pure helper — `resolveLastUserInputTracking` calls it.
   isStoryMention: (contentAttributes: unknown) =>

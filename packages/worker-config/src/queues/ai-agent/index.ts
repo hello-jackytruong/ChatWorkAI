@@ -1,4 +1,4 @@
-import { zaloAccountGroupAudienceSchema } from "@chatbotx.io/sdk"
+import type { ZaloAccountGroupAudience } from "@chatbotx.io/sdk"
 import { Queue } from "bullmq"
 import { z } from "zod"
 import {
@@ -96,7 +96,11 @@ const aiJobProcessZaloAccountGroupAiSchema = z.object({
     agentId: z.string().min(1),
     messageId: z.string().min(1),
     messageCreatedAt: z.iso.datetime(),
-    groupAudience: zaloAccountGroupAudienceSchema,
+    // The Zalo handler validates the provider-specific contract before use.
+    groupAudience: z.custom<ZaloAccountGroupAudience>(
+      (value) =>
+        value != null && typeof value === "object" && !Array.isArray(value),
+    ),
   }),
 })
 
