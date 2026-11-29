@@ -36,6 +36,8 @@ const GUARDED: Record<string, string> = {
   Vendor: "vendor/service.ts",
   PipelineItem: "pipeline/item.service.ts",
   Poll: "poll/service.ts",
+  Inbox: "ai-agent/service.ts",
+  Workspace: "ai-agent/service.ts",
 }
 
 const ALLOWLIST: Record<string, string> = {
