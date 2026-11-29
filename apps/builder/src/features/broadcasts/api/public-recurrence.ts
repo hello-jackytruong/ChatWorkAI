@@ -73,6 +73,7 @@ export const broadcastsRecurrencePublicRouter = {
       method: "POST",
       path: "/v1/broadcasts/{id}/restore-occurrence",
       summary: "Restore skipped repeating broadcast run",
+      spec: mcpSpec({ workspaceDelegation: "deny" }),
       description:
         "Undoes `broadcasts.skipOccurrence` for the named `dates` / `occurrenceAts`: those runs send again. 422 when a run already started or was already settled as skipped (nothing is changed then). Restoring a date that is not skipped is a no-op.",
       tags: ["Broadcasts"],

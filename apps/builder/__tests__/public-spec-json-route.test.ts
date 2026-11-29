@@ -52,6 +52,27 @@ describe("GET /public-spec.json", () => {
     expect(body).toHaveProperty("openapi")
   })
 
+  test("the compact Javis view resolves current contracts and does not pollute the full spec cache", async () => {
+    const response = await GET(
+      makeRequest("catalog.example.com", "/api/public-spec.json?view=javis"),
+    )
+    const catalog = await response.json()
+    expect(catalog).toContainEqual(
+      expect.objectContaining({
+        tool: "folders_create",
+        scopes: ["contacts"],
+        access: "manage",
+      }),
+    )
+    expect(catalog).not.toContainEqual(
+      expect.objectContaining({ tool: "contacts_send_message" }),
+    )
+    const full = await GET(
+      makeRequest("catalog.example.com", "/api/public-spec.json"),
+    )
+    expect((await full.json()).paths).toHaveProperty("/v1/folders")
+  })
+
   test("getTenantSettings is called once per request regardless of cache state (cheap; resolves the cache key)", async () => {
     const host = "host-repeat.example.com"
 

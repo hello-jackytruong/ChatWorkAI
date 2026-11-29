@@ -6,6 +6,7 @@ import { OpenAPIHandler } from "@orpc/openapi/fetch"
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4"
 import { beforeEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
+import { createBotFieldRequest } from "@/features/bot-fields/schema/action"
 import { listContactsPublicRequest } from "@/features/contacts/schema/public/crud"
 import { fingerprintInput } from "@/lib/idempotency/api-idempotency"
 import { base } from "@/middlewares/context"
@@ -620,6 +621,33 @@ describe("Javis delegation", () => {
     expect(findWorkspaceByTokenHash).not.toHaveBeenCalled()
   })
 
+  test("an integration-only grant cannot gain channel access through a dual-scope public route", async () => {
+    resolveAgent.mockResolvedValue({
+      id: grant.agent_id,
+      mcpGroups: ["api_integrations"],
+    })
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "read",
+    })
+    await callMiddleware(
+      contextHeaders(access_token),
+      "GET",
+      undefined,
+      "/v1/connection-providers",
+    )
+    expect(next.mock.calls.at(-1)?.[0]?.context).toMatchObject({
+      apiToken: { scopes: ["integrations"] },
+    })
+    await expect(
+      callMiddleware(
+        contextHeaders(access_token),
+        "GET",
+        undefined,
+        "/v1/products",
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
   test("rejects a different workspace, disallowed operation, and query-token transport", async () => {
     const { access_token } = await issueJavisMcpToken({
       ...grant,
@@ -734,6 +762,15 @@ describe("Javis delegation", () => {
     )
     const ctx = next.mock.calls.at(-1)?.[0]?.context
     expect(ctx?.approvedIdempotencyKey).toBe(approvalId)
+    await callMiddleware(
+      contextHeaders(access_token),
+      "GET",
+      undefined,
+      "/v1/tags",
+    )
+    expect(next.mock.calls.at(-1)?.[0]?.context).toMatchObject({
+      apiToken: { permission: "read_only" },
+    })
   })
   test("send-only REST delegation accepts a targeted lookup and denies profile access before dispatch", async () => {
     resolveAgent.mockResolvedValue({ id: grant.agent_id, mcpGroups: ["send"] })
@@ -786,6 +823,66 @@ describe("Javis delegation", () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
+  test("a catalog write binds the JSON on the wire before applying the public procedure's defaults", async () => {
+    resolveAgent.mockResolvedValue({
+      id: grant.agent_id,
+      mcpGroups: ["api_automation"],
+    })
+    const payload = { name: "lead_origin", type: "shortText" }
+    const { access_token } = await issueJavisMcpToken({
+      ...grant,
+      access: "manage",
+      mutation: {
+        operationId: "botFields.create",
+        approvalId,
+        inputHash: await fingerprintInput(payload),
+      },
+    })
+    const handler = new OpenAPIHandler(
+      {
+        create: base
+          .route({ method: "POST", path: "/v1/bot-fields" })
+          .use(workspaceTokenAuthMidddleware)
+          .input(
+            createBotFieldRequest.extend({
+              value: createBotFieldRequest.shape.value.default(null),
+              description:
+                createBotFieldRequest.shape.description.default(null),
+            }),
+          )
+          .handler(({ input }) => input),
+      },
+      {
+        plugins: [
+          new SmartCoercionPlugin({
+            schemaConverters: [new ZodToJsonSchemaConverter()],
+          }),
+        ],
+      },
+    )
+    const headers = contextHeaders(access_token)
+    headers.set("content-type", "application/json")
+    const send = (body: Record<string, unknown>) =>
+      handler.handle(
+        new Request("http://builder:3000/api/v1/bot-fields", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        }),
+        { prefix: "/api", context: { headers } },
+      )
+    const allowed = await send(payload)
+    expect(allowed.response?.status).toBe(200)
+    expect(await allowed.response?.json()).toMatchObject({
+      ...payload,
+      value: null,
+      description: null,
+    })
+    expect((await send({ ...payload, value: "other" })).response?.status).toBe(
+      403,
+    )
+  })
+
   test("REST parser presents path and body fields to the delegated mutation check", async () => {
     const { access_token } = await issueJavisMcpToken({
       ...grant,
@@ -828,3 +925,8 @@ describe("Javis delegation", () => {
     })
   })
 })
+
+vi.mock(
+  "@/features/agentos/lib/public-mcp-catalog.server",
+  () => import("./helpers/javis-catalog-fixture"),
+)

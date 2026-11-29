@@ -1,4 +1,11 @@
 import type { WorkspaceApiTokenScope } from "@chatbotx.io/database/partials"
+import { zodBigintIdAsString } from "@chatbotx.io/utils"
+import { z } from "zod"
+
+export const tagAttachment = z.strictObject({
+  identifier: z.string().regex(/^id:\d{1,18}$/u),
+  tagIds: z.tuple([zodBigintIdAsString()]),
+})
 
 type McpAccess = "read" | "manage"
 type ReadRoute = readonly [
@@ -55,6 +62,12 @@ const readRoutes: readonly ReadRoute[] = [
     "inbox",
   ],
   ["/v1/contacts", "contacts.list", "contacts_list", "contacts"],
+  [
+    "/v1/contacts/{identifier}/tags",
+    "contacts.listTags",
+    "contacts_list_tags",
+    "contacts",
+  ],
   ["/v1/contacts/{identifier}", "contacts.get", "contacts_get", "contacts"],
   [
     "/v1/contacts/{identifier}/messages",
@@ -98,6 +111,17 @@ const mutationRoutes = new Map<string, MutationRoute>([
       scope: "inbox",
       fields: ["conversationId", "inboxId", "text", "clientId"],
       required: ["conversationId", "inboxId", "text", "clientId"],
+    },
+  ],
+  [
+    "contacts_add_tags",
+    {
+      method: "POST",
+      path: "/v1/contacts/{identifier}/tags",
+      operationId: "contacts.addTags",
+      scope: "contacts",
+      fields: ["identifier", "tagIds"],
+      required: ["identifier", "tagIds"],
     },
   ],
   [
@@ -165,7 +189,7 @@ const mutationRoutes = new Map<string, MutationRoute>([
 type JavisMcpRoute = {
   access: McpAccess
   operationId: string
-  scopes: WorkspaceApiTokenScope[]
+  scopes: readonly WorkspaceApiTokenScope[]
   tool: string
 }
 
@@ -185,7 +209,42 @@ const routes = new Map<string, JavisMcpRoute>([
   ),
 ])
 
+export type WorkspaceMcpCatalogEntry = JavisMcpRoute & {
+  method: string
+  path: string
+  fields: readonly string[]
+  required: readonly string[]
+}
+
+const publicOperations = new Map<string, WorkspaceMcpCatalogEntry>()
 export const allowedMcpOperations = Array.from(routes.values())
+const byTool = new Map(allowedMcpOperations.map((route) => [route.tool, route]))
+let catalogReady: Promise<void> | undefined
+
+export function ensurePublicCatalog(): Promise<void> {
+  catalogReady ??= import("./public-mcp-catalog.server")
+    .then(({ loadWorkspaceMcpCatalog }) => loadWorkspaceMcpCatalog())
+    .then((entries: readonly WorkspaceMcpCatalogEntry[]) => {
+      // Never replace the exact contracts for sends, tag assignments and settings.
+      for (const entry of entries) {
+        const key = `${entry.method} ${entry.path}`
+        if (!(routes.has(key) || byTool.has(entry.tool))) {
+          routes.set(key, entry)
+          byTool.set(entry.tool, entry)
+          publicOperations.set(entry.tool, entry)
+          allowedMcpOperations.push(entry)
+        }
+      }
+    })
+    .catch((error: unknown) => {
+      catalogReady = undefined
+      throw error
+    })
+  return catalogReady
+}
+
+export const getJavisMcpTool = (tool: string) => byTool.get(tool)
+export const isCatalogOperation = (tool: string) => publicOperations.has(tool)
 
 // The method and path come from the matched oRPC procedure, not the request URL.
 export function matchJavisMcpRoute(
@@ -210,26 +269,42 @@ export function isJavisMcpRouteAllowed(
 export function getJavisMcpMutationOperationId(
   tool: string,
 ): string | undefined {
-  return mutationRoutes.get(tool)?.operationId
+  const route = byTool.get(tool)
+  return route?.access === "manage" ? route.operationId : undefined
 }
 
+const reservedFields = new Set([
+  "_confirm",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "workspaceId",
+  "workspace_id",
+])
 export function isJavisMcpMutationInputAllowed(
   tool: string,
   input: unknown,
 ): boolean {
-  const route = mutationRoutes.get(tool)
+  const dedicated = mutationRoutes.get(tool)
+  const route = dedicated ?? publicOperations.get(tool)
   if (
     !route ||
+    byTool.get(tool)?.access !== "manage" ||
     typeof input !== "object" ||
     input === null ||
     Array.isArray(input)
   ) {
     return false
   }
+  if (tool === "contacts_add_tags") {
+    return tagAttachment.safeParse(input).success
+  }
   const fields = Object.keys(input)
   return (
-    fields.some((field) => field !== "id") &&
-    fields.every((field) => route.fields.includes(field)) &&
+    (!dedicated || fields.some((field) => field !== "id")) &&
+    fields.every(
+      (field) => route.fields.includes(field) && !reservedFields.has(field),
+    ) &&
     (route.required?.every((field) => Object.hasOwn(input, field)) ?? true)
   )
 }

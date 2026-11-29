@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { approveWorkspaceMcpWrite } from "@/features/agentos/lib/workspace-mcp-approval"
+import {
+  approveWorkspaceMcpWrite,
+  executeAuthorizedWriteCallback,
+} from "@/features/agentos/lib/workspace-mcp-approval"
 
 const m = vi.hoisted(() => ({
   authorize: vi.fn(),
@@ -34,7 +37,7 @@ const actor = { userId: "member", isSupportSession: false }
 
 beforeEach(() => {
   vi.resetAllMocks()
-  m.agent.mockResolvedValue({ id: "2" })
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["crm", "settings"] })
   m.issue.mockResolvedValue({
     access_token: "short-lived-test",
     expires_in: 90,
@@ -44,7 +47,9 @@ beforeEach(() => {
     close: m.close,
   })
   m.close.mockResolvedValue(undefined)
-  m.call.mockResolvedValue({ content: [{ type: "text", text: '{"id":"3"}' }] })
+  m.call.mockResolvedValue({
+    content: [{ type: "text", text: '{"id":"3","name":"VIP"}' }],
+  })
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -91,6 +96,7 @@ test("uses the exact persisted proposal and calls existing MCP once under the ac
   expect(m.call).toHaveBeenCalledTimes(1)
   expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toMatchObject({
     status: "succeeded",
+    result: { id: "3", name: "VIP" },
   })
 })
 
@@ -267,4 +273,258 @@ test.each([
     ],
   })
   await expect(approveSend()).resolves.toEqual({ status: expected })
+})
+
+const tagArgs = { identifier: "id:31", tagIds: ["3"] }
+const initialTags = { data: [] }
+const newTag = { id: "3", name: "VIP" }
+const mcpText = (value: unknown) => ({
+  content: [{ text: JSON.stringify(value) }],
+})
+
+function claimTagAssignment() {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        tool: "contacts_add_tags",
+        agent_id: "2",
+        arguments: tagArgs,
+        current_state: initialTags,
+        expected_tag: newTag,
+      }),
+    )
+    .mockResolvedValue(new Response(null))
+  vi.stubGlobal("fetch", fetchMock)
+  return fetchMock
+}
+
+test("confirms the exact existing tag, checks the contact state and verifies attachment after a 204 write", async () => {
+  const fetchMock = claimTagAssignment()
+  m.call
+    .mockResolvedValueOnce(mcpText(newTag))
+    .mockResolvedValueOnce(mcpText(initialTags))
+    .mockResolvedValueOnce(mcpText(""))
+    .mockResolvedValueOnce(mcpText({ data: [newTag] }))
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "succeeded",
+  })
+  expect(m.call.mock.calls.map(([request]) => request)).toEqual([
+    { name: "tags_get", arguments: { idOrName: "3" } },
+    { name: "contacts_list_tags", arguments: { identifier: "id:31" } },
+    { name: "contacts_add_tags", arguments: { ...tagArgs, _confirm: true } },
+    { name: "contacts_list_tags", arguments: { identifier: "id:31" } },
+  ])
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+    status: "succeeded",
+    result: tagArgs,
+  })
+})
+
+test("stops before attachment when the approved tag has been renamed", async () => {
+  claimTagAssignment()
+  m.call.mockResolvedValueOnce(mcpText({ ...newTag, name: "Renamed" }))
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "failed",
+  })
+  expect(m.call).toHaveBeenCalledOnce()
+})
+
+test("reports unknown when the successful write cannot be verified on the contact", async () => {
+  claimTagAssignment()
+  m.call
+    .mockResolvedValueOnce(mcpText(newTag))
+    .mockResolvedValueOnce(mcpText(initialTags))
+    .mockResolvedValueOnce(mcpText(""))
+    .mockResolvedValueOnce(mcpText(initialTags))
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "unknown",
+  })
+})
+
+test("does not issue a write token after the CRM permission is revoked", async () => {
+  claimTagAssignment()
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["read"] })
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "failed",
+  })
+  expect(m.issue).not.toHaveBeenCalled()
+  expect(m.call).not.toHaveBeenCalled()
+})
+
+test("a create reply must include the verified tag id and requested name for dependent steps", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          tool: "tags_create",
+          agent_id: "2",
+          arguments: { name: "VIP" },
+        }),
+      )
+      .mockResolvedValue(new Response(null)),
+  )
+  m.call.mockResolvedValue(mcpText({ id: "3", name: "Other" }))
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "unknown",
+  })
+})
+
+const authorizedStep = {
+  tool: "execute_write",
+  workspace_id: "1",
+  user_id: "member",
+  thread_id: threadId,
+  turn_id: turnId,
+  step_id: stepId,
+}
+
+test("automatic execution rejects caller-supplied authority, proposal and mode", async () => {
+  const post = vi.fn()
+  vi.stubGlobal("fetch", post)
+  for (const extra of [
+    { mode: "full" },
+    { decision: "approve" },
+    { arguments: { name: "different" } },
+    { agent_id: "9" },
+  ]) {
+    expect(
+      (await executeAuthorizedWriteCallback({ ...authorizedStep, ...extra }))
+        .status,
+    ).toBe(400)
+  }
+  expect(post).not.toHaveBeenCalled()
+  expect(m.call).not.toHaveBeenCalled()
+})
+
+test.each([
+  409, 404,
+])("a rejected automatic claim (%s) never falls back to an interactive claim", async (status) => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status }))
+  vi.stubGlobal("fetch", post)
+  expect((await executeAuthorizedWriteCallback(authorizedStep)).status).toBe(
+    status,
+  )
+  expect(post).toHaveBeenCalledOnce()
+  expect(post.mock.calls[0][0].pathname).toBe(
+    "/workspace/claim-authorized-write",
+  )
+  const { tool: _tool, ...scope } = authorizedStep
+  expect(JSON.parse(post.mock.calls[0][1].body)).toEqual(scope)
+  expect(m.call).not.toHaveBeenCalled()
+})
+
+const categoryProposal = {
+  tool: "product_categories_create",
+  agent_id: "2",
+  arguments: { name: "Coats" },
+  current_state_unavailable: "no read operation",
+}
+function claimCategory() {
+  m.agent.mockResolvedValue({ id: "2", mcpGroups: ["api_ecommerce"] })
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(categoryProposal))
+    .mockResolvedValue(new Response(null))
+  vi.stubGlobal("fetch", post)
+  return post
+}
+function publicPreview(state: Record<string, unknown>) {
+  return {
+    ...mcpText({
+      code: "CONFIRMATION_REQUIRED",
+      tool: categoryProposal.tool,
+      proposed: categoryProposal.arguments,
+      ...state,
+    }),
+    isError: true,
+  }
+}
+test("re-previews an ordinary catalog write with read-only credentials and records a minimal result", async () => {
+  const post = claimCategory()
+  m.call
+    .mockResolvedValueOnce(
+      publicPreview({ currentStateUnavailable: "no read operation" }),
+    )
+    .mockResolvedValueOnce(
+      mcpText({ id: "43", name: "Coats", extra: "server-only" }),
+    )
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "succeeded",
+  })
+  expect(m.issue.mock.calls.map(([grant]) => grant.access)).toEqual([
+    "read",
+    "manage",
+  ])
+  expect(m.call.mock.calls.map(([call]) => call.arguments)).toEqual([
+    { name: "Coats" },
+    { name: "Coats", _confirm: true },
+  ])
+  expect(JSON.parse(post.mock.calls[1][1].body).result).toEqual({
+    id: "43",
+    name: "Coats",
+  })
+})
+test("a fresh MCP preview with changed state cannot authorize the live catalog write", async () => {
+  claimCategory()
+  m.call.mockResolvedValueOnce(
+    publicPreview({ currentState: { id: "existing" } }),
+  )
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "failed",
+  })
+  expect(m.issue.mock.calls.map(([grant]) => grant.access)).toEqual(["read"])
+  expect(m.call).toHaveBeenCalledOnce()
+})
+
+test("an ordinary tool returning mixed results or unreadable output cannot complete a chain", async () => {
+  for (const reply of [
+    mcpText({ succeeded: ["1"], failed: ["2"] }),
+    { content: [{ text: "invalid JSON" }] },
+  ]) {
+    claimCategory()
+    m.call
+      .mockResolvedValueOnce(
+        publicPreview({ currentStateUnavailable: "no read operation" }),
+      )
+      .mockResolvedValueOnce(reply)
+    await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+      status: "unknown",
+    })
+  }
+})
+
+vi.mock(
+  "@/features/agentos/lib/public-mcp-catalog.server",
+  () => import("./helpers/javis-catalog-fixture"),
+)
+
+test("a 200 with a pending job retains its reference and cannot release dependent steps", async () => {
+  const post = claimCategory()
+  m.call
+    .mockResolvedValueOnce(
+      publicPreview({ currentStateUnavailable: "no read operation" }),
+    )
+    .mockResolvedValueOnce(
+      mcpText({
+        data: {
+          jobId: "job-17",
+          fileId: "21",
+          state: "queued",
+          privateUrl: "not returned",
+        },
+      }),
+    )
+  await expect(approveWorkspaceMcpWrite(input, actor)).resolves.toEqual({
+    status: "unknown",
+  })
+  expect(JSON.parse(post.mock.calls[1][1].body)).toMatchObject({
+    status: "unknown",
+    result: { jobId: "job-17", fileId: "21", state: "queued" },
+  })
+  expect(JSON.parse(post.mock.calls[1][1].body).result).not.toHaveProperty(
+    "privateUrl",
+  )
 })

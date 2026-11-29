@@ -7,6 +7,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterAll, beforeAll, expect, test, vi } from "vitest"
 import { WorkspaceAssistant } from "@/features/agentos/workspace-assistant"
+import { JavisTurn } from "@/features/agentos/workspace-turn"
 
 const { workspace, approveWorkspaceWrite } = vi.hoisted(() => ({
   workspace: vi.fn(),
@@ -17,12 +18,13 @@ vi.mock("@/lib/orpc/orpc", () => ({
 }))
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: { count?: number }) =>
-    values?.count ?? key,
+    values?.count ?? (values ? key + JSON.stringify(values) : key),
   useFormatter: () => ({ number: String }),
 }))
 
 beforeAll(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  vi.stubGlobal("PointerEvent", MouseEvent)
   notifyManager.setNotifyFunction((notify) => {
     act(notify)
   })
@@ -40,6 +42,7 @@ test("submits within the workspace and shows durably saved chat and tool results
     id: "1",
     request,
     status: "answered",
+    execution_mode: "full",
     text: "There are **42 contacts**.\n\n- Webchat\n- Zalo\n\n<img src=evil>",
     agent_id: "2",
     agent_name: "Operations",
@@ -91,6 +94,8 @@ test("submits within the workspace and shows durably saved chat and tool results
     await vi.waitFor(() =>
       expect(host.querySelector('option[value="2"]')).not.toBeNull(),
     )
+    const modeSwitch = host.querySelector<HTMLButtonElement>('[role="switch"]')
+    expect(modeSwitch?.getAttribute("aria-checked")).toBe("false")
     const select = host.querySelector("select")
     act(() => {
       if (select) {
@@ -98,6 +103,8 @@ test("submits within the workspace and shows durably saved chat and tool results
         select.dispatchEvent(new Event("change", { bubbles: true }))
       }
     })
+    act(() => modeSwitch?.click())
+    expect(modeSwitch?.getAttribute("aria-checked")).toBe("true")
     const textarea = host.querySelector("textarea") as HTMLTextAreaElement
     act(() => {
       Object.getOwnPropertyDescriptor(
@@ -124,6 +131,7 @@ test("submits within the workspace and shows durably saved chat and tool results
       requestId: expect.any(String),
       message: request,
       agentId: "2",
+      executionMode: "full",
     })
     expect(host.querySelector("article strong")?.textContent).toBe(
       "42 contacts",
@@ -133,6 +141,9 @@ test("submits within the workspace and shows durably saved chat and tool results
     expect(host.querySelector("article")?.textContent).toContain(
       "Operations · gpt-4o-mini",
     )
+    expect(host.querySelector("article")?.textContent).toContain(
+      "agentos.workspace.fullMode",
+    )
     expect(host.textContent).toContain("count_inbound_contacts")
     expect(host.querySelector("table")?.textContent).toContain("webchat42")
     expect(host.textContent).toContain("42")
@@ -140,6 +151,9 @@ test("submits within the workspace and shows durably saved chat and tool results
     await act(async () => root.render(null))
     await act(async () => root.render(screen()))
     await vi.waitFor(() => expect(host.textContent).toContain("42 contacts"))
+    expect(
+      host.querySelector('[role="switch"]')?.getAttribute("aria-checked"),
+    ).toBe("false")
     expect(
       workspace.mock.calls.filter(([input]) => input.action === "chat"),
     ).toHaveLength(1)
@@ -161,7 +175,15 @@ test("a pending MCP change waits for a click and sends only the persisted propos
         id: "step-1",
         tool: "tags_create",
         status: "pending",
-        result: { proposed: { name: "VIP" } },
+        result: {
+          proposed: { name: "VIP" },
+          followUp: {
+            tool: "contacts_add_tags",
+            tagName: "VIP",
+            contactId: "31",
+            contactName: "Mai",
+          },
+        },
       },
     ],
   }
@@ -188,6 +210,16 @@ test("a pending MCP change waits for a click and sends only the persisted propos
     await vi.waitFor(() =>
       expect(host.textContent).toContain("agentos.workspace.approveChange"),
     )
+    expect(host.querySelector("article")?.textContent).toContain(
+      "agentos.workspace.tagFollowUp",
+    )
+    expect(host.querySelector("article")?.textContent).toContain(
+      "actions.cancel",
+    )
+    expect(host.querySelector("article")?.textContent).toContain(
+      '"contact":"Mai"',
+    )
+    expect(host.querySelector("article")?.textContent).toContain('"id":"31"')
     expect(approveWorkspaceWrite).not.toHaveBeenCalled()
     const confirm = Array.from(host.querySelectorAll("button")).find(
       (button) => button.textContent === "agentos.workspace.approveChange",
@@ -238,5 +270,60 @@ test("opens a linked thread and shows its ID and permalink", async () => {
   } finally {
     await act(async () => root.unmount())
     cache.clear()
+  }
+})
+
+test("automatic actions and already-approved follow-ups have no second approval", async () => {
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const turn = {
+    id: "turn",
+    request: "Create a tag",
+    status: "answered" as const,
+    text: "",
+  }
+  const step = {
+    id: "step",
+    tool: "tags_create",
+    status: "pending",
+    result: { proposed: { name: "VIP" } },
+  }
+  try {
+    for (const candidate of [
+      { ...turn, execution_mode: "full" as const, steps: [step] },
+      {
+        ...turn,
+        execution_mode: "safe" as const,
+        steps: [
+          { ...step, result: { ...step.result, parentStepId: "parent" } },
+        ],
+      },
+    ]) {
+      await act(async () =>
+        root.render(
+          <JavisTurn
+            approvingStepId={undefined}
+            onApprove={vi.fn()}
+            turn={candidate}
+            workspaceId="11"
+          />,
+        ),
+      )
+      expect(host.querySelector("button")).toBeNull()
+      expect(host.textContent).toContain("agentos.workspace.applyingChange")
+    }
+    await act(async () =>
+      root.render(
+        <JavisTurn
+          approvingStepId={undefined}
+          onApprove={vi.fn()}
+          turn={turn}
+          workspaceId="11"
+        />,
+      ),
+    )
+    expect(host.textContent).toContain("agentos.workspace.unverifiedResult")
+  } finally {
+    await act(async () => root.unmount())
   }
 })

@@ -6,7 +6,7 @@ import {
   workspaceAssistantView,
 } from "../workspace-schema"
 import type { Actor } from "./access"
-import { allowedMcpOperations } from "./mcp-catalog"
+import { allowedMcpOperations, ensurePublicCatalog } from "./mcp-catalog"
 import { allowsJavisMcpTool } from "./mcp-tool-access"
 import { requireWorkspaceOpenAIKey } from "./model"
 import {
@@ -35,6 +35,16 @@ export async function runWorkspaceAssistant(
     await requireWorkspaceOpenAIKey(workspaceId)
   }
 
+  if (agent?.mcpGroups.some((group) => group.startsWith("api_"))) {
+    await ensurePublicCatalog()
+  }
+  const operations = agent
+    ? allowedMcpOperations.filter(
+        (route) =>
+          route.tool !== "token_get" &&
+          allowsJavisMcpTool(agent.mcpGroups, route.tool),
+      )
+    : []
   const response = await fetch(
     new URL(`/workspace/${action}`, env.AGENTOS_URL),
     {
@@ -59,14 +69,12 @@ export async function runWorkspaceAssistant(
             agent_name: agent.name,
             request_id: input.requestId,
             message: input.message,
+            execution_mode: input.executionMode ?? "safe",
             model_id: agent.modelId,
             mcp_groups: agent.mcpGroups,
-            mcp_operations: allowedMcpOperations
-              .filter(
-                (route) =>
-                  route.tool !== "token_get" &&
-                  allowsJavisMcpTool(agent.mcpGroups, route.tool),
-              )
+            mcp_operations: operations.map((route) => route.tool),
+            mcp_write_operations: operations
+              .filter((route) => route.access === "manage")
               .map((route) => route.tool),
             agent_prompt: agent.prompt ?? "",
             introduction: agent.introduction ?? "",

@@ -3,6 +3,7 @@ import { getPublicOriginFromRequest } from "@chatbotx.io/utils"
 import { OpenAPIGenerator } from "@orpc/openapi"
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4"
 import "@/polyfill"
+import { projectWorkspaceMcpCatalog } from "@/features/agentos/lib/public-mcp-projection"
 import { getTenantSettings } from "@/features/tenant/utils"
 import {
   publicSpecGenerateOptions,
@@ -29,8 +30,9 @@ function buildCacheKey(props: {
   tenantName: string
   origin: string
   filter: string | null
+  javis: boolean
 }): string {
-  return `${props.tenantName}::${props.origin}::${props.filter ?? ""}`
+  return `${props.tenantName}::${props.origin}::${props.filter ?? ""}::${props.javis}`
 }
 
 function computeEtag(body: string): string {
@@ -40,6 +42,7 @@ function computeEtag(body: string): string {
 async function buildSpecDocument(props: {
   origin: string
   filter: string | null
+  javis: boolean
   tenantName: string
 }): Promise<string | null> {
   const spec = await openAPIGenerator.generate(publicRouter, {
@@ -58,18 +61,24 @@ async function buildSpecDocument(props: {
         withIdempotencyKeyHeader(withChannelApiTokenSecurity(spec)),
       )
     : spec
-  return document ? JSON.stringify(document) : null
+  return document
+    ? JSON.stringify(
+        props.javis ? projectWorkspaceMcpCatalog(document) : document,
+      )
+    : null
 }
 
 async function resolveCachedSpec(props: {
   origin: string
   filter: string | null
+  javis: boolean
 }): Promise<CachedSpec | null> {
   const { name: tenantName } = await getTenantSettings()
   const cacheKey = buildCacheKey({
     tenantName,
     origin: props.origin,
     filter: props.filter,
+    javis: props.javis,
   })
 
   const cached = specCache.get(cacheKey)
@@ -81,6 +90,7 @@ async function resolveCachedSpec(props: {
   const body = await buildSpecDocument({
     origin: props.origin,
     filter: props.filter,
+    javis: props.javis,
     tenantName,
   })
   if (!body) {
@@ -97,7 +107,11 @@ async function handleRequest(request: Request) {
   const origin = getPublicOriginFromRequest(request)
   const filter = new URL(request.url).searchParams.get("filter")
 
-  const cached = await resolveCachedSpec({ origin, filter })
+  const cached = await resolveCachedSpec({
+    origin,
+    filter,
+    javis: new URL(request.url).searchParams.get("view") === "javis",
+  })
   if (!cached) {
     return new Response("Not found", { status: 404 })
   }

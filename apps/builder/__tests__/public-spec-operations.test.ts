@@ -67,6 +67,37 @@ let requestSchemasByOperationId: Record<string, unknown[]>
 let componentSchemas: Record<string, unknown>
 let specDocument: unknown
 
+test("workspace Javis projects scoped business APIs from the mounted public router", async () => {
+  const { projectWorkspaceMcpCatalog } = await import(
+    "@/features/agentos/lib/public-mcp-projection"
+  )
+  const routes = projectWorkspaceMcpCatalog(specDocument)
+  const names = new Set(routes.map((route) => route.tool))
+  const scopes = new Set(routes.flatMap((route) => route.scopes))
+  expect(routes.length).toBeGreaterThan(400)
+  expect(scopes.size).toBe(19)
+  expect(names.size).toBe(routes.length)
+  expect(names.has("product_categories_create")).toBe(true)
+  for (const name of [
+    "messages_create",
+    "realtime_get_connect_token",
+    "webshop_get_link",
+    "flows_versions",
+    "mini_apps_get",
+    "contacts_export",
+    "contacts_get_export_file",
+    "coupons_get_export",
+    "leaderboards_get_export",
+    "broadcasts_update_draft",
+    "ai_agents_update",
+    "broadcasts_restore_occurrence",
+    "ai_files_create",
+    "ai_files_search",
+  ]) {
+    expect(names.has(name)).toBe(false)
+  }
+})
+
 // Recursively collects every property key across a JSON schema, including
 // through $ref (resolved against `components.schemas`), allOf/oneOf/anyOf,
 // and array items — a top-level "no workspaceId" check would miss it if the

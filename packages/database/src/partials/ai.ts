@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { workspaceApiTokenScopes } from "./workspace-api-token"
 
 export const aiFileChunkStrategies = z.enum(["prose", "tabular", "markdown"])
 export type AIFileChunkStrategy = z.infer<typeof aiFileChunkStrategies>
@@ -421,7 +422,13 @@ export const aiMcpServerAuth = z.discriminatedUnion("type", [
 ])
 export type AIMcpServerAuth = z.infer<typeof aiMcpServerAuth>
 
-export const javisMcpGroupNames = ["read", "crm", "settings", "send"] as const
+export const javisMcpGroupNames = [
+  "read",
+  "crm",
+  "settings",
+  "send",
+  ...workspaceApiTokenScopes.options.map((scope) => `api_${scope}` as const),
+] as const
 export const javisMcpGroup = z.enum(javisMcpGroupNames)
 export type JavisMcpGroup = z.infer<typeof javisMcpGroup>
 

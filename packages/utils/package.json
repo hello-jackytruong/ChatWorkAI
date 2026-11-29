@@ -49,6 +49,7 @@
     "./live-media": "./src/live-media.ts",
     "./media-download": "./src/media-download.ts",
     "./meta-capi": "./src/meta-capi.ts",
+    "./mcp-openapi": "./src/mcp-openapi.ts",
     "./money": "./src/money.ts",
     "./no-avatar-sentinel": "./src/no-avatar-sentinel.ts",
     "./normalize-for-match": "./src/normalize-for-match.ts",

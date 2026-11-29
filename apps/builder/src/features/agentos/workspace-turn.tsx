@@ -20,6 +20,20 @@ const memoryReceiptKey = {
   full: "agentos.workspace.memoryFull",
 } as const
 
+const proposalDetails = z.object({
+  proposed: z.record(z.string(), z.unknown()),
+  parentStepId: z.string().optional(),
+  followUp: z
+    .object({
+      tool: z.literal("contacts_add_tags"),
+      tagName: z.string().min(1),
+      contactName: z.string(),
+      contactId: z.string().regex(/^\d+$/),
+    })
+    .optional(),
+  outcome: z.unknown().optional(),
+})
+
 function showInline(step: Step) {
   return (
     step.status === "succeeded" &&
@@ -93,6 +107,15 @@ const sendStatus = {
   succeeded: "zaloAccount.evidence.applied",
 } as const
 
+const changeStatus = {
+  canceled: "broadcasts.status.cancelled",
+  executing: "agentos.workspace.applyingChange",
+  queued: "agentos.workspace.applyingChange",
+  succeeded: "fields.status.completed",
+  failed: "agentos.workspace.changeFailed",
+  unknown: "agentos.workspace.changeUnknown",
+} as const
+
 function SendReceipt({
   step,
   workspaceId,
@@ -117,7 +140,12 @@ function SendReceipt({
   return (
     <div className="mt-3 rounded-lg border p-3 text-sm">
       <p className="font-semibold" role="status">
-        {t(sendStatus[status as keyof typeof sendStatus] ?? "agentos.unknown")}
+        {status === "pending" && !onApprove
+          ? t("agentos.workspace.applyingChange")
+          : t(
+              sendStatus[status as keyof typeof sendStatus] ??
+                "agentos.unknown",
+            )}
       </p>
       {!preview.success &&
         step.tool === "messages_create" &&
@@ -189,6 +217,12 @@ export function JavisTurn({
   approvingStepId: string | undefined
 }) {
   const t = useTranslations()
+  const visibleResult = turn.steps?.some(
+    (step) =>
+      Boolean(step.id) ||
+      step.tool === "get_message_delivery" ||
+      showInline(step),
+  )
   return (
     <article className="flex flex-col gap-3" id={`javis-turn-${turn.id}`}>
       <p className="max-w-[85%] self-end whitespace-pre-wrap break-words rounded-2xl bg-primary/10 px-4 py-3 text-sm">
@@ -200,6 +234,13 @@ export function JavisTurn({
           className="mt-1 size-4 shrink-0 text-primary"
         />
         <div className="min-w-0 flex-1">
+          <span className="inline-block rounded border px-1.5 py-0.5 text-muted-foreground text-xs">
+            {t(
+              turn.execution_mode === "full"
+                ? "agentos.workspace.fullMode"
+                : "agentos.workspace.safeMode",
+            )}
+          </span>
           {(turn.agent_name || turn.agent_id) && (
             <p className="mb-1 text-muted-foreground text-xs">
               {turn.agent_name || `#${turn.agent_id}`}
@@ -216,6 +257,14 @@ export function JavisTurn({
               {t("agentos.workspace.runError")}
             </p>
           )}
+          {turn.status === "answered" &&
+            !turn.text &&
+            !turn.memory_status &&
+            !visibleResult && (
+              <p className="text-muted-foreground text-sm" role="status">
+                {t("agentos.workspace.unverifiedResult")}
+              </p>
+            )}
           {turn.memory_status && (
             <p className="text-sm" role="status">
               {t(memoryReceiptKey[turn.memory_status])}
@@ -261,58 +310,114 @@ export function JavisTurn({
             if (!step.id) {
               return null
             }
+            const details = proposalDetails.safeParse(step.result)
+            const follow = details.data?.followUp
+            const validPlan =
+              !follow ||
+              (step.tool === "tags_create" &&
+                follow.tagName === details.data?.proposed.name)
+            const canDecide =
+              turn.execution_mode !== "full" &&
+              details.success &&
+              !details.data.parentStepId &&
+              validPlan
+            const stepId = step.id
             if (step.tool === "messages_create") {
               return (
                 <SendReceipt
                   busy={Boolean(approvingStepId)}
-                  key={step.id}
-                  onApprove={() => {
-                    if (step.id) {
-                      onApprove(turn.id, step.id)
-                    }
-                  }}
-                  onCancel={() => {
-                    if (step.id) {
-                      onApprove(turn.id, step.id, "cancel")
-                    }
-                  }}
+                  key={stepId}
+                  onApprove={
+                    canDecide ? () => onApprove(turn.id, stepId) : undefined
+                  }
+                  onCancel={
+                    canDecide
+                      ? () => onApprove(turn.id, stepId, "cancel")
+                      : undefined
+                  }
                   step={step}
                   workspaceId={workspaceId}
                 />
               )
             }
-            return step.status === "pending" ? (
-              <div className="mt-3 rounded-lg border p-3 text-sm" key={step.id}>
+            if (step.status !== "pending") {
+              const status =
+                step.status === "succeeded" && details.data?.outcome == null
+                  ? "unknown"
+                  : step.status
+              return (
+                <p className="mt-2 text-sm" key={stepId} role="status">
+                  {step.tool} ·{" "}
+                  {t(
+                    changeStatus[status as keyof typeof changeStatus] ??
+                      "agentos.workspace.unverifiedResult",
+                  )}
+                </p>
+              )
+            }
+            if (!canDecide) {
+              return (
+                <p
+                  className="text-muted-foreground text-sm"
+                  key={stepId}
+                  role="status"
+                >
+                  {t(
+                    details.success && validPlan
+                      ? "agentos.workspace.applyingChange"
+                      : "agentos.workspace.unverifiedResult",
+                  )}
+                </p>
+              )
+            }
+            return (
+              <div className="mt-3 rounded-lg border p-3 text-sm" key={stepId}>
                 <p className="font-semibold">
                   {t("agentos.workspace.confirmChange")}
                 </p>
-                <p className="mt-1 break-words text-muted-foreground">
-                  {step.tool}
-                </p>
-                {step.result !== undefined && (
-                  <JavisEvidence
-                    result={step.result}
-                    tool={step.tool}
-                    workspaceId={workspaceId}
-                  />
+                {follow ? (
+                  <p className="mt-1 break-words">
+                    {t("agentos.workspace.tagFollowUp", {
+                      tag: follow.tagName,
+                      contact: follow.contactName,
+                      id: follow.contactId,
+                    })}
+                  </p>
+                ) : (
+                  <>
+                    <p className="mt-1 break-words text-muted-foreground">
+                      {step.tool}
+                    </p>
+                    <JavisEvidence
+                      result={details.data.proposed}
+                      tool={step.tool}
+                      workspaceId={workspaceId}
+                    />
+                  </>
                 )}
-                <Button
-                  className="mt-3"
-                  disabled={Boolean(approvingStepId)}
-                  onClick={() => {
-                    if (step.id) {
-                      onApprove(turn.id, step.id)
-                    }
-                  }}
-                  size="sm"
-                  type="button"
-                >
-                  {approvingStepId === step.id
-                    ? t("agentos.workspace.applyingChange")
-                    : t("agentos.workspace.approveChange")}
-                </Button>
+                <div className="mt-3 flex gap-2">
+                  <Button
+                    disabled={Boolean(approvingStepId)}
+                    onClick={() => onApprove(turn.id, stepId)}
+                    size="sm"
+                    type="button"
+                  >
+                    {approvingStepId === stepId
+                      ? t("agentos.workspace.applyingChange")
+                      : t("agentos.workspace.approveChange")}
+                  </Button>
+                  <Button
+                    disabled={Boolean(approvingStepId)}
+                    onClick={() => onApprove(turn.id, stepId, "cancel")}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("actions.cancel")}
+                  </Button>
+                </div>
               </div>
-            ) : null
+            )
           })}
           {turn.steps && turn.steps.length > 0 && (
             <details className="mt-3 rounded-lg border bg-muted/20 px-3 py-2 text-sm">

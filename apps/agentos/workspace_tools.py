@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import re
 from uuid import uuid4
 
 import httpx
-from chatwork_mcp import ChatWorkMcp, McpProtocolError
 from sqlalchemy import func, select, update
+
+from chatwork_mcp import ChatWorkMcp, McpProtocolError
 from workspace_storage import latest_delivery, workspace_steps, workspace_turns
 
 TOOL_LIMIT = 8
@@ -33,6 +35,7 @@ MCP_READ_ALIASES["messages_list"] = "list_contact_messages"
 MCP_WRITE_TOOLS = frozenset(
     {
         "messages_create",
+        "contacts_add_tags",
         "tags_create",
         "tags_update",
         "working_hours_create",
@@ -40,6 +43,72 @@ MCP_WRITE_TOOLS = frozenset(
         "workspace_settings_update",
     }
 )
+
+
+def schema_allows_null(schema):
+    # The MCP executor fills null defaults for type:null and anyOf, recursively.
+    if not isinstance(schema, dict):
+        return False
+    variants = schema.get("anyOf")
+    return schema.get("type") == "null" or (
+        isinstance(variants, list)
+        and any(schema_allows_null(option) for option in variants)
+    )
+
+
+def reserved_argument(key):
+    return key.startswith("_") or key in {
+        "workspaceId",
+        "workspace_id",
+        "native",
+        "assign_to",
+        "continue_after_delivery",
+        "execution_mode",
+        "executionMode",
+    }
+
+
+async def matches_preview(mcp, name, submitted, proposed, *, native):
+    if not isinstance(proposed, dict) or not submitted.keys() <= proposed.keys():
+        return False
+    # JSON booleans and numbers are distinct even though True == 1 in Python.
+    original = {key: proposed[key] for key in submitted}
+    if json.dumps(original, sort_keys=True) != json.dumps(submitted, sort_keys=True):
+        return False
+    added = proposed.keys() - submitted.keys()
+    if not added:
+        return True
+    if not native or any(
+        reserved_argument(key) or proposed[key] is not None for key in added
+    ):
+        return False
+    failed, result = await mcp.search(name, {name})
+    if failed or not isinstance(result, dict):
+        return False
+    definitions = [
+        item["inputSchema"]
+        for item in result.get("matches", [])
+        if isinstance(item, dict)
+        and item.get("name") == name
+        and isinstance(item.get("inputSchema"), dict)
+    ]
+    if len(definitions) != 1:
+        return False
+    schema = definitions[0]
+    required = schema.get("required")
+    fields = schema.get("properties")
+    if (
+        not isinstance(required, list)
+        or not all(isinstance(key, str) for key in required)
+        or not isinstance(fields, dict)
+    ):
+        return False
+    defaults = {
+        key
+        for key in required
+        if key not in submitted and schema_allows_null(fields.get(key))
+    }
+    return added == defaults
 
 
 def make_workspace_tools(
@@ -53,16 +122,19 @@ def make_workspace_tools(
     turn_id,
     mcp_groups=None,
     mcp_operations=(),
+    mcp_write_operations=(),
+    generation=None,
 ):
     mcp = ChatWorkMcp(client, builder_url, mcp_url, secret, scope, turn_id)
 
     groups = set(mcp_groups if mcp_groups is not None else ("read", "crm", "settings"))
     operations = set(mcp_operations) if groups else set()
-    if "read" not in groups:
-        # A queued turn can carry discovery names from an earlier Builder.
-        operations.difference_update(
-            ("contacts_get", "conversations_list", "conversations_get")
-        )
+    write_tools = MCP_WRITE_TOOLS | (operations & set(mcp_write_operations))
+    # A queued turn can carry discovery names from an earlier Builder.
+    if not groups.intersection({"read", "api_contacts"}):
+        operations.discard("contacts_get")
+    if not groups.intersection({"read", "api_inbox"}):
+        operations.difference_update(("conversations_list", "conversations_get"))
 
     async def internal_message_range(args):
         response = await client.post(
@@ -86,20 +158,75 @@ def make_workspace_tools(
             )
         return response.json()["result"]
 
-    async def call(name, /, *, native=False, **kwargs):
-        args = {key: value for key, value in kwargs.items() if value is not None}
-        is_write = name in MCP_WRITE_TOOLS
+    async def verified_contact(contact_id):
+        if not isinstance(contact_id, str) or not re.fullmatch(
+            r"[0-9]{1,24}", contact_id
+        ):
+            raise McpProtocolError(
+                "Select one contact from the workspace search results."
+            )
+        response = await client.post(
+            builder_url.rstrip("/") + "/api/internal/agentos/workspace-tools",
+            headers={"Authorization": "Bearer " + secret},
+            json=scope
+            | {
+                "run_id": turn_id,
+                "tool": "prepare_tag_contact",
+                "arguments": {"contactId": contact_id},
+            },
+        )
+        response.raise_for_status()
+        contact = response.json()["result"]
+        if contact.get("contactId") != contact_id or not isinstance(
+            contact.get("contactName"), str
+        ):
+            raise McpProtocolError("ChatWork could not verify this contact.")
+        return {"contactId": contact_id, "contactName": contact["contactName"]}
+
+    async def contact_tag_snapshot(identifier):
+        failed, current = await mcp.call(
+            "contacts_list_tags", {"identifier": identifier}
+        )
+        if (
+            failed
+            or not isinstance(current, dict)
+            or not isinstance(current.get("data"), list)
+        ):
+            raise McpProtocolError("ChatWork could not verify this contact's tags.")
+        return current
+
+    async def call(
+        name,
+        /,
+        *,
+        native=False,
+        assign_to=None,
+        continue_after_delivery=False,
+        **kwargs,
+    ):
+        args = (
+            kwargs
+            if native
+            else {key: value for key, value in kwargs.items() if value is not None}
+        )
+        is_write = name in write_tools
         fingerprint = hashlib.sha256(
             json.dumps([name, args], sort_keys=True).encode()
         ).hexdigest()
         step_id = str(uuid4())
         with engine.begin() as conn:
             # Serialize step admission, including when the model proposes parallel calls.
-            conn.execute(
-                select(workspace_turns.c.id)
+            turn = conn.execute(
+                select(workspace_turns.c.state, workspace_turns.c.config)
                 .where(workspace_turns.c.id == turn_id)
                 .with_for_update()
-            ).scalar_one()
+            ).one()
+            if (
+                turn.state not in {"thinking", "continuing"}
+                or turn.config.get("generation") != generation
+                or turn.config.get("memory_status")
+            ):
+                return {"error": "This part of the request has ended."}
             prior = conn.execute(
                 select(workspace_steps.c.status, workspace_steps.c.result).where(
                     workspace_steps.c.turn_id == turn_id,
@@ -112,21 +239,16 @@ def make_workspace_tools(
                     "previous_status": prior.status,
                     "previous_result": prior.result,
                 }
-            if is_write and conn.scalar(
-                select(workspace_steps.c.id)
-                .where(
-                    workspace_steps.c.turn_id == turn_id,
-                    workspace_steps.c.tool.in_(MCP_WRITE_TOOLS),
-                )
-                .limit(1)
-            ):
-                return {"error": "Only one change can be proposed per request."}
+            if turn.config.get("active_write"):
+                return {
+                    "error": "Wait for the recorded change to settle before using more tools."
+                }
             count = conn.scalar(
                 select(func.count())
                 .select_from(workspace_steps)
                 .where(workspace_steps.c.turn_id == turn_id)
             )
-            if count >= TOOL_LIMIT:
+            if count + (2 if assign_to else 1) > TOOL_LIMIT:
                 return {"error": "Tool step limit reached. Report the partial result."}
             conn.execute(
                 workspace_steps.insert().values(
@@ -137,6 +259,12 @@ def make_workspace_tools(
                     status="running",
                 )
             )
+            if is_write:
+                conn.execute(
+                    update(workspace_turns)
+                    .where(workspace_turns.c.id == turn_id)
+                    .values(config=turn.config | {"active_write": step_id})
+                )
 
         status = "failed"
         try:
@@ -149,13 +277,14 @@ def make_workspace_tools(
                 result = {"delivery": receipt}
                 status = "succeeded"
             elif name == "search_tools":
-                failed, found = await mcp.search(args["query"])
+                failed, found = await mcp.search(args["query"], operations)
                 if failed or not isinstance(found, dict):
                     raise McpProtocolError("ChatWork tool search is unavailable.")
                 result = {
                     "matches": [
                         recipient_search_definition(item)
-                        if item.get("name") == "contacts_list" and "read" not in groups
+                        if item.get("name") == "contacts_list"
+                        and not groups.intersection({"read", "api_contacts"})
                         else item
                         for item in found.get("matches", [])
                         if item.get("name") in operations
@@ -182,6 +311,30 @@ def make_workspace_tools(
                 status = "failed" if "error" in result else "succeeded"
             elif is_write:
                 current = None
+                follow_up = None
+                if assign_to:
+                    contact = await verified_contact(assign_to)
+                    snapshot = await contact_tag_snapshot("id:" + assign_to)
+                    follow_up = {
+                        "tool": "contacts_add_tags",
+                        **contact,
+                        "tagName": args["name"],
+                    }
+                if name == "contacts_add_tags":
+                    identifier = args.get("identifier", "")
+                    if (
+                        not isinstance(identifier, str)
+                        or not identifier.startswith("id:")
+                        or not isinstance(args.get("tagIds"), list)
+                        or len(args["tagIds"]) != 1
+                        or not isinstance(args["tagIds"][0], str)
+                        or not re.fullmatch(r"[0-9]{1,24}", args["tagIds"][0])
+                    ):
+                        raise McpProtocolError(
+                            "Select one contact and one verified tag."
+                        )
+                    await verified_contact(identifier[3:])
+                    current = await contact_tag_snapshot(identifier)
                 if name == "messages_create":
                     response = await client.post(
                         builder_url.rstrip("/")
@@ -220,11 +373,26 @@ def make_workspace_tools(
                     and isinstance(preview, dict)
                     and preview.get("code") == "CONFIRMATION_REQUIRED"
                     and preview.get("tool") == name
-                    and preview.get("proposed") == args
-                ):
-                    result = preview | (
-                        {"currentState": current} if current is not None else {}
+                    and await matches_preview(
+                        mcp, name, args, preview.get("proposed"), native=native
                     )
+                ):
+                    result = {
+                        key: preview[key]
+                        for key in (
+                            "code",
+                            "tool",
+                            "proposed",
+                            "policy",
+                            "currentState",
+                            "currentStateUnavailable",
+                        )
+                        if key in preview
+                    } | ({"currentState": current} if current is not None else {})
+                    if continue_after_delivery:
+                        result["continueAfterDelivery"] = True
+                    if follow_up:
+                        result |= {"followUp": follow_up, "contactTagsBefore": snapshot}
                     status = "pending"
                 else:
                     result = {
@@ -257,6 +425,22 @@ def make_workspace_tools(
             read_trace(name, result, native=native) if status == "succeeded" else result
         )
         with engine.begin() as conn:
+            if status == "pending" and native:
+                prior = conn.scalar(
+                    select(workspace_steps.c.id)
+                    .where(
+                        workspace_steps.c.turn_id == turn_id,
+                        workspace_steps.c.id != step_id,
+                        workspace_steps.c.tool == name,
+                        workspace_steps.c.result["proposed"] == result["proposed"],
+                    )
+                    .limit(1)
+                )
+                if prior:
+                    status = "failed"
+                    result = evidence = {
+                        "error": "This exact workspace change already has a recorded step."
+                    }
             conn.execute(
                 update(workspace_steps)
                 .where(workspace_steps.c.id == step_id)
@@ -383,11 +567,16 @@ def make_workspace_tools(
         return await call("get_message_delivery", operation_id=operation_id)
 
     async def prepare_message(
-        conversation_id: str, contact_id: str, contact_inbox_id: str, text: str
+        conversation_id: str,
+        contact_id: str,
+        contact_inbox_id: str,
+        text: str,
+        continue_after_delivery: bool = False,
     ):
-        """Prepare a plain text reply to one verified direct Zalo Account inbox. Use only for an explicit member send request. Look up the contact and available inboxes first. Ask the member to choose if names or inboxes are ambiguous. Confirming the exact recipient and text dispatches this draft."""
+        """Prepare a plain text reply to one verified direct Zalo Account inbox. Use only for an explicit member send request. Look up the contact and available inboxes first. Ask the member to choose if names or inboxes are ambiguous. Set continue_after_delivery only when the request includes additional actions after this send has been acknowledged."""
         return await call(
             "messages_create",
+            continue_after_delivery=continue_after_delivery,
             conversationId=conversation_id,
             contactId=contact_id,
             contactInboxId=contact_inbox_id,
@@ -395,18 +584,28 @@ def make_workspace_tools(
         )
 
     async def create_tag(name: str):
-        """Prepare a new workspace tag. A person has to confirm it in ChatWork."""
+        """Create a new workspace tag. Use create_tag_and_assign if the request also asks to assign the new tag."""
         return await call("tags_create", name=name)
 
+    async def create_tag_and_assign(name: str, contact_id: str):
+        """Create a tag and then attach the new tag to one verified contact. Look up the contact first and clarify ambiguity. Both actions form one approval plan."""
+        return await call("tags_create", name=name, assign_to=contact_id)
+
+    async def add_tag_to_contact(contact_id: str, tag_id: str):
+        """Add one existing verified workspace tag to one verified contact. Resolve both IDs first."""
+        return await call(
+            "contacts_add_tags", identifier="id:" + contact_id, tagIds=[tag_id]
+        )
+
     async def rename_tag(tag_id: str, name: str):
-        """Prepare a rename using the verified workspace tag ID. A person has to confirm it."""
+        """Prepare a rename using the verified workspace tag ID. Execution follows the member’s selected mode."""
         return await call("tags_update", id=tag_id, name=name)
 
     async def create_working_hours(
         name: str,
         intervals: list[dict[str, int]] | None = None,
     ):
-        """Prepare a work schedule. Weekday 0 is Sunday and 6 is Saturday. Use minutes since midnight. A person has to confirm it."""
+        """Prepare a work schedule. Weekday 0 is Sunday and 6 is Saturday. Use minutes since midnight. Execution follows the member’s selected mode."""
         return await call("working_hours_create", name=name, intervals=intervals)
 
     async def update_working_hours(
@@ -414,7 +613,7 @@ def make_workspace_tools(
         name: str | None = None,
         intervals: list[dict[str, int]] | None = None,
     ):
-        """Prepare a change to one work schedule. First read the schedule and preserve every unchanged interval. Supplied intervals fully replace the weekly schedule. Weekday 0 is Sunday and 6 is Saturday. Use minutes since local midnight. A person has to confirm it."""
+        """Prepare a change to one work schedule. First read the schedule and preserve every unchanged interval. Supplied intervals fully replace the weekly schedule. Weekday 0 is Sunday and 6 is Saturday. Use minutes since local midnight. Execution follows the member’s selected mode."""
         return await call(
             "working_hours_update", id=schedule_id, name=name, intervals=intervals
         )
@@ -426,7 +625,7 @@ def make_workspace_tools(
         target_country: str | None = None,
         smart_response_delay_seconds: int | None = None,
     ):
-        """Prepare a workspace timezone, language, brand color, target country or reply delay change. A person has to confirm it."""
+        """Prepare a workspace timezone, language, brand color, target country or reply delay change. Execution follows the member’s selected mode."""
         return await call(
             "workspace_settings_update",
             timezone=timezone,
@@ -446,7 +645,9 @@ def make_workspace_tools(
             return {
                 "error": "Unavailable through generic dispatch. Use the verified recipient tool for sends."
             }
-        if operation == "contacts_list" and "read" not in groups:
+        if operation == "contacts_list" and not groups.intersection(
+            {"read", "api_contacts"}
+        ):
             if not isinstance(arguments.get("keyword"), str) or set(arguments) - {
                 "keyword",
                 "perPage",
@@ -455,10 +656,7 @@ def make_workspace_tools(
                     "error": "Recipient search accepts a name or ID in keyword and an optional perPage."
                 }
             return await search_contacts(arguments["keyword"], arguments.get("perPage"))
-        if any(
-            key.startswith("_") or key in {"workspaceId", "workspace_id", "native"}
-            for key in arguments
-        ):
+        if any(reserved_argument(key) for key in arguments):
             return {"error": "Reserved MCP argument."}
         return await call(operation, native=True, **arguments)
 
@@ -480,13 +678,24 @@ def make_workspace_tools(
         get_message_delivery,
         create_tag,
         rename_tag,
+        create_tag_and_assign,
+        add_tag_to_contact,
         create_working_hours,
         update_working_hours,
         update_workspace_settings,
     ]
     allowed = set(MCP_READ_TOOLS) if "read" in groups else set()
-    if "crm" in groups:
-        allowed.update(("list_tags", "create_tag", "rename_tag"))
+    if groups.intersection({"crm", "api_contacts"}):
+        allowed.update(
+            (
+                "list_tags",
+                "create_tag",
+                "rename_tag",
+                "create_tag_and_assign",
+                "add_tag_to_contact",
+                "search_contacts",
+            )
+        )
     if "settings" in groups:
         allowed.update(
             (

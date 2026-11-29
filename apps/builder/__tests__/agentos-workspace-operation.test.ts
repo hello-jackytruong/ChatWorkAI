@@ -65,6 +65,7 @@ test("sending a workspace request starts a durable turn without any customer ide
     requestId,
     message: "Count customers",
     userId: "spoofed",
+    mcp_write_operations: ["messages_create"],
     agentId: "2",
   })
   await expect(runWorkspaceAssistant(input, actor)).resolves.toEqual(thinking)
@@ -80,9 +81,11 @@ test("sending a workspace request starts a durable turn without any customer ide
     thread_id: threadId,
     request_id: requestId,
     message: "Count customers",
+    execution_mode: "safe",
     model_id: "gpt-4o-mini",
     mcp_groups: [],
     mcp_operations: [],
+    mcp_write_operations: [],
     agent_prompt: "",
     introduction: "",
     workspace_timezone: "Asia/Ho_Chi_Minh",
@@ -167,4 +170,24 @@ test("memory edits use the signed-in owner even when the client supplies a diffe
     value: "call me Mai",
   })
   expect(mocks.resolve).not.toHaveBeenCalled()
+})
+
+test("binds full execution to the signed-in member's new turn", async () => {
+  const fetchMock = vi.fn(async (_url: URL, _init: RequestInit) =>
+    Response.json({ turns: [] }),
+  )
+  vi.stubGlobal("fetch", fetchMock)
+  const input = workspaceAssistantInput.parse({
+    action: "chat",
+    workspaceId: "1",
+    threadId,
+    requestId,
+    message: "create tag",
+    executionMode: "full",
+  })
+  await runWorkspaceAssistant(input, actor)
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject({
+    execution_mode: "full",
+    user_id: actor.userId,
+  })
 })

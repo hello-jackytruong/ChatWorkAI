@@ -48,7 +48,7 @@ export const createAIAgentRequest = z.object({
     .describe("System prompt that defines the agent's behavior."),
   javisMcpGroups: z
     .array(javisMcpGroup)
-    .max(4)
+    .max(javisMcpGroup.options.length)
     .optional()
     .describe(
       "Allowed internal ChatWork MCP groups in workspace Javis. An empty list disables the connector.",

@@ -9,8 +9,9 @@ import httpx
 import pytest
 from agno.models.openai import OpenAIChat
 from fastapi.testclient import TestClient
-from pilot import create_app, runtime_url
 from sqlalchemy import create_engine, text, update
+
+from pilot import create_app, runtime_url
 from workspace import WorkspaceRuntime
 from workspace_storage import start_turn, workspace_steps, workspace_turns
 
@@ -49,8 +50,37 @@ def workspace(request):
     def provider(request):
         nonlocal interrupted
         body = json.loads(request.content)
-        requests.append(body)
         msg = body["messages"][-1]
+        schema = body.get("response_format", {}).get("json_schema", {})
+        if schema.get("name") == "ReplyAssessment":
+            source = json.loads(msg["content"])
+            assert not body.get("tools")
+            indices = [
+                i
+                for i, step in enumerate(source["evidence"])
+                if step["status"] == "succeeded"
+            ]
+            supported = source["reply_review"] != "Envoyé, tout est réglé."
+            verdict = {
+                "kind": "workspace_result" if indices else "conversation",
+                "supported": supported,
+                "evidence": indices,
+            }
+            return httpx.Response(200, json=oracle({"content": json.dumps(verdict)}))
+        if schema.get("name") == "MemberMemoryDecision":
+            source = json.loads(msg["content"])
+            assert not body.get("tools")
+            assert set(source) == {"memory_candidate", "replaces"}
+            decision = (
+                "save"
+                if source["memory_candidate"]
+                in {PreferencePeer.statement, PreferencePeer.novel}
+                else "skip"
+            )
+            return httpx.Response(
+                200, json=oracle({"content": json.dumps({"decision": decision})})
+            )
+        requests.append(body)
         if peer:
             reply = peer.complete(msg)
             if reply:
@@ -164,6 +194,11 @@ def workspace(request):
             body = json.loads(request.content)
             if request.url.path == "/api/internal/agentos/workspace-tools":
                 args = body["arguments"]
+                if body["tool"] == "prepare_tag_contact":
+                    assert args == {"contactId": "31"}
+                    return httpx.Response(
+                        200, json={"result": {"contactId": "31", "contactName": "Mai"}}
+                    )
                 if body["tool"] == "prepare_message":
                     assert args == {
                         "text": "Hello",
@@ -241,6 +276,38 @@ def workspace(request):
         if payload["method"] == "notifications/initialized":
             return httpx.Response(202)
         assert payload["method"] == "tools/call"
+        if payload["params"]["name"] == "search_tools":
+            search = payload["params"]["arguments"]
+            assert (
+                search["candidateNames"] == ["flows_create"]
+                and search["query"] == "flows_create"
+            )
+            definition = {
+                "name": "flows_create",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["name", "folderId"],
+                    "properties": {
+                        "name": {"type": "string"},
+                        "folderId": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    },
+                },
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps({"matches": [definition]}),
+                            }
+                        ]
+                    },
+                },
+            )
         assert payload["params"]["name"] == "call_tool"
         call = payload["params"]["arguments"]
         calls.append(call)
@@ -248,7 +315,13 @@ def workspace(request):
         peer_data = peer.tool_result(call) if peer else None
         if peer_data is not None:
             result = {"content": [{"type": "text", "text": json.dumps(peer_data)}]}
-        elif call["name"] in {"tags_create", "messages_create"}:
+        elif call["name"] in {
+            "tags_create",
+            "messages_create",
+            "folders_create",
+            "folders_update",
+            "flows_create",
+        }:
             result = {
                 "isError": True,
                 "content": [
@@ -258,7 +331,22 @@ def workspace(request):
                             {
                                 "code": "CONFIRMATION_REQUIRED",
                                 "tool": call["name"],
-                                "proposed": call["arguments"],
+                                "proposed": (
+                                    {"folderId": None}
+                                    if call["name"] == "flows_create"
+                                    else {}
+                                )
+                                | call["arguments"],
+                                **(
+                                    {"currentStateUnavailable": "no read operation"}
+                                    if call["name"] == "folders_create"
+                                    else {}
+                                ),
+                                **(
+                                    {"currentState": {"name": "Draft"}}
+                                    if call["name"] == "folders_update"
+                                    else {}
+                                ),
                             }
                         ),
                     }
@@ -280,17 +368,42 @@ def workspace(request):
         )
 
     def client():
-        return TestClient(
-            create_app(
-                engine=engine,
-                secret=secret,
-                workspace_ids={scope["workspace_id"], scope["workspace_id"] + "9"},
-                builder_url="http://builder",
-                model_factory=model,
-                private_transport=httpx.MockTransport(builder),
-            ),
-            headers={"Authorization": "Bearer " + secret},
+        async def authority(request):
+            if (
+                request.url.path == "/api/internal/agentos/workspace-tools"
+                and json.loads(request.content).get("tool") == "execute_write"
+            ):
+                assert request.headers["Authorization"] == "Bearer " + secret
+                data = json.loads(request.content)
+                data.pop("tool")
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://runtime",
+                    headers={"Authorization": "Bearer " + secret},
+                ) as runtime:
+                    claim = await runtime.post(
+                        "/workspace/claim-authorized-write", json=data
+                    )
+                    if claim.status_code != 200:
+                        return httpx.Response(claim.status_code)
+                    outcome = peer.execute(claim.json())
+                    settled = await runtime.post(
+                        "/workspace/settle-write",
+                        json=data | {"status": "succeeded", "result": outcome},
+                    )
+                    settled.raise_for_status()
+                return httpx.Response(200, json={"status": "succeeded"})
+            return builder(request)
+
+        app = create_app(
+            engine=engine,
+            secret=secret,
+            workspace_ids={scope["workspace_id"], scope["workspace_id"] + "9"},
+            builder_url="http://builder",
+            model_factory=model,
+            private_transport=httpx.MockTransport(authority),
         )
+        return TestClient(app, headers={"Authorization": "Bearer " + secret})
 
     yield client, scope, requests, calls, engine
     engine.dispose()
@@ -330,6 +443,31 @@ def test_workspace_turn_preserves_the_agent_and_model_used():
 
     row["config"].pop("agent_name")
     assert WorkspaceRuntime.turn_view(row)["agent_name"] is None
+
+
+class UnsupportedCompletionPeer:
+    def complete(self, message):
+        return {"content": "Envoyé, tout est réglé."}
+
+
+@pytest.mark.parametrize("workspace", [UnsupportedCompletionPeer()], indirect=True)
+def test_unsupported_semantic_outcome_is_never_published_in_chat(workspace):
+    client, scope, _, calls, _ = workspace
+    thread = scope | {"thread_id": str(uuid4())}
+    with client() as c:
+        c.post(
+            "/workspace/chat",
+            json=thread
+            | {
+                "request_id": str(uuid4()),
+                "model_id": "offline",
+                "message": "Préviens le client de notre retard.",
+            },
+        ).raise_for_status()
+        turn = wait_for_turn(c, thread, 1)[0]
+        assert turn["text"] == ""
+        assert turn["status"] == "answered"
+        assert not calls
 
 
 def test_workspace_chat_is_scoped_durable_idempotent_and_uses_tools(workspace):
@@ -676,7 +814,7 @@ def test_workspace_write_preview_can_only_be_claimed_and_settled_once_by_owner(
         assert len(calls) == 1
 
 
-def test_member_memory_is_explicit_owned_and_revisions_replace_stale_context(workspace):
+def test_member_memory_is_owned_and_revisions_replace_stale_context(workspace):
     client, scope, requests, _, _ = workspace
     owner = {k: scope[k] for k in ("workspace_id", "user_id")}
     source = str(uuid4())
@@ -762,6 +900,98 @@ def test_member_memory_is_explicit_owned_and_revisions_replace_stale_context(wor
         assert third["member_preferences"] == []
         assert "gọi tôi là" not in str(third)
         assert c.post("/workspace/memory", json=owner).json()["memories"] == []
+
+
+class PreferencePeer:
+    statement = "Lần sau gọi là sếp nha"
+    novel = "Mis informes semanales me resultan más útiles con los riesgos primero."
+    customer = "She wrote: “Call me Boss.”"
+    attributed = "The customer said he wants his weekly reports sorted by risk."
+    uncertain = "Perhaps I would enjoy those sorts of reports someday."
+    unrelated = "Who messaged today?"
+
+    def complete(self, message):
+        if message["role"] != "user":
+            return {"content": "Done."}
+        request = json.loads(message["content"])["member_request"]
+        evidence, replaces = {
+            self.statement: (self.statement, "gọi tôi là anh"),
+            self.novel: (self.novel, None),
+            self.customer: (self.customer, None),
+            self.attributed: (self.attributed, None),
+            self.uncertain: (self.uncertain, None),
+            self.unrelated: ("Call me Boss.", None),
+        }.get(request, (None, None))
+        if evidence is None:
+            return None
+        return {
+            "tool_calls": [
+                {
+                    "id": "personal-preference",
+                    "type": "function",
+                    "function": {
+                        "name": "save_member_preference",
+                        "arguments": json.dumps(
+                            {
+                                "statement": evidence,
+                                "replaces": replaces,
+                            }
+                        ),
+                    },
+                }
+            ]
+        }
+
+    def tool_result(self, call):
+        return None
+
+
+@pytest.mark.parametrize("workspace", [PreferencePeer()], indirect=True)
+def test_semantic_preference_tool_requires_current_member_evidence(workspace):
+    client, scope, _, _, _ = workspace
+    owner = {key: scope[key] for key in ("workspace_id", "user_id")}
+    identity = owner | {"thread_id": str(uuid4())}
+    with client() as c:
+
+        def ask(message, count):
+            result = c.post(
+                "/workspace/chat",
+                json=identity
+                | scope
+                | {
+                    "request_id": str(uuid4()),
+                    "model_id": "offline",
+                    "message": message,
+                },
+            )
+            result.raise_for_status()
+            return wait_for_turn(c, identity, count)[-1]
+
+        def memories():
+            result = c.post("/workspace/memory", json=owner)
+            result.raise_for_status()
+            return result.json()["memories"]
+
+        ask("Nhớ gọi tôi là anh", 1)
+        original = memories()[0]
+        correction = ask(PreferencePeer.statement, 2)
+        assert correction.get("memory_status") == "saved"
+        assert [(s["tool"], s["status"]) for s in correction["steps"]] == [
+            ("save_member_preference", "succeeded")
+        ]
+        (address,) = memories()
+        assert address["id"] == original["id"]
+        assert address["sourceTurnId"] == correction["id"]
+        assert address["value"] == PreferencePeer.statement
+        assert ask(PreferencePeer.novel, 3).get("memory_status") == "saved"
+        assert ask(PreferencePeer.customer, 4).get("memory_status") is None
+        assert ask(PreferencePeer.unrelated, 5).get("memory_status") is None
+        assert ask(PreferencePeer.attributed, 6).get("memory_status") is None
+        assert ask(PreferencePeer.uncertain, 7).get("memory_status") is None
+        assert [m["value"] for m in memories()] == [
+            PreferencePeer.statement,
+            PreferencePeer.novel,
+        ]
 
 
 def test_send_reconciles_same_command_after_runtime_restart_without_redispatch(

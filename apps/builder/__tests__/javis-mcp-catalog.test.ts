@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import {
+  ensurePublicCatalog,
   getJavisMcpMutationOperationId,
   isJavisMcpMutationInputAllowed,
   isJavisMcpRouteAllowed,
@@ -53,8 +54,8 @@ describe("Javis MCP delegation catalog", () => {
   })
 
   test.each([
-    ["DELETE", "/v1/tags/{id}"],
-    ["PUT", "/v1/working-hours/{id}/members"],
+    ["DELETE", "/v1/connections/{id}"],
+    ["PUT", "/v1/workspace/settings"],
     ["GET", "/v1/workspace/tokens"],
     ["GET", "/v1/analytics/inbound-contacts-by-channel?workspaceId=2"],
     ["GET", "/v1/tags/123"],
@@ -134,4 +135,72 @@ describe("Javis MCP delegation catalog", () => {
       false,
     )
   })
+})
+
+test("allows attaching one tag to an exact contact ID only", () => {
+  expect(
+    matchJavisMcpRoute("POST", "/v1/contacts/{identifier}/tags")?.operationId,
+  ).toBe("contacts.addTags")
+  expect(
+    matchJavisMcpRoute("GET", "/v1/contacts/{identifier}/tags")?.tool,
+  ).toBe("contacts_list_tags")
+  expect(
+    isJavisMcpMutationInputAllowed("contacts_add_tags", {
+      identifier: "id:21",
+      tagIds: ["22"],
+    }),
+  ).toBe(true)
+  for (const args of [
+    { identifier: "email:private@example.org", tagIds: ["22"] },
+    { identifier: "id:21", tagIds: ["22", "23"] },
+    { identifier: "id:21", tagIds: ["x"] },
+    { identifier: "id:21", tagIds: ["22"], name: "VIP" },
+  ]) {
+    expect(isJavisMcpMutationInputAllowed("contacts_add_tags", args)).toBe(
+      false,
+    )
+  }
+})
+
+const catalog = vi.hoisted(() => ({ load: vi.fn() }))
+vi.mock("@/features/agentos/lib/public-mcp-catalog.server", () => ({
+  loadWorkspaceMcpCatalog: catalog.load,
+}))
+
+test("coalesces concurrent discovery, retries after a load failure and preserves specialized permission checks", async () => {
+  catalog.load.mockRejectedValueOnce(new Error("temporary spec failure"))
+  await expect(ensurePublicCatalog()).rejects.toThrow("temporary spec failure")
+  catalog.load.mockResolvedValueOnce([
+    {
+      method: "POST",
+      path: "/v1/tags",
+      operationId: "tags.create",
+      tool: "tags_create",
+      access: "manage",
+      scopes: ["contacts"],
+      fields: ["name", "arbitrary"],
+      required: ["name"],
+    },
+    {
+      method: "GET",
+      path: "/v1/generated-resource",
+      operationId: "generatedResource.list",
+      tool: "generated_resource_list",
+      access: "read",
+      scopes: ["analytics"],
+      fields: [],
+      required: [],
+    },
+  ])
+  await Promise.all([ensurePublicCatalog(), ensurePublicCatalog()])
+  expect(catalog.load).toHaveBeenCalledTimes(2)
+  expect(matchJavisMcpRoute("GET", "/v1/generated-resource")?.tool).toBe(
+    "generated_resource_list",
+  )
+  expect(
+    isJavisMcpMutationInputAllowed("tags_create", {
+      name: "VIP",
+      arbitrary: "x",
+    }),
+  ).toBe(false)
 })

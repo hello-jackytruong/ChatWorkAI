@@ -1,5 +1,5 @@
 import type { JavisMcpGroup } from "@chatbotx.io/database/partials"
-import { allowedMcpOperations } from "./mcp-catalog"
+import { getJavisMcpTool, isCatalogOperation } from "./mcp-catalog"
 
 // A write permission includes the small set of reads needed to verify its target.
 export function allowsJavisMcpTool(groups: JavisMcpGroup[], tool: string) {
@@ -12,7 +12,25 @@ export function allowsJavisMcpTool(groups: JavisMcpGroup[], tool: string) {
   if (tool === "messages_create") {
     return groups.includes("send")
   }
-  if (tool === "tags_create" || tool === "tags_update") {
+  const route = getJavisMcpTool(tool)
+  if (!route) {
+    return false
+  }
+  if (
+    route.scopes.some((scope) =>
+      groups.some((group) => group === `api_${scope}`),
+    )
+  ) {
+    return true
+  }
+  if (isCatalogOperation(tool)) {
+    return false
+  }
+  if (
+    tool === "tags_create" ||
+    tool === "tags_update" ||
+    tool === "contacts_add_tags"
+  ) {
     return groups.includes("crm")
   }
   if (
@@ -22,21 +40,24 @@ export function allowsJavisMcpTool(groups: JavisMcpGroup[], tool: string) {
   ) {
     return groups.includes("settings")
   }
-  if (
-    !allowedMcpOperations.some(
-      (route) => route.tool === tool && route.access === "read",
-    )
-  ) {
+  if (route.access !== "read") {
     return false
   }
   if (groups.includes("read")) {
     return true
   }
-  if (tool === "tags_get" || tool === "tags_list") {
+  if (
+    tool === "tags_get" ||
+    tool === "tags_list" ||
+    tool === "contacts_list_tags"
+  ) {
     return groups.includes("crm")
   }
   if (tool.startsWith("working_hours_") || tool === "workspace_settings_get") {
     return groups.includes("settings")
   }
-  return groups.includes("send") && tool === "contacts_list"
+  return (
+    (groups.includes("send") || groups.includes("crm")) &&
+    tool === "contacts_list"
+  )
 }

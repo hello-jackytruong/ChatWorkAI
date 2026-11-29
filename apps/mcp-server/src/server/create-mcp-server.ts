@@ -111,6 +111,7 @@ export const createMcpServer = (
     // `search_tools` is read-only discovery over the cached tool list — it
     // needs no workspace token, unlike `call_tool` and every regular tool.
     if (name === "search_tools") {
+      await refreshOpenApiSpecIfStale()
       return handleSearchTools(toolArgs)
     }
 
@@ -123,6 +124,7 @@ export const createMcpServer = (
       return errorResult(NO_CREDENTIAL_MESSAGE)
     }
 
+    await refreshOpenApiSpecIfStale()
     if (name === "call_tool") {
       return await handleCallTool(toolArgs, credentials)
     }

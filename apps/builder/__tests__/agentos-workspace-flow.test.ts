@@ -8,6 +8,7 @@ import { POST as grant } from "@/app/api/internal/agentos/mcp-credential/route"
 import { POST as credential } from "@/app/api/internal/agentos/model-credential/route"
 import { POST as callback } from "@/app/api/internal/agentos/workspace-tools/route"
 import { resolveJavisMcpPrincipal } from "@/features/agentos/lib/javis-mcp-principal"
+import { projectWorkspaceMcpCatalog } from "@/features/agentos/lib/public-mcp-projection"
 import { approveWorkspaceMcpWrite } from "@/features/agentos/lib/workspace-mcp-approval"
 import { runWorkspaceAssistant } from "@/features/agentos/lib/workspace-operation"
 
@@ -21,6 +22,7 @@ const fixture = vi.hoisted(() => ({
   },
   actor: { userId: "local-member", isSupportSession: false },
   state: "pending",
+  groups: ["read", "send"],
   commandId: "",
 }))
 vi.mock("@/env", () => ({ env: fixture.config }))
@@ -51,7 +53,7 @@ vi.mock("@chatbotx.io/business", () => ({
       id: "41",
       name: "Local",
       models: [{ provider: "openai", model: "gpt-4o-mini" }],
-      javisMcpGroups: ["read", "send"],
+      javisMcpGroups: fixture.groups,
     }),
   },
   integrationOpenAIService: {
@@ -116,8 +118,19 @@ const routes = new Map([
 const runtimePortPattern = /workspace_port=(\d+)/
 const sendPath = "/v1/conversations/{conversationId}/messages"
 const messageText = "Local test delivery"
+const stockRoute = "/v1/inventory-bins"
+const stockTool = "inventory_bins_list"
+const stockQuestion = "List inventory bins for this workspace."
 const spec = {
   paths: {
+    [stockRoute]: {
+      get: {
+        operationId: "inventoryBins.list",
+        summary: "List inventory bins",
+        tags: ["Inventory bins"],
+        "x-mcp": { scope: "ecommerce", readOnlyHint: true, hitlPolicy: "none" },
+      },
+    },
     [sendPath]: {
       post: {
         operationId: "messages.create",
@@ -181,10 +194,54 @@ function completion(first: boolean) {
   }
 }
 
+function stockCompletion(messages: { role: string; content: unknown }[]) {
+  const count = messages.filter((message) => message.role === "tool").length
+  const step =
+    count === 0
+      ? { name: "search_tools", arguments: { query: "list inventory bins" } }
+      : {
+          name: "call_tool",
+          arguments: { operation: stockTool, arguments: {} },
+        }
+  const tool = count < 2
+  return {
+    id: "offline",
+    object: "chat.completion",
+    created: 1,
+    model: "gpt-4o-mini",
+    choices: [
+      {
+        index: 0,
+        finish_reason: tool ? "tool_calls" : "stop",
+        message: tool
+          ? {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: `inventory-${count}`,
+                  type: "function",
+                  function: {
+                    name: step.name,
+                    arguments: JSON.stringify(step.arguments),
+                  },
+                },
+              ],
+            }
+          : {
+              role: "assistant",
+              content: "I checked the available inventory bins.",
+            },
+      },
+    ],
+  }
+}
+
 test.skipIf(process.env.AGENTOS_LOCAL_WORKSPACE_E2E !== "1")(
-  "a workspace chat sends once through MCP and waits for a matching channel acknowledgement",
+  "workspace chat verifies a channel receipt and discovers a new scoped public API through MCP",
   async () => {
     let sent = 0
+    let inventoryReads = 0
     const failures: string[] = []
     const upstream = await listen(async (req, res) => {
       try {
@@ -212,21 +269,42 @@ test.skipIf(process.env.AGENTOS_LOCAL_WORKSPACE_E2E !== "1")(
           res.end(await reply.text())
         } else if (path === "/v1/chat/completions") {
           res.end(
-            JSON.stringify(completion(data.messages.at(-1).role !== "tool")),
+            JSON.stringify(
+              JSON.stringify(data.messages).includes(stockQuestion)
+                ? stockCompletion(data.messages)
+                : completion(data.messages.at(-1).role !== "tool"),
+            ),
           )
+        } else if (path === "/api/public-spec.json?view=javis") {
+          res.end(JSON.stringify(projectWorkspaceMcpCatalog(spec)))
         } else if (path === "/api/public-spec.json") {
           res.end(JSON.stringify(spec))
         } else {
           const introspect = path === "/api/v1/token"
-          const input = introspect ? {} : { ...data, conversationId: "23" }
+          const stock = path === `/api${stockRoute}`
+          const input =
+            introspect || stock ? {} : { ...data, conversationId: "23" }
+          let contractPath = sendPath
+          if (introspect) {
+            contractPath = "/v1/token"
+          }
+          if (stock) {
+            contractPath = stockRoute
+          }
           const principal = await resolveJavisMcpPrincipal({
             token: (req.headers.authorization ?? "").slice(7),
             requestedWorkspaceId: String(req.headers["x-workspace-id"]),
             method: req.method,
-            path: introspect ? "/v1/token" : sendPath,
+            path: contractPath,
             input,
           })
-          if (introspect) {
+          if (stock) {
+            expect(principal.apiToken.scopes).toEqual(["ecommerce"])
+            inventoryReads++
+            res.end(
+              JSON.stringify({ data: [{ id: "12", name: "North warehouse" }] }),
+            )
+          } else if (introspect) {
             res.end(
               JSON.stringify({ ...principal.apiToken, workspaceId: "11" }),
             )
@@ -256,6 +334,7 @@ test.skipIf(process.env.AGENTOS_LOCAL_WORKSPACE_E2E !== "1")(
         res.end("{}")
       }
     })
+    vi.stubEnv("PORT", new URL(upstream.url).port)
     vi.stubEnv("CHATBOTX_API_URL", `${upstream.url}/api`)
     vi.stubEnv("CHATBOTX_MCP_MESSAGES_PATH", "/mcp/messages")
     vi.stubEnv("CHATBOTX_API_KEY", "")
@@ -370,6 +449,47 @@ test.skipIf(process.env.AGENTOS_LOCAL_WORKSPACE_E2E !== "1")(
       const finished = await wait("succeeded")
       expect(JSON.stringify(finished.steps)).toContain("provider-ack-90")
       expect(sent).toBe(1)
+      for (const enabled of [true, false]) {
+        fixture.groups = enabled ? ["api_ecommerce"] : ["read"]
+        const scope = { workspaceId: "11", threadId: crypto.randomUUID() }
+        await runWorkspaceAssistant(
+          {
+            ...scope,
+            action: "chat",
+            message: stockQuestion,
+            agentId: "41",
+            requestId: crypto.randomUUID(),
+          },
+          fixture.actor,
+        )
+        const finishedRead = await vi.waitFor(
+          async () => {
+            const history = await runWorkspaceAssistant(
+              { ...scope, action: "history" },
+              fixture.actor,
+            )
+            const turn = history.turns?.[0]
+            expect(
+              turn?.status,
+              JSON.stringify({ turn, failures, log: log.slice(-900) }),
+            ).toBe("answered")
+            return turn
+          },
+          { timeout: 16_000, interval: 250 },
+        )
+        const trace = finishedRead?.steps ?? []
+        const discovery = trace.find((step) => step.tool === "search_tools")
+        expect(discovery?.status).toBe("succeeded")
+        expect(JSON.stringify(discovery?.result).includes(stockTool)).toBe(
+          enabled,
+        )
+        expect(
+          trace.some(
+            (step) => step.tool === stockTool && step.status === "succeeded",
+          ),
+        ).toBe(enabled)
+        expect(inventoryReads).toBe(1)
+      }
       expect(failures).toEqual([])
     } finally {
       if (child && child.exitCode === null) {
