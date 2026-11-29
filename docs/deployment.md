@@ -77,6 +77,8 @@ Generate separate strong secrets. `ENCRYPTION_KEY` is 32 random bytes encoded as
 64 hex characters. Preserve the existing encryption key and database credentials
 when adopting an installation; URI-encode passwords in `DATABASE_URL`.
 
+PRs into `dev` that touch the paths listed in the [AgentOS integration workflow](../.github/workflows/agentos-test.yml) run the same PostgreSQL, MCP and runtime-image tests used by the deployment gate.
+
 ### What each workflow run does
 
 1. Runs CI, exercises the locked AgentOS runtime against a disposable PostgreSQL

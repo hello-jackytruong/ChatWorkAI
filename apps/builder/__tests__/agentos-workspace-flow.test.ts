@@ -424,13 +424,17 @@ test.skipIf(process.env.AGENTOS_LOCAL_WORKSPACE_E2E !== "1")(
               turn.steps?.[0]?.status,
               JSON.stringify({ turn, failures, log: log.slice(-900) }),
             ).toBe(status)
+            if (status === "pending") {
+              // The tool can persist its proposal before the model finishes the turn.
+              expect(turn.status).toBe("answered")
+              expect(turn.model_calls).toBe(2)
+            }
             return turn
           },
           { timeout: 16_000, interval: 250 },
         )
       const pending = await wait("pending")
       expect(pending.text).not.toContain("I have sent")
-      expect(pending.model_calls).toBe(2)
       expect(sent).toBe(0)
       const stepId = pending.steps?.[0]?.id
       if (!stepId) {

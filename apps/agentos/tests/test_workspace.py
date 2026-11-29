@@ -580,6 +580,32 @@ def test_pending_workspace_turn_recovers_without_browser_poll_and_limits_repeat(
         assert "already been attempted" in str(requests[-1]["messages"])
 
 
+def wait_for_worker_interruption(engine, job_id):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with engine.connect() as conn:
+            err = conn.scalar(
+                text("SELECT error FROM agno.agno_jobs WHERE id=:id"),
+                {"id": job_id},
+            )
+        if err == "interrupted by worker shutdown":
+            return
+        time.sleep(0.1)
+    pytest.fail("Agno did not record the worker interruption")
+
+
+def expire_worker_lock_grace(engine, job_id):
+    # Age the completion timestamp beyond Agno's lock grace to avoid a long
+    # real-time wait while still testing a genuine queue cancellation/requeue.
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE agno.agno_jobs SET completed_at=completed_at-3600 WHERE id=:id"
+            ),
+            {"id": job_id},
+        )
+
+
 def test_interrupted_read_reuses_completed_tool_once_after_native_grace(workspace):
     client, scope, _requests, calls, engine = workspace
     identity = scope | {"thread_id": str(uuid4())}
@@ -591,30 +617,12 @@ def test_interrupted_read_reuses_completed_tool_once_after_native_grace(workspac
     with client() as c:
         initial = c.post("/workspace/chat", json=payload).json()["turns"][0]
         assert initial["agentos_run_id"]
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            with engine.connect() as conn:
-                err = conn.scalar(
-                    text("SELECT error FROM agno.agno_jobs WHERE id=:id"),
-                    {"id": initial["agentos_run_id"]},
-                )
-            if err == "interrupted by worker shutdown":
-                break
-            time.sleep(0.1)
-        assert err == "interrupted by worker shutdown"
+        wait_for_worker_interruption(engine, initial["agentos_run_id"])
         pending = c.post("/workspace/history", json=identity).json()["turns"][0]
         assert pending["status"] == "thinking", "do not bypass native requeue grace"
         assert pending["steps"][0]["result"] == {"count": 42}
 
-    # Age the completion timestamp beyond Agno's lock grace to avoid a long
-    # real-time wait while still testing a genuine queue cancellation/requeue.
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "UPDATE agno.agno_jobs SET completed_at=completed_at-3600 WHERE id=:id"
-            ),
-            {"id": initial["agentos_run_id"]},
-        )
+    expire_worker_lock_grace(engine, initial["agentos_run_id"])
     with client() as c:
         recovered = wait_for_turn(c, identity, 1)[0]
         assert recovered["status"] == "answered"
