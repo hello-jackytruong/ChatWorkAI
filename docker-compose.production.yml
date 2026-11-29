@@ -167,6 +167,7 @@ services:
       AGENTOS_WORKSPACE_IDS: ${AGENTOS_WORKSPACE_IDS:-}
       AGENTOS_INTERNAL_SECRET: ${CHATWORK_DERIVED_AGENTOS_INTERNAL_SECRET:-}
       AGENTOS_BUILDER_URL: http://builder:3000
+      AGENTOS_MCP_URL: http://mcp:3333/mcp/messages
     healthcheck:
       test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:7777/readyz", timeout=5).close()']
       interval: 10s

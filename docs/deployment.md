@@ -252,8 +252,10 @@ this R2 configuration.
 The public Nginx virtual hosts are managed on the Ubuntu host. For each public
 server block that proxies to Builder, including a catch-all host if present,
 install the release's callback denial snippet and include it inside that block.
-The exact location returns HTTP 404 before proxying. The internal Compose call
-goes directly to `builder:3000`.
+The snippet returns HTTP 404 for the model credential, MCP credential and
+workspace-tools callbacks before proxying. If the include was installed for the Inbox pilot,
+refresh the snippet from the release and keep the existing include.
+Internal Compose calls go directly to `builder:3000`.
 
 ```sh
 sudo install -m 0644 /opt/chatworkai/repo/scripts/deployment/nginx-agentos-callback.conf /etc/nginx/snippets/chatworkai-agentos-callback.conf
@@ -275,9 +277,11 @@ the proxy preserves the public host. For a canary, send an empty POST through
 each public origin and verify HTTP 404. The request uses no credentials.
 
 ```sh
-curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
-  --header 'Content-Type: application/json' --data '{}' \
-  'https://<public-host>/api/internal/agentos/model-credential'
+for route in model-credential mcp-credential workspace-tools; do
+  curl --silent --show-error --output /dev/null --write-out "$route %{http_code}\n" \
+    --header 'Content-Type: application/json' --data '{}' \
+    "https://<public-host>/api/internal/agentos/$route"
+done
 ```
 
 After activating a release, deployment runs the public MCP smoke from the
@@ -294,8 +298,10 @@ release enables the private `agentos` Compose profile when its production dotenv
 contains a nonempty `AGENTOS_WORKSPACE_IDS`. Enter the internal workspace IDs as
 a comma-separated list. This is the only pilot setting in the production dotenv.
 
-Select the model and configure its provider credential through the existing
-Builder UI. Edit the member-visible introduction on the AI agent. AgentOS
+Configure the workspace OpenAI connection in Builder. The Javis page uses
+the default AI agent if it has a native OpenAI model, or the oldest configured
+agent with a native OpenAI model. Its prompt and introduction come from the AI agent.
+AgentOS
 requests credentials for the selected model from Builder through the private
 `POST /api/internal/agentos/model-credential` callback at `http://builder:3000`.
 The normal ChatWork application database migration adds nullable `AIAgent.introduction` and `AIAgent.javisCanSend` with a database default of false. Existing agents start with Javis sending disabled.
@@ -317,13 +323,20 @@ grants to ChatWork business tables. The role has a ten-connection limit. An
 unrelated role or database using the reserved name aborts provisioning. The
 runtime's readiness check must pass before the candidate Builder starts.
 
+AgentOS connects directly to the existing ChatWork MCP service at
+`http://mcp:3333/mcp/messages`. Builder issues a short-lived credential for
+the workspace member's read operations. Before each API call, Builder
+checks the member, workspace, agent and operation again. Only Builder can
+sign these credentials. The internal messages tool handles date-range
+retrieval, which the existing MCP message operation does not expose.
+
 After all candidate services pass readiness, the deploy runs a callback probe
 from inside AgentOS before updating the active release pointer. The private
-Builder route must return HTTP 401 for an unauthenticated empty JSON request
+Builder routes must return HTTP 401 for an unauthenticated empty JSON request
 and HTTP 400 for the same request with the service bearer. Both responses occur
 before any provider lookup or model call. A bad response or connection failure
-enters the existing activation rollback. Builder also sends the empty POST to
-the public `APP_URL` and requires HTTP 404. The release log records the status
+enters the existing activation rollback. Builder also sends the empty POSTs to
+the public `APP_URL` and requires HTTP 404 on both routes. The release log records the status
 checks. To repeat the probe on an enabled release, run the host command below.
 
 ```sh
@@ -362,13 +375,25 @@ The check builds the runtime image, provisions an ephemeral PostgreSQL 18
 database and exercises the Builder chat, approval, result and rejection paths.
 A local model and a counted channel sender supply deterministic responses.
 
-For a live canary, open a direct conversation in Inbox as a workspace owner
-or a member with workspace admin rights, open **Javis**, and select an agent
-and inbox. Ask a question and open its source. In a connected Zalo Account
-test conversation, request a draft and verify its exact recipient and text
-before approving. Match the recorded receipt to the test channel. A queued
-operation or an unknown outcome needs reconciliation. Use the work ID, Agno
-run ID and sender command ID (`agentos-<work ID>`) to investigate. The pilot
-stores conversation excerpts, prompts and receipts in its dedicated database
-and backups. Apply the workspace's data retention policy when selecting pilot
-data.
+For a live canary, sign in as a workspace owner or administrator and open
+**Javis** from the workspace sidebar. Ask for the number of contacts who sent
+messages today by channel. Check the date range and channel counts against
+known inbound data. Ask who is still waiting for a human reply, then reload
+the page and verify the thread, work status and tool results are still present.
+Sending a question starts the work immediately. Javis can prepare changes
+for tags, working-hours schedules and selected workspace settings using
+the existing MCP tools. The workspace member reviews and confirms the
+proposal in chat. Builder claims the proposal once, rechecks the saved state
+for updates and uses a grant scoped to the approved operation. If the outcome
+is uncertain, check the resource in ChatWork before submitting another change.
+The current working-hours update endpoint replaces interval arrays. Javis
+checks the saved schedule before calling it. A concurrent change in the
+interval between the check and the write can still be overwritten.
+The Inbox launcher and its actions for starting legacy runs and
+approving a customer send are retired. For earlier dispatches with uncertain
+outcomes, use the existing work ID, Agno run ID and channel command ID to
+reconcile against channel records.
+
+The AgentOS database and its backups store Javis threads, tool results, and
+earlier Inbox pilot records. Apply the workspace's retention policy to these
+records and their backups.
