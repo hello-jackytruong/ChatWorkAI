@@ -993,7 +993,7 @@ it("explains a direct timeout and an empty group catch-up in separate status blo
     host,
     "The history request timed out before the next page could be accepted.",
   )
-  const blocks = [...host.querySelectorAll("[role=status]")]
+  const blocks = Array.from(host.querySelectorAll("[role=status]"))
   const direct = blocks.find((block) =>
     block.textContent?.includes("Direct message history"),
   )

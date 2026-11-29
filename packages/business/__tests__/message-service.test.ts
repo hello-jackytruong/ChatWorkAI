@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest"
 const mocks = vi.hoisted(() => {
   const repo = {
     createWithAttachments: vi.fn(),
+    createWithStableIdentity: vi.fn(),
     updateContentAttributes: vi.fn(),
     updateZaloSendAttemptEvidence: vi.fn(),
     bulkCreateAttachments: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock("@chatbotx.io/redis", () => ({
 // wired in as a class field (module-scope import), not because any test here
 // exercises it — this file only covers the pre-existing read/delete methods.
 vi.mock("../src/message/create-outgoing", () => ({ createOutgoing: vi.fn() }))
+vi.mock("../src/message/resend-outgoing", () => ({ resendOutgoing: vi.fn() }))
 vi.mock("../src/zalo-account-media/service", () => ({
   zaloAccountMediaService: { bindMessageAliases: vi.fn() },
 }))
@@ -119,6 +121,47 @@ const { messageService } = await import("../src/message/service")
 describe("messageService", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  test("reuses a stable delivery row across worker retries", async () => {
+    const identity = {
+      id: "message-1",
+      workspaceId: "workspace-1",
+      conversationId: "conversation-1",
+      contactInboxId: "inbox-1",
+      createdAt: new Date("2026-01-01"),
+    }
+    const input = {
+      ...identity,
+      text: "A scoped group reply",
+    } as Parameters<typeof messageService.createWithStableIdentity>[0]
+    const row = { ...input, attachments: [] }
+    mocks.repo.findById.mockResolvedValueOnce(null).mockResolvedValueOnce(row)
+    mocks.repo.createWithStableIdentity.mockResolvedValueOnce({
+      result: row,
+      isNew: true,
+    })
+
+    await expect(
+      messageService.createWithStableIdentity(input),
+    ).resolves.toEqual({
+      result: row,
+      isNew: true,
+    })
+    await expect(
+      messageService.createWithStableIdentity(input),
+    ).resolves.toEqual({
+      result: row,
+      isNew: false,
+    })
+    expect(mocks.repo.createWithStableIdentity).toHaveBeenCalledTimes(1)
+    expect(mocks.repo.findById).toHaveBeenLastCalledWith({
+      id: identity.id,
+      workspaceId: identity.workspaceId,
+      conversationId: identity.conversationId,
+      createdAt: identity.createdAt,
+      primaryAndFailOnError: true,
+    })
   })
 
   test("listLastMessages reads through the message repository and returns chronological order", async () => {
