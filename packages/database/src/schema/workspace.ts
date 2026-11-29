@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   boolean,
   index,
   integer,
@@ -17,6 +18,7 @@ import {
   sharedColumns,
   timestampConfig,
 } from "../partials/shared"
+import { aiAgentModel } from "./ai-agent"
 import { userModel } from "./auth-user"
 import { tenantModel } from "./enterprise/tenant"
 
@@ -38,6 +40,13 @@ export const workspaceModel = pgTable(
   {
     ...sharedColumns,
     name: text().notNull(),
+    javisAgentId: bigintAsString().references(
+      (): AnyPgColumn => aiAgentModel.id,
+      {
+        onDelete: "set null",
+        onUpdate: "cascade",
+      },
+    ),
     defaultReply: text(),
     defaultReplyFrequency: defaultReplyFrequency().notNull().default("allTime"),
     targetCountry: text(),
@@ -95,6 +104,7 @@ export const workspaceModel = pgTable(
       }),
   },
   (table) => [
+    index("Workspace_javisAgentId_idx").on(table.javisAgentId),
     index("Workspace_ownerId_idx").on(table.ownerId),
     index("Workspace_tenantId_idx").on(table.tenantId),
     index("Workspace_scheduledDeletionAt_idx").on(table.scheduledDeletionAt),

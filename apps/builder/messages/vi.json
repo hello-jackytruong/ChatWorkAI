@@ -1,12 +1,15 @@
 {
   "agentos": {
     "workspace": {
+      "selectAgent": "Chọn agent cho Javis",
+      "defaultAgent": "Mặc định · {name} · {model}",
+      "noAgent": "Chưa có AI Agent tương thích",
       "confirmChange": "Xem lại thay đổi trên workspace",
       "approveChange": "Xác nhận thay đổi",
       "applyingChange": "Đang áp dụng…",
       "changeFailed": "Thao tác thay đổi đã bị từ chối.",
       "changeUnknown": "Kiểm tra lịch sử công việc trước khi thử thay đổi này lần nữa.",
-      "modelSelection": "Javis dùng AI Agent mặc định nếu đã chọn model OpenAI trực tiếp. Nếu chưa, Javis dùng agent được tạo sớm nhất có model OpenAI trực tiếp.",
+      "modelSelection": "Chọn agent mặc định riêng cho Javis ở bên dưới. Nếu chưa gán, Javis dùng agent mặc định tương thích của workspace hoặc agent cũ nhất có model OpenAI phù hợp.",
       "totalContacts": "{count, number} khách",
       "contacts": "Số khách",
       "openSource": "Mở hội thoại nguồn",
@@ -987,6 +990,22 @@
     "user": "Người dùng"
   },
   "aiAgent": {
+    "routing": {
+      "title": "Phân công AI Agent",
+      "description": "Mặc định workspace áp dụng cho các hộp thư đã kết nối. Có thể chọn một agent riêng để tự động phản hồi cho từng hộp thư.",
+      "loading": "Đang tải cấu hình…",
+      "loadError": "Không tải được cấu hình agent.",
+      "saveError": "Không lưu được cấu hình agent.",
+      "workspaceDefault": "Mặc định cho tất cả hộp thư",
+      "unassigned": "Chưa đặt agent mặc định",
+      "javisDefault": "Agent mặc định cho Javis",
+      "javisFallback": "Dùng agent dự phòng của workspace",
+      "modelUnavailable": "Không có model OpenAI phù hợp",
+      "inbox": "Page hoặc tài khoản đã kết nối",
+      "selectInbox": "Chọn hộp thư",
+      "inboxAgent": "Agent cho hộp thư này",
+      "inherit": "Dùng mặc định workspace"
+    },
     "javisModel": "Mô hình Javis (OpenAI)",
     "allowJavisSend": "Cho phép Javis gửi sau khi được người dùng duyệt",
     "javisEnabled": "Mở Javis từ thanh bên của workspace.",

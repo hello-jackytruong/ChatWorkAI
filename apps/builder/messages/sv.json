@@ -1,6 +1,9 @@
 {
   "agentos": {
     "workspace": {
+      "selectAgent": "Choose the Javis agent",
+      "defaultAgent": "Default · {name} · {model}",
+      "noAgent": "No compatible AI agent",
       "confirmChange": "Review workspace change",
       "approveChange": "Confirm change",
       "applyingChange": "Applying change…",
@@ -947,6 +950,22 @@
     "adminActivityLogs": "Administratörsaktivitetslogg"
   },
   "aiAgent": {
+    "routing": {
+      "title": "Agent assignments",
+      "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",
+      "loading": "Loading assignments…",
+      "loadError": "Could not load agent assignments.",
+      "saveError": "Could not save the assignment.",
+      "workspaceDefault": "Default for all inboxes",
+      "unassigned": "No default agent",
+      "javisDefault": "Default for Javis",
+      "javisFallback": "Use workspace fallback",
+      "modelUnavailable": "OpenAI model unavailable",
+      "inbox": "Page or connected account",
+      "selectInbox": "Choose an inbox",
+      "inboxAgent": "Agent for this inbox",
+      "inherit": "Use workspace default"
+    },
     "javisModel": "Javis-modell (OpenAI)",
     "allowJavisSend": "Tillåt Javis att skicka efter mänskligt godkännande",
     "javisEnabled": "Öppna Javis från arbetsytans sidofält.",

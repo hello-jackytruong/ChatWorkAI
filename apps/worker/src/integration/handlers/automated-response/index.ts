@@ -196,7 +196,10 @@ export async function processAutomatedResponse(
   }
 
   try {
-    const aiAgent = await aiAgentService.findDefault(conversation.workspaceId)
+    const aiAgent = await aiAgentService.findForInbox(
+      conversation.workspaceId,
+      contactInbox.inboxId,
+    )
 
     if (!aiAgent) {
       const defaultReplyResult = await triggerDefaultReplyFlow({

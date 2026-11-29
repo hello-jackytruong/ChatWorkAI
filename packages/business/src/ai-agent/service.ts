@@ -10,8 +10,13 @@ import {
 import {
   type AIAgentActionRule,
   aiAgentActionRulesSchema,
+  getJavisModel,
 } from "@chatbotx.io/database/partials"
-import { aiAgentModel } from "@chatbotx.io/database/schema"
+import {
+  aiAgentModel,
+  inboxModel,
+  workspaceModel,
+} from "@chatbotx.io/database/schema"
 import type { AIAgentModel } from "@chatbotx.io/database/types"
 import {
   getPaginationWithDefaults,
@@ -412,6 +417,131 @@ class AiAgentService extends BaseService {
         tags: [this.getWorkspaceCacheTag(workspaceId)],
       },
     )
+  }
+
+  async findForInbox(workspaceId: string, inboxId: string | null | undefined) {
+    if (!inboxId) {
+      return this.findDefault(workspaceId)
+    }
+    const inbox = await db.query.inboxModel.findFirst({
+      where: { id: inboxId, workspaceId },
+      columns: { autoReplyAgentId: true },
+    })
+    if (inbox?.autoReplyAgentId) {
+      const configured = await this.findByIdForWorkspace({
+        workspaceId,
+        id: inbox.autoReplyAgentId,
+      })
+      if (configured) {
+        return configured
+      }
+    }
+    return this.findDefault(workspaceId)
+  }
+
+  async findJavisDefaultId(workspaceId: string) {
+    const workspace = await db.query.workspaceModel.findFirst({
+      where: { id: workspaceId },
+      columns: { javisAgentId: true },
+    })
+    return workspace?.javisAgentId ?? null
+  }
+
+  async listJavisAgents(workspaceId: string) {
+    const agents = await db.query.aiAgentModel.findMany({
+      where: { workspaceId },
+      columns: { id: true, name: true, models: true },
+      orderBy: { id: "asc" },
+    })
+    return agents.map(({ id, name, models }) => ({
+      id,
+      name,
+      javisModel: getJavisModel(models) ?? null,
+    }))
+  }
+
+  async getRouting(workspaceId: string) {
+    const [javisAgentId, defaultAgent, agents, inboxes] = await Promise.all([
+      this.findJavisDefaultId(workspaceId),
+      this.findDefault(workspaceId),
+      this.listJavisAgents(workspaceId),
+      db.query.inboxModel.findMany({
+        where: { workspaceId, status: "connected" },
+        columns: {
+          id: true,
+          channel: true,
+          name: true,
+          autoReplyAgentId: true,
+        },
+        orderBy: { name: "asc" },
+      }),
+    ])
+    return {
+      defaultAgentId: defaultAgent?.id ?? null,
+      javisAgentId,
+      agents,
+      inboxes,
+    }
+  }
+
+  async setRouting(
+    workspaceId: string,
+    input: {
+      target: "javis" | "default" | "inbox"
+      agentId?: string | null
+      inboxId?: string
+    },
+  ) {
+    if (input.target === "inbox" && !input.inboxId) {
+      throw validationException("inboxId", "An inbox is required.")
+    }
+    if (input.agentId) {
+      const agent = await this.findByIdForWorkspace({
+        workspaceId,
+        id: input.agentId,
+      })
+      if (!agent) {
+        throw notFoundException("AI agent not found")
+      }
+      if (input.target === "javis" && !getJavisModel(agent.models)) {
+        throw validationException(
+          "agentId",
+          "Javis requires a native OpenAI model.",
+        )
+      }
+    }
+    if (input.target === "default") {
+      const id = input.agentId ?? (await this.findDefault(workspaceId))?.id
+      if (id) {
+        await this.updateAIAgent(
+          { workspaceId, id },
+          { isDefault: Boolean(input.agentId) },
+        )
+      }
+      return this.getRouting(workspaceId)
+    }
+    if (input.target === "javis") {
+      await db
+        .update(workspaceModel)
+        .set({ javisAgentId: input.agentId ?? null })
+        .where(eq(workspaceModel.id, workspaceId))
+    } else if (input.inboxId) {
+      const [inbox] = await db
+        .update(inboxModel)
+        .set({ autoReplyAgentId: input.agentId ?? null })
+        .where(
+          and(
+            eq(inboxModel.id, input.inboxId),
+            eq(inboxModel.workspaceId, workspaceId),
+          ),
+        )
+        .returning({ id: inboxModel.id })
+      if (!inbox) {
+        throw notFoundException("Inbox not found")
+      }
+    }
+    await this.audit("update", "updated AI agent routing")
+    return this.getRouting(workspaceId)
   }
 
   async create(

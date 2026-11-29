@@ -211,7 +211,10 @@ export async function processHandoffReentry(
         return
       }
 
-      const aiAgent = await aiAgentService.findDefault(conversation.workspaceId)
+      const aiAgent = await aiAgentService.findForInbox(
+        conversation.workspaceId,
+        contactInbox.inboxId,
+      )
       if (!aiAgent) {
         await completeOutcome({
           ...attribution,

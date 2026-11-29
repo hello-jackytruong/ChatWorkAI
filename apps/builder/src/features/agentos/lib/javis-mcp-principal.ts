@@ -55,7 +55,7 @@ export async function resolveJavisMcpPrincipal(props: {
     workspaceId,
     userId,
   )
-  const agent = await resolveWorkspaceAgent(workspaceId)
+  const agent = await resolveWorkspaceAgent(workspaceId, grant.agent_id)
   const user = await userService.findById(userId)
   if (
     agent.id !== grant.agent_id ||

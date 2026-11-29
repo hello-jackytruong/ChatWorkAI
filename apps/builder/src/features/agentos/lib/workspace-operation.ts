@@ -1,3 +1,4 @@
+import { aiAgentService } from "@chatbotx.io/business"
 import { ORPCError } from "@orpc/server"
 import { env } from "@/env"
 import {
@@ -25,7 +26,9 @@ export async function runWorkspaceAssistant(
   const { action, workspaceId } = input
   const member = await authorizeWorkspaceAssistant(workspaceId, actor.userId)
   const agent =
-    action === "chat" ? await resolveWorkspaceAgent(workspaceId) : null
+    action === "chat"
+      ? await resolveWorkspaceAgent(workspaceId, input.agentId)
+      : null
   if (agent) {
     await requireWorkspaceOpenAIKey(workspaceId)
   }
@@ -47,6 +50,7 @@ export async function runWorkspaceAssistant(
         ...(action === "chat" &&
           agent && {
             agent_id: agent.id,
+            agent_name: agent.name,
             request_id: input.requestId,
             message: input.message,
             model_id: agent.modelId,
@@ -74,6 +78,23 @@ export async function runWorkspaceAssistant(
   )
   if (!result.success) {
     throw new ORPCError("BAD_GATEWAY")
+  }
+  if (action === "list") {
+    const [agents, preferred, fallback] = await Promise.all([
+      aiAgentService.listJavisAgents(workspaceId),
+      aiAgentService.findJavisDefaultId(workspaceId),
+      aiAgentService.findDefault(workspaceId),
+    ])
+    const compatible = agents.filter((entry) => entry.javisModel)
+    return {
+      ...result.data,
+      agents: compatible,
+      defaultAgentId:
+        compatible.find((entry) => entry.id === preferred)?.id ??
+        compatible.find((entry) => entry.id === fallback?.id)?.id ??
+        compatible[0]?.id ??
+        null,
+    }
   }
   return result.data
 }

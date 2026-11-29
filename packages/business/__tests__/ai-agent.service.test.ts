@@ -12,6 +12,7 @@ const {
   mockFindActiveFlow,
   mockFindCustomFields,
   mockFindFirst,
+  mockFindInbox,
   mockFindMany,
   mockFindMembers,
   mockFindTags,
@@ -60,6 +61,7 @@ const {
     mockFindActiveFlow: vi.fn(),
     mockFindCustomFields: vi.fn(async () => []),
     mockFindFirst: dbClient.query.aiAgentModel.findFirst,
+    mockFindInbox: vi.fn(),
     mockFindMany: dbClient.query.aiAgentModel.findMany,
     mockFindMembers: vi.fn(),
     mockFindTags: vi.fn(async () => []),
@@ -85,6 +87,7 @@ vi.mock("@chatbotx.io/database/client", () => ({
     delete: mockDelete,
     insert: mockInsert,
     query: {
+      inboxModel: { findFirst: mockFindInbox },
       aiAgentModel: {
         findFirst: mockFindFirst,
         findMany: mockFindMany,
@@ -225,6 +228,44 @@ describe("aiAgentService.findDefault", () => {
     await expect(
       aiAgentService.findDefault(workspaceId),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe("AI agent assignments", () => {
+  test("an assigned inbox uses its own workspace-scoped agent before the default", async () => {
+    mockFindInbox.mockResolvedValueOnce({ autoReplyAgentId: aiAgent.id })
+    await expect(
+      aiAgentService.findForInbox(workspaceId, "page-1"),
+    ).resolves.toBe(aiAgent)
+    expect(mockFindInbox).toHaveBeenCalledWith({
+      where: { id: "page-1", workspaceId },
+      columns: { autoReplyAgentId: true },
+    })
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      where: { id: aiAgent.id, workspaceId },
+    })
+    expect(mockWithCache).not.toHaveBeenCalled()
+  })
+
+  test("an inbox without an assignment uses the workspace default", async () => {
+    mockFindInbox.mockResolvedValueOnce({ autoReplyAgentId: null })
+    await expect(
+      aiAgentService.findForInbox(workspaceId, "zalo-1"),
+    ).resolves.toBe(aiAgent)
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      where: { isDefault: true, workspaceId },
+    })
+  })
+
+  test("a foreign agent cannot be assigned to Javis", async () => {
+    mockFindFirst.mockResolvedValueOnce(undefined)
+    await expect(
+      aiAgentService.setRouting(workspaceId, {
+        target: "javis",
+        agentId: "foreign",
+      }),
+    ).rejects.toThrow("AI agent not found")
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 

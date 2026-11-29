@@ -19,7 +19,7 @@ vi.mock("@chatbotx.io/automated-response", () => ({
   automatedResponseService: { enqueue: mocks.automatedResponseEnqueue },
 }))
 vi.mock("@chatbotx.io/business", () => ({
-  aiAgentService: { findDefault: mocks.aiAgentFindDefault },
+  aiAgentService: { findForInbox: mocks.aiAgentFindDefault },
   conversationService: { findBy: mocks.conversationFindBy },
   workspaceService: {
     findById: mocks.workspaceFindById,
