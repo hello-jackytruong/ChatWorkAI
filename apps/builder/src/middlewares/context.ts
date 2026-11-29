@@ -48,6 +48,7 @@ export type BaseContext = ResponseHeadersPluginContext & {
    */
   apiCredentialId?: string
   /** Trusted, one-time approval key for a Javis mutation. */
+  approvedRecipientVersion?: string
   approvedIdempotencyKey?: string
 }
 

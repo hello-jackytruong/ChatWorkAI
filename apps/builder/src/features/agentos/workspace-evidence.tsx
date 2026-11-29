@@ -16,6 +16,21 @@ const channelCounts = z.object({
 const contactCount = z.object({ count: z.number().int().nonnegative() })
 const conversationId = z.string().regex(/^\d+$/)
 const conversationResult = z.object({ conversationId })
+const messageResults = z.object({
+  timezone: z.string().optional(),
+  messages: z.array(
+    z.object({
+      conversationId,
+      messageId: z.string().regex(/^\d+$/).optional(),
+      createdAt: z.iso.datetime({ offset: true }).optional(),
+    }),
+  ),
+})
+export function hasMessageSources(result: unknown) {
+  const parsed = messageResults.safeParse(result)
+  return parsed.success && parsed.data.messages.length > 0
+}
+
 const waitingResult = z.object({
   conversations: z.array(
     z.object({ id: conversationId, name: z.string().nullish() }),
@@ -104,6 +119,40 @@ export function JavisEvidence({
         </ul>
       )
     }
+  }
+
+  const sources = messageResults.safeParse(result)
+  if (sources.success && sources.data.messages.length) {
+    return (
+      <ul className="mt-1 max-h-48 overflow-auto">
+        {sources.data.messages.map((source) => (
+          <li key={source.messageId ?? source.conversationId}>
+            <Link
+              className="text-primary underline"
+              href={`${inbox}?conversationId=${source.conversationId}`}
+            >
+              {t("agentos.workspace.openSource")} · {source.conversationId}
+            </Link>
+            {source.messageId && (
+              <span className="ms-2 font-mono text-xs">
+                #{source.messageId}
+              </span>
+            )}
+            {source.createdAt && (
+              <time className="ms-2" dateTime={source.createdAt}>
+                {sources.data.timezone
+                  ? format.dateTime(new Date(source.createdAt), {
+                      timeZone: sources.data.timezone,
+                      dateStyle: "short",
+                      timeStyle: "medium",
+                    })
+                  : source.createdAt}
+              </time>
+            )}
+          </li>
+        ))}
+      </ul>
+    )
   }
 
   if (tool === "list_contact_messages") {

@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Select the contact and their direct Zalo Account inbox, then ask Javis to prepare the message again.",
+      "waitingChannel": "Waiting for channel confirmation",
+      "threadId": "Chat ID",
+      "memory": "Memory",
+      "memoryEmpty": "No saved preferences yet.",
+      "memoryHint": "Send “/remember” followed by a preference to use it across your Javis chats in this workspace.",
+      "memorySaved": "Preference saved.",
+      "memoryTooLong": "Use 320 characters or fewer for a preference.",
+      "memoryFull": "Memory is full. Delete a preference to add another.",
+      "memorySource": "Source message",
+      "memoryError": "Could not load or update memory. Please try again.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Model requests: {models} · Tool steps: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "User"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Internal ChatWork MCP",
+      "read": "Read workspace data",
+      "crm": "Manage CRM tags",
+      "settings": "Manage workspace settings and working hours",
+      "send": "Send Inbox messages",
+      "off": "Disabled"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

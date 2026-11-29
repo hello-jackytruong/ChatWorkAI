@@ -13,8 +13,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
+from workspace_delivery import refresh_delivery
+from workspace_integrity import safe_unverified_reply
+from workspace_memory import MAX_PREFERENCE_LENGTH, change_preference, read_memory
 from workspace_storage import (
     scope_filters,
     start_turn,
@@ -44,8 +47,29 @@ class WorkspaceHistory(WorkspaceScope):
     thread_id: UUID
 
 
+class WorkspaceHistoryView(WorkspaceHistory):
+    source_turn_id: UUID | None = None
+
+
+class WorkspaceMemoryItem(WorkspaceScope):
+    memory_id: UUID
+
+
+class WorkspaceMemoryEdit(WorkspaceMemoryItem):
+    value: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_PREFERENCE_LENGTH
+        ),
+    ]
+
+
 class WorkspaceChat(WorkspaceHistory):
     agent_id: Id
+    mcp_operations: list[str] = Field(default_factory=list, max_length=256)
+    mcp_groups: list[Literal["read", "crm", "settings", "send"]] = Field(
+        default_factory=lambda: ["read", "crm", "settings"], max_length=4
+    )
     agent_name: str = Field("", max_length=256)
     request_id: UUID
     message: Annotated[
@@ -66,7 +90,7 @@ class WorkspaceWrite(WorkspaceHistory):
 
 
 class WorkspaceWriteSettlement(WorkspaceWrite):
-    status: Literal["succeeded", "failed", "unknown"]
+    status: Literal["succeeded", "queued", "failed", "unknown"]
     result: object | None = None
 
 
@@ -76,6 +100,21 @@ class WorkspaceRuntime:
         self.db = db
         self.workspace_ids = workspace_ids
 
+    def record_model_call(self, turn_id):
+        with self.engine.begin() as conn:
+            count = workspace_turns.c.config["model_calls"].as_integer()
+            conn.execute(
+                update(workspace_turns)
+                .where(workspace_turns.c.id == turn_id)
+                .values(
+                    config=workspace_turns.c.config.concat(
+                        func.jsonb_build_object(
+                            "model_calls", func.coalesce(count, 0) + 1
+                        )
+                    )
+                )
+            )
+
     def check(self, data):
         if data.workspace_id not in self.workspace_ids:
             raise HTTPException(403, "Workspace assistant disabled")
@@ -83,7 +122,7 @@ class WorkspaceRuntime:
     @staticmethod
     def step_status(step, turn_state):
         if step.status == "running" and turn_state != "thinking":
-            return "unknown"
+            return "failed" if step.tool == "messages_create" else "unknown"
         if step.status == "executing":
             claimed_at = (step.result or {}).get("claimedAt")
             if not claimed_at or datetime.fromisoformat(claimed_at) <= datetime.now(
@@ -97,9 +136,24 @@ class WorkspaceRuntime:
         return {
             "id": row["id"],
             "request": row["request"],
+            **(
+                {"model_calls": row["config"]["model_calls"]}
+                if "model_calls" in row["config"]
+                else {}
+            ),
             "status": row["state"],
-            "text": row["text"],
+            "text": ""
+            if any(
+                step.tool in {"messages_create", "get_message_delivery"}
+                for step in steps
+            )
+            else row["text"],
             "agentos_run_id": row["native_id"],
+            **(
+                {"memory_status": row["config"]["memory_status"]}
+                if "memory_status" in row["config"]
+                else {}
+            ),
             "agent_id": row["config"].get("scope", {}).get("agent_id"),
             "agent_name": row["config"].get("agent_name"),
             "model_id": row["config"].get("model_id"),
@@ -164,10 +218,16 @@ class WorkspaceRuntime:
             return row
         if cfg["scope"]["workspace_id"] not in self.workspace_ids:
             return self.save(row["id"], state="failed", text="agent_run_failed")
+        owner = {key: cfg["scope"][key] for key in ("workspace_id", "user_id")}
+        with self.engine.connect() as conn:
+            entries, revision = read_memory(conn, owner)
         request = json.dumps(
             {
                 "member_request": row["request"],
-                "previous_turns": cfg["previous_turns"],
+                "previous_turns": cfg["previous_turns"]
+                if cfg.get("memory_revision", 0) == revision
+                else [],
+                "member_preferences": [entry["value"] for entry in entries],
                 "workspace_timezone": cfg["workspace_timezone"],
                 "request_time": cfg["request_time"],
             },
@@ -176,7 +236,13 @@ class WorkspaceRuntime:
         cfg = {
             key: value
             for key, value in cfg.items()
-            if key not in {"previous_turns", "workspace_timezone", "request_time", "agent_name"}
+            if key
+            not in {
+                "previous_turns",
+                "workspace_timezone",
+                "request_time",
+                "agent_name",
+            }
         }
         response = await api.post(
             f"/agents/{WORKSPACE_AGENT}/runs",
@@ -264,9 +330,36 @@ class WorkspaceRuntime:
         if str(result.get("status", "")).lower() == "completed" and isinstance(
             result.get("content"), str
         ):
-            return self.save(
-                row["id"], state="answered", text=result["content"][:16000]
+            with self.engine.connect() as conn:
+                steps = (
+                    conn.execute(
+                        select(
+                            workspace_steps.c.tool,
+                            workspace_steps.c.status,
+                            workspace_steps.c.result,
+                        )
+                        .where(workspace_steps.c.turn_id == row["id"])
+                        .order_by(workspace_steps.c.created, workspace_steps.c.id)
+                    )
+                    .mappings()
+                    .all()
+                )
+            has_delivery = any(
+                step["tool"] in {"messages_create", "get_message_delivery"}
+                for step in steps
             )
+            answer = (
+                ""
+                if has_delivery
+                else safe_unverified_reply(
+                    result["content"][:16000],
+                    request=row["request"],
+                    read_steps=[
+                        step for step in steps if step["tool"] not in MCP_WRITE_TOOLS
+                    ],
+                )
+            )
+            return self.save(row["id"], state="answered", text=answer)
         return self.save(row["id"], state="failed", text="agent_run_failed")
 
     async def progress(self, api, row, *, enqueue_only=False):
@@ -281,13 +374,17 @@ class WorkspaceRuntime:
             )
             return row
 
-    async def recover(self, api):
+    async def recover(self, api, private=None, builder_url=None, secret=None):
         while True:
             try:
                 with self.engine.connect() as conn:
                     rows = unfinished_turns(conn)
                 for row in rows:
                     await self.progress(api, row)
+                if private is not None and builder_url:
+                    await refresh_delivery(
+                        self.engine, private, builder_url, secret, self.workspace_ids
+                    )
             except SQLAlchemyError as exc:
                 # The connection can be unavailable during a database restart.
                 log.warning(
@@ -341,26 +438,81 @@ class WorkspaceRuntime:
                 ).mappings()
                 return {"threads": [dict(row) for row in rows]}
 
-        @app.post("/workspace/history", dependencies=[Depends(authenticate)])
-        async def history(data: WorkspaceHistory):
+        @app.post("/workspace/memory", dependencies=[Depends(authenticate)])
+        def memory(data: WorkspaceScope):
             self.check(data)
             with self.engine.connect() as conn:
+                entries, _ = read_memory(conn, data.owner_scope())
+                return {"memories": entries}
+
+        @app.post("/workspace/edit-memory", dependencies=[Depends(authenticate)])
+        def edit_memory(data: WorkspaceMemoryEdit):
+            self.check(data)
+            with self.engine.begin() as conn:
+                return {
+                    "memories": change_preference(
+                        conn, data.owner_scope(), str(data.memory_id), data.value
+                    )
+                }
+
+        @app.post("/workspace/forget-memory", dependencies=[Depends(authenticate)])
+        def forget_memory(data: WorkspaceMemoryItem):
+            self.check(data)
+            with self.engine.begin() as conn:
+                return {
+                    "memories": change_preference(
+                        conn, data.owner_scope(), str(data.memory_id)
+                    )
+                }
+
+        @app.post("/workspace/history", dependencies=[Depends(authenticate)])
+        async def history(data: WorkspaceHistoryView):
+            self.check(data)
+            with self.engine.connect() as conn:
+                scoped = (
+                    select(workspace_turns)
+                    .join(workspace_threads)
+                    .where(
+                        workspace_threads.c.id == str(data.thread_id),
+                        *scope_filters(workspace_threads, data.owner_scope()),
+                    )
+                )
                 rows = list(
                     conn.execute(
-                        select(workspace_turns)
-                        .join(workspace_threads)
-                        .where(
-                            workspace_threads.c.id == str(data.thread_id),
-                            *scope_filters(workspace_threads, data.owner_scope()),
-                        )
-                        .order_by(workspace_turns.c.created.desc())
-                        .limit(50)
+                        scoped.order_by(workspace_turns.c.created.desc()).limit(50)
                     ).mappings()
                 )
+                # A preference can cite a turn older than the history window.
+                if data.source_turn_id and not any(
+                    row["id"] == str(data.source_turn_id) for row in rows
+                ):
+                    source = (
+                        conn.execute(
+                            scoped.where(
+                                workspace_turns.c.id == str(data.source_turn_id)
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                    if source:
+                        rows.append(source)
             refreshed = [
                 await self.progress(app.state.api, row) for row in reversed(rows)
             ]
             return self.history_view(refreshed)
+
+        @app.post("/workspace/cancel-write", dependencies=[Depends(authenticate)])
+        def cancel_write(data: WorkspaceWrite):
+            self.check(data)
+            with self.engine.begin() as conn:
+                row = self.lock_write(conn, data, "pending")
+                conn.execute(
+                    update(workspace_steps)
+                    .where(workspace_steps.c.id == row["id"])
+                    .values(status="canceled")
+                )
+            return {}
 
         @app.post("/workspace/claim-write", dependencies=[Depends(authenticate)])
         def claim_write(data: WorkspaceWrite):
@@ -373,7 +525,17 @@ class WorkspaceRuntime:
                     .where(workspace_steps.c.id == row["id"])
                     .values(
                         status="executing",
-                        result=proposal | {"claimedAt": datetime.now(UTC).isoformat()},
+                        result=proposal
+                        | {"claimedAt": datetime.now(UTC).isoformat()}
+                        | (
+                            {
+                                "nextCheckAt": (
+                                    datetime.now(UTC) + timedelta(seconds=60)
+                                ).isoformat()
+                            }
+                            if row["tool"] == "messages_create"
+                            else {}
+                        ),
                     )
                 )
                 return {
@@ -394,12 +556,26 @@ class WorkspaceRuntime:
                 raise HTTPException(422, "Workspace outcome exceeds its size limit")
             with self.engine.begin() as conn:
                 row = self.lock_write(conn, data, "executing")
+                if row["tool"] == "messages_create" and data.status == "succeeded":
+                    raise HTTPException(
+                        409, "A send requires independent channel acknowledgement"
+                    )
+                if row["tool"] != "messages_create" and data.status == "queued":
+                    raise HTTPException(
+                        422, "Only message delivery can wait for a channel"
+                    )
                 conn.execute(
                     update(workspace_steps)
                     .where(workspace_steps.c.id == row["id"])
                     .values(
                         status=data.status,
-                        result=row["result"] | {"outcome": data.result},
+                        result=row["result"]
+                        | {"outcome": data.result}
+                        | (
+                            {"nextCheckAt": datetime.now(UTC).isoformat()}
+                            if row["tool"] == "messages_create"
+                            else {}
+                        ),
                     )
                 )
             return {}
@@ -421,6 +597,9 @@ class WorkspaceRuntime:
                     {
                         "scope": data.agent_scope(),
                         "model_id": data.model_id,
+                        "mcp_groups": data.mcp_groups,
+                        "model_calls": 0,
+                        "mcp_operations": data.mcp_operations,
                         "agent_name": data.agent_name,
                         "agent_prompt": data.agent_prompt,
                         "introduction": data.introduction,

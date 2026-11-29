@@ -5,12 +5,16 @@ import {
   index,
   integer,
   jsonb,
+  pgEnum,
   pgTable,
   text,
   varchar,
 } from "drizzle-orm/pg-core"
+import { javisMcpGroupNames } from "../partials/ai"
 import { bigintAsString, sharedColumns } from "../partials/shared"
 import { workspaceModel } from "./workspace"
+
+export const javisMcpGroupEnum = pgEnum("javisMcpGroup", javisMcpGroupNames)
 
 export const aiAgentModel = pgTable(
   "AIAgent",
@@ -25,6 +29,7 @@ export const aiAgentModel = pgTable(
     name: text().notNull(),
     prompt: text(),
     introduction: varchar({ length: 1000 }),
+    javisMcpGroups: javisMcpGroupEnum().array(),
     javisCanSend: boolean().notNull().default(false),
     actionPrompt: text(),
     actionRules: jsonb().array().notNull().default(sql`ARRAY[]::jsonb[]`),

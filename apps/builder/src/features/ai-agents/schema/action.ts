@@ -10,6 +10,7 @@ import {
 import {
   aiAgentActionRulesSchema,
   aiMessageRoles,
+  javisMcpGroup,
 } from "@chatbotx.io/database/partials"
 import {
   MUSE_MAX_TEMPERATURE,
@@ -45,6 +46,13 @@ export const createAIAgentRequest = z.object({
     .min(1)
     .max(10_000)
     .describe("System prompt that defines the agent's behavior."),
+  javisMcpGroups: z
+    .array(javisMcpGroup)
+    .max(4)
+    .optional()
+    .describe(
+      "Allowed internal ChatWork MCP groups in workspace Javis. An empty list disables the connector.",
+    ),
   javisCanSend: z.boolean().optional(),
   introduction: z
     .string()

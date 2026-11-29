@@ -11,6 +11,8 @@ import {
   type AIAgentActionRule,
   aiAgentActionRulesSchema,
   getJavisModel,
+  type JavisMcpGroup,
+  resolveJavisMcpGroups,
 } from "@chatbotx.io/database/partials"
 import { aiAgentModel, workspaceModel } from "@chatbotx.io/database/schema"
 import type { AIAgentModel } from "@chatbotx.io/database/types"
@@ -106,6 +108,15 @@ function hasOtherFieldChanges(
   aiAgent: AIAgentModel,
   data: UpdateAIAgentRequest,
 ): boolean {
+  if (
+    data.javisMcpGroups !== undefined &&
+    !isSameStringSet(
+      data.javisMcpGroups,
+      resolveJavisMcpGroups(aiAgent.javisMcpGroups),
+    )
+  ) {
+    return true
+  }
   if (
     data.javisCanSend !== undefined &&
     data.javisCanSend !== aiAgent.javisCanSend
@@ -208,6 +219,7 @@ export type CreateAIAgentRequest = {
   prompt: string
   introduction?: string | null
   javisCanSend?: boolean
+  javisMcpGroups?: JavisMcpGroup[]
   messages: Array<{ role: string; content: string }>
   models: Array<
     | { provider: string; model: string }
@@ -447,12 +459,13 @@ class AiAgentService extends BaseService {
   async listJavisAgents(workspaceId: string) {
     const agents = await db.query.aiAgentModel.findMany({
       where: { workspaceId },
-      columns: { id: true, name: true, models: true },
+      columns: { id: true, name: true, models: true, javisMcpGroups: true },
       orderBy: { id: "asc" },
     })
-    return agents.map(({ id, name, models }) => ({
+    return agents.map(({ id, name, models, javisMcpGroups }) => ({
       id,
       name,
+      mcpGroups: resolveJavisMcpGroups(javisMcpGroups),
       javisModel: getJavisModel(models) ?? null,
     }))
   }
@@ -582,6 +595,7 @@ class AiAgentService extends BaseService {
         .insert(aiAgentModel)
         .values({
           ...rest,
+          javisMcpGroups: data.javisMcpGroups ?? [],
           actionRules,
           webSearchAuthorizedDomains: normalizeWebSearchDomains(
             webSearchAuthorizedDomains,

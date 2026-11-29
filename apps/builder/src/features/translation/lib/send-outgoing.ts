@@ -25,6 +25,7 @@ export async function sendOutgoing<
   conversation: ConversationModel
   contactInbox: ContactInboxModel
   input: TInput
+  approvedZaloAccountId?: string
   user?: Pick<UserModel, "id">
   sendFrom: CreateOutgoingArgs["sendFrom"]
 }) {
@@ -34,6 +35,9 @@ export async function sendOutgoing<
     contactInbox: props.contactInbox,
     // Omitted, not `undefined`: a workspace-token send has no user.
     ...(props.user && { user: props.user }),
+    ...(props.approvedZaloAccountId && {
+      approvedZaloAccountId: props.approvedZaloAccountId,
+    }),
     sendFrom: props.sendFrom,
   }
   if (translate !== true) {

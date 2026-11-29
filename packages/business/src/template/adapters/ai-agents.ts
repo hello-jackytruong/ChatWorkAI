@@ -180,6 +180,7 @@ export const aiAgentsAdapter: ResourceAdapter<TemplateAIAgentEntry> = {
         // otherwise enforces by clearing the flag first.
         isDefault: false,
         javisCanSend: false,
+        javisMcpGroups: [],
         isRichResponse: entry.isRichResponse,
         webSearchAuthorizedDomains: entry.webSearchAuthorizedDomains ?? [],
         actionRules: [],

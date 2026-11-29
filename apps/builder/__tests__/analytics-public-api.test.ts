@@ -914,3 +914,25 @@ describe("analytics channel / integration filters", () => {
     expect(result).toEqual({ data: rows })
   })
 })
+
+describe("GET /v1/analytics/latest-inbound-messages", () => {
+  const procedure = findProcedure(
+    "GET",
+    "/v1/analytics/latest-inbound-messages",
+  )
+  test.each([
+    "assigned",
+    "none",
+  ])("rejects %s conversation visibility before reading messages", async (chatScope) => {
+    await expect(
+      procedure.handler?.({
+        context: {
+          workspace: { id: "1" },
+          member: { userId: "2" },
+          memberConversationScope: Promise.resolve({ chatScope }),
+        },
+        input: { limit: 3 },
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+})

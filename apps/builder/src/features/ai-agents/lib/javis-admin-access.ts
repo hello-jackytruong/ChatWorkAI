@@ -22,7 +22,7 @@ export function canManageJavis(context: AdminContext) {
 }
 
 export function assertJavisSendSettingAccess(
-  value: boolean | undefined,
+  value: boolean | readonly string[] | undefined,
   context: AdminContext,
 ) {
   if (value !== undefined && !canManageJavis(context)) {

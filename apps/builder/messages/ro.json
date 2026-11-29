@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Selectează contactul și căsuța sa de mesaje directe Zalo Account, apoi cere-i lui Javis să pregătească mesajul din nou.",
+      "waitingChannel": "Se așteaptă confirmarea canalului",
+      "threadId": "ID conversație",
+      "memory": "Memorie",
+      "memoryEmpty": "Nu există încă preferințe salvate.",
+      "memoryHint": "Trimite /remember urmat de o preferință pentru a o folosi în conversațiile Javis din acest spațiu de lucru.",
+      "memorySaved": "Preferință salvată.",
+      "memoryTooLong": "Folosește maximum 320 de caractere pentru fiecare preferință.",
+      "memoryFull": "Memoria este plină. Șterge o preferință pentru a adăuga alta.",
+      "memorySource": "Mesaj sursă",
+      "memoryError": "Memoria nu a putut fi încărcată sau actualizată. Încearcă din nou.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Apeluri model: {models} · Pași instrumente: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -2387,6 +2399,14 @@
     "user": "Utilizator"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "MCP intern ChatWork",
+      "read": "Citește datele spațiului",
+      "crm": "Gestionează etichetele CRM",
+      "settings": "Gestionează setările și programul",
+      "send": "Trimite mesaje din inbox",
+      "off": "Dezactivat"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

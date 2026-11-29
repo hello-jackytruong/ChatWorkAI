@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Kişiyi ve ona ait Zalo Account doğrudan mesaj gelen kutusunu seçip Javis’ten mesajı yeniden hazırlamasını isteyin.",
+      "waitingChannel": "Kanal onayı bekleniyor",
+      "threadId": "Sohbet kimliği",
+      "memory": "Bellek",
+      "memoryEmpty": "Henüz kaydedilmiş tercih yok.",
+      "memoryHint": "Bu çalışma alanındaki Javis sohbetlerinizde kullanmak için /remember komutunun ardından tercihinizi gönderin.",
+      "memorySaved": "Tercih kaydedildi.",
+      "memoryTooLong": "Her tercih için en fazla 320 karakter kullanın.",
+      "memoryFull": "Bellek dolu. Yeni bir tercih eklemek için bir tercihi silin.",
+      "memorySource": "Kaynak mesaj",
+      "memoryError": "Bellek yüklenemedi veya güncellenemedi. Tekrar deneyin.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Model çağrıları: {models} · Araç adımları: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Kullanıcı"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Dahili ChatWork MCP",
+      "read": "Çalışma alanı verilerini oku",
+      "crm": "CRM etiketlerini yönet",
+      "settings": "Ayarları ve çalışma saatlerini yönet",
+      "send": "Gelen kutusundan mesaj gönder",
+      "off": "Kapalı"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

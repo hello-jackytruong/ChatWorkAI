@@ -205,3 +205,38 @@ test("a pending MCP change waits for a click and sends only the persisted propos
     host.remove()
   }
 })
+
+test("opens a linked thread and shows its ID and permalink", async () => {
+  const id = "46aa3a25-533d-4592-bf29-2737dbac15f5"
+  workspace.mockImplementation(async ({ action }) =>
+    action === "list" ? { threads: [] } : { turns: [] },
+  )
+  const cache = new QueryClient()
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={cache}>
+          <WorkspaceAssistant initialThreadId={id} workspaceId="11" />
+        </QueryClientProvider>,
+      ),
+    )
+    await vi.waitFor(() =>
+      expect(workspace).toHaveBeenCalledWith({
+        action: "history",
+        workspaceId: "11",
+        threadId: id,
+      }),
+    )
+    expect(
+      host.querySelector(`a[href="?thread=${id}"]`)?.textContent,
+    ).toContain(id)
+    expect(
+      host.querySelector('button[aria-label="actions.copyId"]'),
+    ).not.toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    cache.clear()
+  }
+})

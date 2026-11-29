@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "选择联系人及其 Zalo Account 私信收件箱，然后请 Javis 重新准备消息。",
+      "waitingChannel": "等待渠道确认",
+      "threadId": "聊天 ID",
+      "memory": "记忆",
+      "memoryEmpty": "尚未保存任何偏好。",
+      "memoryHint": "发送 /remember 并在后面写下偏好，即可在此工作区的 Javis 聊天中使用。",
+      "memorySaved": "偏好已保存。",
+      "memoryTooLong": "每条偏好最多 320 个字符。",
+      "memoryFull": "记忆已满。请删除一条偏好后再添加。",
+      "memorySource": "来源消息",
+      "memoryError": "无法加载或更新记忆。请重试。",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "模型调用: {models} · 工具步骤: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -1138,6 +1150,14 @@
     "title": "广告"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "ChatWork 内部 MCP",
+      "read": "读取工作区数据",
+      "crm": "管理 CRM 标签",
+      "settings": "管理设置和工作时间",
+      "send": "从收件箱发送消息",
+      "off": "已关闭"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

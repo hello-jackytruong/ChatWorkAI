@@ -15,7 +15,10 @@ export const updateAIAgentAction = workspaceActionClient
       parsedInput,
     } = props
 
-    assertJavisSendSettingAccess(parsedInput.javisCanSend, props.ctx)
+    assertJavisSendSettingAccess(
+      parsedInput.javisMcpGroups ?? parsedInput.javisCanSend,
+      props.ctx,
+    )
 
     return await aiAgentService.updateAIAgent({ workspaceId, id }, parsedInput)
   })

@@ -13,13 +13,22 @@ import {
   authorizeWorkspaceAssistant,
   resolveWorkspaceAgent,
 } from "./workspace-access"
+import { revalidateWorkspaceSend } from "./workspace-send"
 
 type Approval = {
+  decision?: "approve" | "cancel"
   workspaceId: string
   threadId: string
   turnId: string
   stepId: string
 }
+
+type WriteStatus = "succeeded" | "queued" | "failed" | "unknown"
+const acceptedSend = z.object({
+  id: z.string(),
+  contactInboxId: z.string(),
+  conversationId: z.string(),
+})
 
 const trailingSlash = /\/$/u
 
@@ -45,6 +54,49 @@ function canonicalJson(value: unknown): string | undefined {
         )
       : item,
   )
+}
+
+const apiErrorLine = /^Error (401|403|404|422):\n/u
+const beforeSendErrors = new Map([
+  ["UNAUTHORIZED", 401],
+  ["INVALID_CHATBOT_TOKEN", 401],
+  ["FORBIDDEN", 403],
+  ["trialExpired", 403],
+  ["macLimitReached", 403],
+  ["NOT_FOUND", 404],
+  ["invalidRequestData", 422],
+  ["PILOT_MODEL_REQUIRED", 422],
+])
+const changedDestinations = new Set([
+  "Approved message recipient changed",
+  "Conversation not found",
+  "Inbox not found",
+  "Zalo Account not found",
+])
+const builderError = z.object({
+  code: z.string(),
+  status: z.number(),
+  message: z.string(),
+})
+function refusedBeforeSend(text: string | undefined) {
+  const line = text && apiErrorLine.exec(text)
+  if (!line) {
+    return false
+  }
+  try {
+    const { code, status, message } = builderError.parse(
+      JSON.parse(text.slice(line[0].length)),
+    )
+    return (
+      status === Number(line[1]) &&
+      (beforeSendErrors.get(code) === status ||
+        (status === 404 &&
+          code === "notFound" &&
+          changedDestinations.has(message)))
+    )
+  } catch {
+    return false
+  }
 }
 
 async function callConfirmedTool(
@@ -108,8 +160,40 @@ async function callConfirmedTool(
         options,
       ),
     )
-    if (!reply.success || reply.data.isError) {
+    if (!reply.success) {
       return { status: "unknown" as const }
+    }
+    if (reply.data.isError) {
+      if (
+        tool === "messages_create" &&
+        refusedBeforeSend(reply.data.content[0].text)
+      ) {
+        return {
+          status: "failed" as const,
+          result: {
+            code: "send_refused_before_dispatch",
+            commandId: args.clientId,
+          },
+        }
+      }
+      return { status: "unknown" as const }
+    }
+    if (tool === "messages_create") {
+      const message = acceptedSend.safeParse(
+        JSON.parse(reply.data.content[0].text ?? "null"),
+      )
+      if (
+        !message.success ||
+        message.data.conversationId !== args.conversationId ||
+        message.data.contactInboxId !==
+          (expectedState as { contactInboxId: string }).contactInboxId
+      ) {
+        return { status: "unknown" as const }
+      }
+      return {
+        status: "queued" as const,
+        result: { messageId: message.data.id, commandId: args.clientId },
+      }
     }
     return {
       status: "succeeded" as const,
@@ -123,7 +207,13 @@ async function callConfirmedTool(
 export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
   const runtimeUrl = env.AGENTOS_URL
   const secret = env.AGENTOS_INTERNAL_SECRET
-  if (actor.isSupportSession || !runtimeUrl || !secret || !env.MCP_PROXY_URL) {
+  const mcpUrl = env.MCP_PROXY_URL
+  if (
+    actor.isSupportSession ||
+    !runtimeUrl ||
+    !secret ||
+    (!mcpUrl && input.decision !== "cancel")
+  ) {
     throw new ORPCError("NOT_FOUND")
   }
 
@@ -137,9 +227,9 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
     step_id: stepId,
   }
   const post = (
-    operation: "claim-write" | "settle-write",
+    operation: "claim-write" | "cancel-write" | "settle-write",
     result?: {
-      status: "succeeded" | "failed" | "unknown"
+      status: WriteStatus
       result?: unknown
     },
   ) =>
@@ -154,7 +244,9 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
       body: JSON.stringify({ ...scope, ...result }),
       signal: AbortSignal.timeout(10_000),
     })
-  const claim = await post("claim-write").catch(() => {
+  const claim = await post(
+    input.decision === "cancel" ? "cancel-write" : "claim-write",
+  ).catch(() => {
     throw new ORPCError("BAD_GATEWAY")
   })
   if (!claim.ok) {
@@ -167,18 +259,36 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
     throw new ORPCError("BAD_GATEWAY")
   }
 
-  let status: "succeeded" | "failed" | "unknown" = "failed"
+  if (input.decision === "cancel") {
+    return { status: "canceled" as const }
+  }
+
+  let status: WriteStatus = "failed"
   let result: unknown
   const proposed = claimSchema.safeParse(await claim.json().catch(() => null))
   if (proposed.success) {
     const { tool, arguments: args } = proposed.data
     const operationId = getJavisMcpMutationOperationId(tool)
-    if (operationId && isJavisMcpMutationInputAllowed(tool, args)) {
+    if (mcpUrl && operationId && isJavisMcpMutationInputAllowed(tool, args)) {
       try {
         const agent = await resolveWorkspaceAgent(
           workspaceId,
           proposed.data.agent_id,
         )
+        let recipientVersion: string | undefined
+        if (tool === "messages_create") {
+          if (!agent.mcpGroups.includes("send")) {
+            throw new ORPCError("FORBIDDEN")
+          }
+          const pinned = await revalidateWorkspaceSend(
+            workspaceId,
+            actor,
+            agent.id,
+            proposed.data.current_state,
+            args,
+          )
+          recipientVersion = pinned.version
+        }
         const token = await issueJavisMcpToken({
           workspace_id: workspaceId,
           user_id: actor.userId,
@@ -187,12 +297,13 @@ export async function approveWorkspaceMcpWrite(input: Approval, actor: Actor) {
           access: "manage",
           mutation: {
             operationId,
+            ...(recipientVersion && { recipientVersion }),
             approvalId: stepId,
             inputHash: await fingerprintInput(args),
           },
         })
         status = "unknown"
-        const url = new URL(env.MCP_PROXY_URL)
+        const url = new URL(mcpUrl)
         url.pathname = `${url.pathname.replace(trailingSlash, "")}/messages`
         const outcome = await callConfirmedTool(
           url,

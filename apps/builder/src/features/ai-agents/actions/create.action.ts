@@ -15,7 +15,10 @@ export const createAIAgentAction = workspaceActionClient
       bindArgsParsedInputs: [workspaceId],
     } = props
 
-    assertJavisSendSettingAccess(parsedInput.javisCanSend, props.ctx)
+    assertJavisSendSettingAccess(
+      parsedInput.javisMcpGroups ?? parsedInput.javisCanSend,
+      props.ctx,
+    )
 
     await aiAgentService.create(workspaceId, parsedInput)
   })

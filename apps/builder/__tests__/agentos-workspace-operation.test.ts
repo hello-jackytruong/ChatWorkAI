@@ -35,6 +35,7 @@ beforeEach(() => {
     id: "2",
     name: "Javis operations",
     modelId: "gpt-4o-mini",
+    mcpGroups: [],
     prompt: "",
     introduction: "",
   })
@@ -80,6 +81,8 @@ test("sending a workspace request starts a durable turn without any customer ide
     request_id: requestId,
     message: "Count customers",
     model_id: "gpt-4o-mini",
+    mcp_groups: [],
+    mcp_operations: [],
     agent_prompt: "",
     introduction: "",
     workspace_timezone: "Asia/Ho_Chi_Minh",
@@ -138,4 +141,30 @@ test("a busy thread returns conflict without starting a replacement request", as
     ),
   ).rejects.toMatchObject({ code: "CONFLICT" })
   expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test("memory edits use the signed-in owner even when the client supplies a different identity", async () => {
+  const fetchMock = vi.fn(async (_url: URL, _init: RequestInit) =>
+    Response.json({ memories: [] }),
+  )
+  vi.stubGlobal("fetch", fetchMock)
+  const input = workspaceAssistantInput.parse({
+    action: "edit-memory",
+    workspaceId: "1",
+    memoryId: requestId,
+    value: "call me Mai",
+    userId: "spoofed",
+  })
+  await expect(runWorkspaceAssistant(input, actor)).resolves.toEqual({
+    memories: [],
+  })
+  const [[url, init]] = fetchMock.mock.calls
+  expect(url.pathname).toBe("/workspace/edit-memory")
+  expect(JSON.parse(init.body as string)).toEqual({
+    workspace_id: "1",
+    user_id: actor.userId,
+    memory_id: requestId,
+    value: "call me Mai",
+  })
+  expect(mocks.resolve).not.toHaveBeenCalled()
 })

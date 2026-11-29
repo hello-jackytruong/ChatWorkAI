@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Chọn liên hệ và hộp thư Zalo Account nhắn riêng của họ, rồi yêu cầu Javis soạn lại tin nhắn.",
+      "waitingChannel": "Đang chờ kênh xác nhận",
+      "threadId": "Mã cuộc chat",
+      "memory": "Bộ nhớ",
+      "memoryEmpty": "Anh/chị chưa lưu ghi nhớ nào.",
+      "memoryHint": "Gửi “/remember” hoặc “Nhớ” kèm sở thích để dùng trong các cuộc chat Javis của bạn ở workspace này.",
+      "memorySaved": "Đã lưu sở thích.",
+      "memoryTooLong": "Mỗi sở thích dài tối đa 320 ký tự.",
+      "memoryFull": "Bộ nhớ đã đầy. Hãy xóa một sở thích trước khi thêm.",
+      "memorySource": "Tin nhắn nguồn",
+      "memoryError": "Không thể tải hoặc cập nhật bộ nhớ. Vui lòng thử lại.",
       "selectAgent": "Chọn agent cho Javis",
       "defaultAgent": "Mặc định · {name} · {model}",
       "noAgent": "Chưa có AI Agent tương thích",
@@ -22,6 +33,7 @@
       "example": "Hôm nay có bao nhiêu khách nhắn tin, từ những kênh nào?",
       "send": "Gửi câu hỏi",
       "retry": "Thử lại",
+      "runCounts": "Lần gọi model: {models} · Bước công cụ: {tools}",
       "processing": "Đang xử lý…",
       "loadError": "Không tải được cuộc trò chuyện. Vui lòng thử lại.",
       "sendError": "Chưa xác nhận được yêu cầu. Hãy thử gửi lại.",
@@ -990,6 +1002,14 @@
     "user": "Người dùng"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "ChatWork MCP nội bộ",
+      "read": "Đọc dữ liệu workspace",
+      "crm": "Quản lý thẻ CRM",
+      "settings": "Thiết lập workspace và giờ làm việc",
+      "send": "Gửi tin qua Inbox",
+      "off": "Đã tắt"
+    },
     "routing": {
       "title": "Phân công AI Agent",
       "description": "Mặc định workspace áp dụng cho các hộp thư đã kết nối. Có thể chọn một agent riêng để tự động phản hồi cho từng hộp thư.",

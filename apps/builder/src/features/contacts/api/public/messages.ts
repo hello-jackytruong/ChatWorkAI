@@ -21,6 +21,7 @@ import {
 } from "@/lib/orpc/orpc-error-helper"
 import { publicContactIdentifier } from "@/lib/public-api/contact-identifier"
 import {
+  assertConversationAccessForCaller,
   assertMemberMayStartFlow,
   contactIdFor,
   resolveSenderForCaller,
@@ -147,6 +148,9 @@ export const contactsMessagesPublicRouter = {
         workspaceId: context.workspace.id,
         conversationId: input.conversationId,
       })
+      if (context.member) {
+        await assertConversationAccessForCaller(context, conversationId)
+      }
       return await listMessages(
         {
           workspaceId: context.workspace.id,

@@ -18,6 +18,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from storage import metadata
+from workspace_integrity import source_refs
+from workspace_memory import explicit_preference, read_memory, save_preference
 
 workspace_threads = Table(
     "chatwork_workspace_thread",
@@ -94,6 +96,72 @@ def scope_filters(table, scope):
     return [table.c[key] == value for key, value in scope.items()]
 
 
+def delivery_reference(step):
+    result = step.result or {}
+    command = (result.get("proposed") or {}).get("clientId")
+    target = result.get("currentState") or {}
+    outcome = result.get("outcome") or {}
+    status = step.status
+    receipt = None
+    if isinstance(outcome, dict) and command and outcome.get("commandId") == command:
+        receipt = outcome.get("receipt")
+    else:
+        outcome = {}
+    if status == "succeeded" and not receipt:
+        status = "unknown"
+    return {
+        "operationId": step.id,
+        "turnId": step.turn_id,
+        "status": status,
+        "commandId": command,
+        "recipient": {
+            key: target[key]
+            for key in (
+                "conversationId",
+                "contactId",
+                "contactInboxId",
+                "channel",
+                "inboxId",
+                "name",
+                "inboxName",
+            )
+            if key in target
+        },
+        **({"messageId": outcome["messageId"]} if outcome.get("messageId") else {}),
+        **({"receipt": receipt} if receipt and status == "succeeded" else {}),
+    }
+
+
+def latest_delivery(conn, turn_id, scope, operation_id=None):
+    thread_id = conn.scalar(
+        select(workspace_turns.c.thread_id)
+        .join(workspace_threads)
+        .where(
+            workspace_turns.c.id == turn_id,
+            workspace_threads.c.workspace_id == scope["workspace_id"],
+            workspace_threads.c.user_id == scope["user_id"],
+        )
+    )
+    if not thread_id:
+        return None
+    query = (
+        select(workspace_steps)
+        .join(workspace_turns)
+        .where(
+            workspace_turns.c.thread_id == thread_id,
+            workspace_steps.c.tool == "messages_create",
+        )
+    )
+    if operation_id:
+        query = query.where(workspace_steps.c.id == operation_id)
+    step = conn.execute(
+        query.order_by(
+            workspace_turns.c.created.desc(), workspace_steps.c.created.desc()
+        ).limit(1)
+    ).first()
+    return delivery_reference(step) if step else None
+
+
 def start_turn(conn, scope, thread_id, request_id, request, config):
     conn.execute(
         insert(workspace_threads)
@@ -130,6 +198,9 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
             workspace_turns.c.request,
             workspace_turns.c.text,
             workspace_turns.c.state,
+            workspace_turns.c.config["memory_revision"]
+            .as_integer()
+            .label("memory_revision"),
         )
         .where(workspace_turns.c.thread_id == thread_id)
         .order_by(workspace_turns.c.created.desc())
@@ -137,21 +208,51 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
     ).all()
     if latest and latest[0].state == "thinking":
         raise HTTPException(409, "A request is already running")
-    answered = [old for old in reversed(latest) if old.state == "answered"]
+    turn_id = str(uuid4())
+    preference = explicit_preference(request)
+    if preference is not None:
+        config["memory_status"] = save_preference(
+            conn, scope, preference, thread_id, turn_id
+        )
+    _, revision = read_memory(conn, scope)
+    config["memory_revision"] = revision
+    answered = [
+        old
+        for old in reversed(latest)
+        if old.state == "answered"
+        and (old.memory_revision or 0) == revision
+        and explicit_preference(old.request) is None
+    ]
+    delivery_refs = {}
     inbound_ranges = defaultdict(list)
+    references = defaultdict(list)
     if answered:
         for step in conn.execute(
-            select(workspace_steps.c.turn_id, workspace_steps.c.result)
+            select(
+                workspace_steps.c.turn_id,
+                workspace_steps.c.id,
+                workspace_steps.c.status,
+                workspace_steps.c.tool,
+                workspace_steps.c.result,
+            )
             .where(
                 workspace_steps.c.turn_id.in_([old.id for old in answered]),
-                workspace_steps.c.tool == "count_inbound_contacts",
-                workspace_steps.c.status == "succeeded",
+                (workspace_steps.c.status == "succeeded")
+                | (workspace_steps.c.tool == "messages_create"),
             )
             .order_by(workspace_steps.c.created, workspace_steps.c.id)
         ):
-            if isinstance(step.result, dict) and all(
-                isinstance(step.result.get(key), str)
-                for key in ("from", "to", "timezone")
+            if step.tool == "messages_create":
+                delivery_refs[step.turn_id] = delivery_reference(step)
+                continue
+            references[step.turn_id].extend(source_refs(step.result))
+            if (
+                step.tool == "count_inbound_contacts"
+                and isinstance(step.result, dict)
+                and all(
+                    isinstance(step.result.get(key), str)
+                    for key in ("from", "to", "timezone")
+                )
             ):
                 inbound_ranges[step.turn_id].append(
                     {key: step.result[key] for key in ("from", "to", "timezone")}
@@ -162,6 +263,16 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
                 "request": old.request,
                 "answer": old.text[:3000],
                 "inbound_ranges": inbound_ranges[old.id],
+                **(
+                    {"delivery": delivery_refs[old.id]}
+                    if old.id in delivery_refs
+                    else {}
+                ),
+                **(
+                    {"source_refs": references[old.id][:30]}
+                    if references[old.id]
+                    else {}
+                ),
             }
             for old in answered
         ],
@@ -175,7 +286,8 @@ def start_turn(conn, scope, thread_id, request_id, request, config):
         conn.execute(
             workspace_turns.insert()
             .values(
-                id=str(uuid4()),
+                id=turn_id,
+                state="answered" if preference is not None else "thinking",
                 thread_id=thread_id,
                 request_id=request_id,
                 request=request,

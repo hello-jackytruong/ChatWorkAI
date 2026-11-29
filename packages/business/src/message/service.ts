@@ -33,6 +33,7 @@ import {
   listForConversation,
   withResolvedAttachmentUrls,
 } from "./list-for-conversation"
+import { listMessageEvidence } from "./message-evidence"
 import { resendOutgoing } from "./resend-outgoing"
 
 type FindByProps = {
@@ -44,6 +45,7 @@ type FindByProps = {
 class MessageService extends BaseService {
   createOutgoing = createOutgoing
   resendOutgoing = resendOutgoing
+  listEvidence = listMessageEvidence
   listForConversation = listForConversation
   findForContact = findForContact
   findByIdWithUrls = findByIdWithUrls

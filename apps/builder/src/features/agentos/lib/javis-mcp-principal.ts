@@ -1,6 +1,7 @@
 import { userService } from "@chatbotx.io/business"
 import type { WorkspaceApiTokenScope } from "@chatbotx.io/database/partials"
 import { ORPCError } from "@orpc/server"
+import { recipientLookupInput } from "@/features/contacts/schema/recipient-lookup"
 import { fingerprintInput } from "@/lib/idempotency/api-idempotency"
 import { toSessionUser } from "@/lib/mobile-auth/resolve-mobile-principal"
 import { verifyJavisMcpToken } from "./javis-mcp-token"
@@ -8,6 +9,7 @@ import {
   isJavisMcpMutationInputAllowed,
   matchJavisMcpRoute,
 } from "./mcp-catalog"
+import { allowsJavisMcpTool } from "./mcp-tool-access"
 import {
   authorizeWorkspaceAssistant,
   resolveWorkspaceAgent,
@@ -59,6 +61,10 @@ export async function resolveJavisMcpPrincipal(props: {
   const user = await userService.findById(userId)
   if (
     agent.id !== grant.agent_id ||
+    !allowsJavisMcpTool(agent.mcpGroups, route.tool) ||
+    (route.tool === "contacts_list" &&
+      !agent.mcpGroups.includes("read") &&
+      !recipientLookupInput.safeParse(props.input).success) ||
     !user ||
     user.deletionRequestedAt ||
     user.mustChangePassword
@@ -79,6 +85,10 @@ export async function resolveJavisMcpPrincipal(props: {
       scopes: [...new Set([...discoverableScopes, ...route.scopes])],
       isDefault: false,
     },
+    approvedRecipientVersion:
+      grant.access === "manage" && route.operationId === "messages.create"
+        ? grant.mutation.recipientVersion
+        : undefined,
     approvalId:
       grant.access === "manage" && route.access === "manage"
         ? grant.mutation.approvalId

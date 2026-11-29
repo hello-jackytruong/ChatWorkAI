@@ -22,6 +22,7 @@ export type {
   IMessageRepository,
   ListIncomingTextsByContactInboxParams,
   ListMessagesQuery,
+  MessageEvidenceQuery,
   MessageForTranslation,
   MessageRef,
   MessageSourceRow,

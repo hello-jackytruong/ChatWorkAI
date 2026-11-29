@@ -43,6 +43,10 @@ import {
   publicListContactsByCustomFieldRequest,
   publicListContactsResponse,
 } from "../../schema/query"
+import {
+  recipientLookupInput,
+  recipientLookupResponse,
+} from "../../schema/recipient-lookup"
 
 const workspaceTokenAuthAPI = workspaceTokenAuthAPIForScope("contacts")
 
@@ -64,11 +68,38 @@ export const contactsCrudPublicRouter = {
       tags: ["Contacts"],
       spec: mcpSpec({ visibility: "default" }),
     })
-    .input(listContactsPublicRequest)
-    .output(listContactsResponse)
+    .input(
+      listContactsPublicRequest.extend({
+        view: z
+          .literal("recipients")
+          .optional()
+          .describe(
+            "Return only matching recipient names, conversation IDs and named inbox routes. Requires keyword, perPage (1–20), and withCount=false.",
+          ),
+      }),
+    )
+    .output(z.union([listContactsResponse, recipientLookupResponse]))
     .errors(possibleErrorsOnListingResource)
     .handler(async ({ context, input }) => {
-      const { include, withCount, ...rest } = input
+      const { view, include, withCount, ...rest } = input
+      if (view === "recipients") {
+        const lookup = recipientLookupInput.parse({
+          view,
+          keyword: input.keyword,
+          perPage: input.perPage,
+          withCount,
+        })
+        const result = await contactService.list({
+          workspaceId: context.workspace.id,
+          scope: await contactScopeForCaller(context),
+          keyword: lookup.keyword,
+          perPage: lookup.perPage,
+          withCount: false,
+          include: ["inboxes", "conversation"],
+        })
+        // Strip unrelated fields at every level before the response leaves Builder.
+        return recipientLookupResponse.parse({ view, data: result.data })
+      }
       const result = await contactService.list({
         ...rest,
         workspaceId: context.workspace.id,

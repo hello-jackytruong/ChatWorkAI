@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Wählen Sie den Kontakt und sein Postfach für Direktnachrichten in Zalo Account. Bitten Sie Javis anschließend, die Nachricht erneut vorzubereiten.",
+      "waitingChannel": "Warten auf die Bestätigung des Kanals",
+      "threadId": "Chat-ID",
+      "memory": "Gedächtnis",
+      "memoryEmpty": "Noch keine gespeicherten Präferenzen.",
+      "memoryHint": "Sende /remember gefolgt von einer Präferenz, um sie in deinen Javis-Chats in diesem Arbeitsbereich zu verwenden.",
+      "memorySaved": "Präferenz gespeichert.",
+      "memoryTooLong": "Eine Präferenz darf höchstens 320 Zeichen enthalten.",
+      "memoryFull": "Der Speicher ist voll. Lösche eine Präferenz, um eine neue hinzuzufügen.",
+      "memorySource": "Ursprüngliche Nachricht",
+      "memoryError": "Der Speicher konnte nicht geladen oder aktualisiert werden. Versuche es erneut.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Modellaufrufe: {models} · Werkzeugschritte: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Benutzer"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "Internes ChatWork-MCP",
+      "read": "Workspace-Daten lesen",
+      "crm": "CRM-Tags verwalten",
+      "settings": "Einstellungen und Arbeitszeiten verwalten",
+      "send": "Nachrichten aus dem Posteingang senden",
+      "off": "Deaktiviert"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

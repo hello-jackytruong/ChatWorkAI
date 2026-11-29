@@ -11,6 +11,7 @@ import { Textarea } from "@chatbotx.io/ui/components/ui/textarea"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowUpIcon,
+  BrainIcon,
   MessageSquareIcon,
   PlusIcon,
   SparklesIcon,
@@ -19,7 +20,9 @@ import { useTranslations } from "next-intl"
 import { type FormEvent, useEffect, useRef, useState } from "react"
 import type { z } from "zod"
 import { client } from "@/lib/orpc/orpc"
+import { memoryQueryKey, WorkspaceMemory } from "./workspace-memory"
 import type { workspaceAssistantView } from "./workspace-schema"
+import { ThreadLink } from "./workspace-thread-link"
 import { JavisTurn } from "./workspace-turn"
 
 type Submission = {
@@ -39,6 +42,18 @@ const taskStatusKey = {
   failed: "messages.failed",
 } as const
 
+function updateThreadUrl(threadId: string | null) {
+  const url = new URL(window.location.href)
+  if (threadId) {
+    url.searchParams.set("thread", threadId)
+  } else {
+    url.searchParams.delete("thread")
+  }
+  url.searchParams.delete("turn")
+  url.hash = ""
+  window.history.replaceState(window.history.state, "", url)
+}
+
 function submissionErrorMessage(error: unknown) {
   if (error && typeof error === "object" && "code" in error) {
     if (error.code === "PILOT_MODEL_REQUIRED") {
@@ -51,10 +66,23 @@ function submissionErrorMessage(error: unknown) {
   return "agentos.workspace.sendError"
 }
 
-export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceAssistant({
+  workspaceId,
+  initialThreadId,
+  initialSourceTurnId,
+}: {
+  workspaceId: string
+  initialThreadId?: string
+  initialSourceTurnId?: string
+}) {
   const t = useTranslations()
   const cache = useQueryClient()
-  const [selectedThread, selectThread] = useState<string | null>()
+  const [selectedThread, selectThread] = useState<string | null | undefined>(
+    initialThreadId,
+  )
+  const [sourceTurnId, setSourceTurnId] = useState(initialSourceTurnId)
+  const sourceScrolled = useRef(false)
+  const [panel, setPanel] = useState("history")
   const [agentId, setAgentId] = useState("")
   const [draft, setDraft] = useState("")
   const pending = useRef<Submission | null>(null)
@@ -73,6 +101,9 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
   const defaultAgent = agents.find(
     (agent) => agent.id === threads.data?.defaultAgentId,
   )
+  const selectedAgent =
+    agents.find((agent) => agent.id === effectiveAgentId) ?? defaultAgent
+  const activeGroups = selectedAgent?.mcpGroups ?? []
   const newestThread = threads.isError
     ? null
     : (threads.data?.threads?.[0]?.id ?? null)
@@ -80,19 +111,30 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
   const history = useQuery({
     gcTime: 0,
     enabled: threadId !== null,
-    queryKey: getThreadHistoryKey(workspaceId, threadId),
+    queryKey: [...getThreadHistoryKey(workspaceId, threadId), sourceTurnId],
     queryFn: async () =>
       threadId
         ? await client.agentosAPI.workspace({
             action: "history",
+            ...(sourceTurnId && { sourceTurnId }),
             workspaceId,
             threadId,
           })
         : { turns: [] },
-    refetchInterval: (query) =>
-      query.state.data?.turns?.some((turn) => turn.status === "thinking")
-        ? 1800
-        : false,
+    refetchInterval: (query) => {
+      const turns = query.state.data?.turns ?? []
+      if (turns.some((turn) => turn.status === "thinking")) {
+        return 1800
+      }
+      const sends = turns.flatMap(
+        (turn) =>
+          turn.steps?.filter((step) => step.tool === "messages_create") ?? [],
+      )
+      if (sends.some((step) => ["queued", "executing"].includes(step.status))) {
+        return 4000
+      }
+      return sends.some((step) => step.status === "unknown") ? 30_000 : false
+    },
     retry: 1,
   })
   const turns = history.isError ? [] : (history.data?.turns ?? [])
@@ -107,7 +149,7 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
     onSuccess: async (result, { threadId: id }) => {
       if (result.turns !== undefined) {
         cache.setQueryData<z.infer<typeof workspaceAssistantView>>(
-          getThreadHistoryKey(workspaceId, id),
+          [...getThreadHistoryKey(workspaceId, id), sourceTurnId],
           (previous) => {
             const turnsById = new Map(
               previous?.turns?.map((turn) => [turn.id, turn]),
@@ -122,8 +164,11 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
       setDraft("")
       pending.current = null
       selectThread(id)
+      updateThreadUrl(id)
+      setSourceTurnId(undefined)
       await Promise.all([
         cache.invalidateQueries({ queryKey: threadKey }),
+        cache.invalidateQueries({ queryKey: memoryQueryKey(workspaceId) }),
         cache.invalidateQueries({
           queryKey: getThreadHistoryKey(workspaceId, id),
         }),
@@ -133,6 +178,7 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
 
   const approve = useMutation({
     mutationFn: (proposal: {
+      decision?: "cancel"
       threadId: string
       turnId: string
       stepId: string
@@ -148,13 +194,22 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
   const latestTurnId = latestTurn?.id
   const latestTurnStatus = latestTurn?.status
   useEffect(() => {
-    if (latestTurnId && latestTurnStatus) {
+    if (sourceTurnId) {
+      const source = document.getElementById(`javis-turn-${sourceTurnId}`)
+      if (source && !sourceScrolled.current) {
+        source.scrollIntoView?.({ block: "center" })
+        sourceScrolled.current = true
+      }
+    } else if (latestTurnId && latestTurnStatus) {
       bottom.current?.scrollIntoView?.({ block: "end" })
     }
-  }, [latestTurnId, latestTurnStatus])
+  }, [latestTurnId, latestTurnStatus, sourceTurnId])
 
   function openThread(id: string | null) {
     selectThread(id)
+    updateThreadUrl(id)
+    setSourceTurnId(undefined)
+    sourceScrolled.current = false
     pending.current = null
     setDraft("")
     submit.reset()
@@ -218,7 +273,29 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
               </option>
             ))}
           </select>
+          <details className="relative shrink-0">
+            <summary className="cursor-pointer rounded-md border px-2 py-1 text-sm">
+              {t("aiAgent.javisTools.title")}
+            </summary>
+            <div className="absolute end-0 z-10 mt-1 w-48 rounded-md border bg-background p-3 text-sm shadow">
+              {activeGroups.map((group) => (
+                <div key={group}>{t(`aiAgent.javisTools.${group}`)}</div>
+              ))}
+              {activeGroups.length === 0 && t("aiAgent.javisTools.off")}
+            </div>
+          </details>
+          <Button
+            aria-label={t("agentos.workspace.memory")}
+            aria-pressed={panel === "memory"}
+            onClick={() => setPanel("memory")}
+            size="icon"
+            title={t("agentos.workspace.memory")}
+            variant="ghost"
+          >
+            <BrainIcon aria-hidden />
+          </Button>
         </header>
+        {threadId && <ThreadLink threadId={threadId} />}
 
         <div
           aria-label={t("agentos.workspace.history")}
@@ -258,9 +335,14 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
                   approve.isPending ? approve.variables.stepId : undefined
                 }
                 key={turn.id}
-                onApprove={(turnId, stepId) => {
+                onApprove={(turnId, stepId, decision) => {
                   if (threadId && !approve.isPending) {
-                    approve.mutate({ threadId, turnId, stepId })
+                    approve.mutate({
+                      threadId,
+                      turnId,
+                      stepId,
+                      ...(decision && { decision }),
+                    })
                   }
                 }}
                 turn={turn}
@@ -277,7 +359,8 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
         >
           <div className="mx-auto max-w-3xl">
             {(approve.isError ||
-              (approve.data && approve.data.status !== "succeeded")) && (
+              (approve.data &&
+                ["failed", "unknown"].includes(approve.data.status))) && (
               <p className="mb-2 text-destructive text-sm" role="alert">
                 {t(
                   approve.data?.status === "failed"
@@ -318,12 +401,19 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
 
       <aside
         aria-label={t("agentos.workspace.history")}
-        className="order-first flex max-h-36 shrink-0 flex-col border-b bg-muted/20 md:order-none md:max-h-none md:w-72 md:border-s md:border-b-0"
+        className="order-first flex max-h-[38dvh] shrink-0 flex-col border-b bg-muted/20 md:order-none md:max-h-none md:w-80 md:border-s md:border-b-0"
       >
-        <Tabs className="min-h-0 gap-0" defaultValue="history">
+        <Tabs
+          className="min-h-0 gap-0"
+          onValueChange={(value) => setPanel(String(value))}
+          value={panel}
+        >
           <TabsList className="h-12 w-full rounded-none border-0 border-b bg-transparent px-4 shadow-none">
             <TabsTrigger className="py-2" value="history">
               {t("agentos.workspace.history")}
+            </TabsTrigger>
+            <TabsTrigger className="py-2" value="memory">
+              {t("agentos.workspace.memory")}
             </TabsTrigger>
             <TabsTrigger className="py-2" value="jobs">
               {t("agentos.workspace.jobs")}
@@ -372,6 +462,9 @@ export function WorkspaceAssistant({ workspaceId }: { workspaceId: string }) {
                   <span className="truncate">{thread.title}</span>
                 </Button>
               ))}
+          </TabsContent>
+          <TabsContent className="min-h-0 overflow-auto p-2" value="memory">
+            <WorkspaceMemory workspaceId={workspaceId} />
           </TabsContent>
           <TabsContent className="min-h-0 overflow-auto p-2" value="jobs">
             {turns.length === 0 && (

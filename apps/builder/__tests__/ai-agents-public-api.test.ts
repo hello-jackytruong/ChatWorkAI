@@ -199,6 +199,31 @@ describe("PATCH /v1/ai-agents/{id}", () => {
   })
 })
 
+test.each([
+  ["POST", "/v1/ai-agents"],
+  ["PATCH", "/v1/ai-agents/{id}"],
+])("scopes Javis MCP group administration to a member with admin rights on %s", async (method, path) => {
+  const procedure = findProcedure(method, path)
+  const workspace = { id: "workspace-1" }
+  const input = { id: "agent-1", name: "Javis", javisMcpGroups: ["send"] }
+  for (const member of [undefined, { role: "agent", permissions: {} }]) {
+    await expect(
+      procedure.handler?.({ context: { workspace, member }, input }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  }
+  const save =
+    method === "POST"
+      ? aiAgentService.createAndReturn
+      : aiAgentService.updateAIAgent
+  expect(save).not.toHaveBeenCalled()
+  save.mockResolvedValueOnce(input)
+  const saved = await procedure.handler?.({
+    context: { workspace, member: { role: "owner" } },
+    input,
+  })
+  expect(saved.javisMcpGroups).toEqual(["send"])
+})
+
 describe("DELETE /v1/ai-agents/{id}", () => {
   const procedure = findProcedure("DELETE", "/v1/ai-agents/{id}")
 

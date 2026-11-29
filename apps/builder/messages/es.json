@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "Selecciona el contacto y su bandeja de mensajes directos de Zalo Account. Después, pide a Javis que prepare el mensaje de nuevo.",
+      "waitingChannel": "Esperando la confirmación del canal",
+      "threadId": "ID del chat",
+      "memory": "Memoria",
+      "memoryEmpty": "Todavía no hay preferencias guardadas.",
+      "memoryHint": "Envía /remember seguido de una preferencia para usarla en tus chats de Javis en este espacio de trabajo.",
+      "memorySaved": "Preferencia guardada.",
+      "memoryTooLong": "Usa un máximo de 320 caracteres por preferencia.",
+      "memoryFull": "La memoria está llena. Elimina una preferencia para añadir otra.",
+      "memorySource": "Mensaje de origen",
+      "memoryError": "No se pudo cargar o actualizar la memoria. Inténtalo de nuevo.",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "Solicitudes al modelo: {models} · Pasos de herramientas: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "Usuario"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "MCP interno de ChatWork",
+      "read": "Leer datos del espacio",
+      "crm": "Gestionar etiquetas CRM",
+      "settings": "Gestionar ajustes y horarios",
+      "send": "Enviar mensajes desde la bandeja",
+      "off": "Desactivado"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

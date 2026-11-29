@@ -46,13 +46,14 @@ describe("Javis MCP delegation catalog", () => {
     expect(getJavisMcpMutationOperationId("workspace_settings_update")).toBe(
       "workspaceSettings.update",
     )
-    expect(getJavisMcpMutationOperationId("messages_create")).toBeUndefined()
+    expect(getJavisMcpMutationOperationId("messages_create")).toBe(
+      "messages.create",
+    )
     expect(getJavisMcpMutationOperationId("toString")).toBeUndefined()
   })
 
   test.each([
     ["DELETE", "/v1/tags/{id}"],
-    ["POST", "/v1/conversations/{conversationId}/messages"],
     ["PUT", "/v1/working-hours/{id}/members"],
     ["GET", "/v1/workspace/tokens"],
     ["GET", "/v1/analytics/inbound-contacts-by-channel?workspaceId=2"],
@@ -61,6 +62,28 @@ describe("Javis MCP delegation catalog", () => {
     [undefined, "/v1/tags"],
   ])("denies unsupported method/path pair %s %s", (method, path) => {
     expect(isJavisMcpRouteAllowed("manage", method, path)).toBe(false)
+  })
+
+  test("only delegates a pinned plain-text send with a durable command ID", () => {
+    const input = {
+      conversationId: "7",
+      inboxId: "6",
+      clientId: "8",
+      text: "Hello",
+    }
+    expect(isJavisMcpMutationInputAllowed("messages_create", input)).toBe(true)
+    expect(
+      isJavisMcpMutationInputAllowed("messages_create", {
+        conversationId: "7",
+        text: "fallback",
+      }),
+    ).toBe(false)
+    expect(
+      isJavisMcpMutationInputAllowed("messages_create", {
+        ...input,
+        flowId: "4",
+      }),
+    ).toBe(false)
   })
 
   test("binds only user-approvable management fields and requires a real change", () => {

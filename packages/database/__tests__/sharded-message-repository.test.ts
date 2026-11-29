@@ -3867,3 +3867,58 @@ test("throws when the registered Zalo stable creation primary is unavailable", a
   ).rejects.toThrow("registered primary down")
   expect(manager.getShardForWrite).not.toHaveBeenCalled()
 })
+
+test("workspace inbound evidence filters before limiting and orders backfilled shards by exact time", async () => {
+  const older = makeShardInfo("archive", "archive")
+  const active = makeShardInfo("active", "active")
+  const before = { id: "51", createdAt: "2026-11-30T08:00:00.000452Z" }
+  const where = vi.fn()
+  const manager = {
+    getShardsForTimeRange: vi.fn().mockResolvedValue([older]),
+    getWriteShardInfo: vi.fn().mockResolvedValue(active),
+    withShardClientForRead: vi.fn(async (shard, read) => {
+      const row = {
+        id: shard.id === "archive" ? "90" : "12",
+        createdAt: new Date("2026-11-29"),
+        createdAtExact:
+          shard.id === "archive"
+            ? "2026-11-29T00:00:00.000121Z"
+            : "2026-11-29T00:00:00.000456Z",
+      }
+      const chain = {
+        from: vi.fn().mockReturnThis(),
+        where: vi.fn().mockImplementation((predicate) => {
+          where(predicate)
+          return chain
+        }),
+        orderBy: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockResolvedValue([row]),
+      }
+      return await read({
+        select: vi
+          .fn()
+          .mockReturnValueOnce(chain)
+          .mockReturnValue({ from: () => ({ where: async () => [] }) }),
+      })
+    }),
+  }
+  const rows = await new ShardedMessageRepository(
+    manager as never,
+  ).listEvidence({ workspaceId: "41", limit: 1, before })
+  expect(rows.map((row) => row.id)).toEqual(["12"])
+  for (const [condition] of where.mock.calls) {
+    const query = new PgDialect().sqlToQuery(condition)
+    expect(query.params).toEqual(
+      expect.arrayContaining([
+        "41",
+        "contact",
+        "incoming",
+        "message",
+        before.createdAt,
+        before.id,
+      ]),
+    )
+    expect(query.sql).toContain('"workspaceId"')
+    expect(query.sql).not.toContain('"deletedAt" is null')
+  }
+})

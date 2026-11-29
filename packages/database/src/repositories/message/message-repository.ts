@@ -123,6 +123,15 @@ export interface PaginatedMessages {
   nextCursor: PaginationCursor | null
 }
 
+export interface MessageEvidenceQuery {
+  before?: { createdAt: string; id: string }
+  conversationId?: string
+  from?: string
+  limit: number
+  to?: string
+  workspaceId: string
+}
+
 export interface ListMessagesQuery {
   contactInboxId?: string
   conversationId?: string
@@ -572,6 +581,10 @@ export interface IMessageRepository {
   }): Promise<boolean>
 
   listByConversation(query: ListMessagesQuery): Promise<PaginatedMessages>
+
+  listEvidence(
+    query: MessageEvidenceQuery,
+  ): Promise<(MessageWithAttachments & { createdAtExact: string })[]>
 
   listInboundContactInboxIds(input: {
     workspaceId: string

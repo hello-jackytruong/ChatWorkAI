@@ -1,6 +1,17 @@
 {
   "agentos": {
     "workspace": {
+      "selectSendRecipient": "連絡先と対応する Zalo Account のダイレクトメッセージ受信箱を選び、Javis にメッセージをもう一度準備するよう依頼してください。",
+      "waitingChannel": "チャネルの確認待ち",
+      "threadId": "チャットID",
+      "memory": "メモリ",
+      "memoryEmpty": "保存された設定はまだありません。",
+      "memoryHint": "「/remember」に続けて希望の設定を送信すると、このワークスペースのJavisチャットで使用できます。",
+      "memorySaved": "設定を保存しました。",
+      "memoryTooLong": "設定は320文字以内で入力してください。",
+      "memoryFull": "メモリがいっぱいです。新しい設定を追加するには、既存の設定を削除してください。",
+      "memorySource": "元のメッセージ",
+      "memoryError": "メモリの読み込みまたは更新に失敗しました。もう一度お試しください。",
       "selectAgent": "Choose the Javis agent",
       "defaultAgent": "Default · {name} · {model}",
       "noAgent": "No compatible AI agent",
@@ -22,6 +33,7 @@
       "example": "How many customers messaged us today, and from which channels?",
       "send": "Send question",
       "retry": "Retry",
+      "runCounts": "モデル呼び出し: {models} · ツール実行: {tools}",
       "processing": "Working…",
       "loadError": "Could not load the workspace chat. Please try again.",
       "sendError": "Could not confirm your request. Try sending it again.",
@@ -990,6 +1002,14 @@
     "user": "ユーザー"
   },
   "aiAgent": {
+    "javisTools": {
+      "title": "ChatWork 内部 MCP",
+      "read": "ワークスペースのデータを読む",
+      "crm": "CRM タグを管理",
+      "settings": "設定と営業時間を管理",
+      "send": "受信トレイから送信",
+      "off": "無効"
+    },
     "routing": {
       "title": "Agent assignments",
       "description": "The workspace default covers connected inboxes. An inbox can use its own agent for automatic replies.",

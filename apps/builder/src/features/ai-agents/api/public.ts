@@ -1,6 +1,8 @@
 import { aiAgentService } from "@chatbotx.io/business"
 import { notFoundException } from "@chatbotx.io/business/errors"
+import { isWorkspaceAdminMember } from "@chatbotx.io/business/workspace-member/predicates"
 import { zodBigintAsString } from "@chatbotx.io/utils"
+import { ORPCError } from "@orpc/server"
 import { z } from "zod"
 import { mcpSpec } from "@/lib/orpc/mcp-annotations"
 import {
@@ -119,11 +121,17 @@ export const aiAgentsPublicRouter = {
     .input(createPublicAIAgentRequest)
     .output(publicAIAgentResourceSchema)
     .errors(possibleErrorsOnCreatingResource)
-    .handler(async ({ context, input }) =>
-      toPublicAIAgentResource(
+    .handler(async ({ context, input }) => {
+      if (
+        input.javisMcpGroups !== undefined &&
+        !(context.member && isWorkspaceAdminMember(context.member))
+      ) {
+        throw new ORPCError("FORBIDDEN")
+      }
+      return toPublicAIAgentResource(
         await aiAgentService.createAndReturn(context.workspace.id, input),
-      ),
-    ),
+      )
+    }),
 
   update: workspaceTokenAuthAPI
     .route({
@@ -147,6 +155,12 @@ export const aiAgentsPublicRouter = {
     .output(publicAIAgentResourceSchema)
     .errors(possibleErrorsOnMutatingResource)
     .handler(async ({ context, input }) => {
+      if (
+        input.javisMcpGroups !== undefined &&
+        !(context.member && isWorkspaceAdminMember(context.member))
+      ) {
+        throw new ORPCError("FORBIDDEN")
+      }
       const { id, ...data } = input
       return toPublicAIAgentResource(
         await aiAgentService.updateAIAgent(

@@ -8,6 +8,7 @@ import {
   and,
   desc,
   eq,
+  getTableColumns,
   gt,
   gte,
   inArray,
@@ -57,6 +58,7 @@ import type {
   IMessageRepository,
   ListIncomingTextsByContactInboxParams,
   ListMessagesQuery,
+  MessageEvidenceQuery,
   MessageForTranslation,
   MessageRef,
   MessageSourceRow,
@@ -127,8 +129,8 @@ function dedupeShardsByPhysicalId<T extends { shard: { id: string } }>(
 const createdAtExactSql = sql<string>`to_char(${messageModel.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
 
 function compareOutgoingDesc(
-  a: OutgoingBotMessage,
-  b: OutgoingBotMessage,
+  a: Pick<OutgoingBotMessage, "id" | "createdAtExact">,
+  b: Pick<OutgoingBotMessage, "id" | "createdAtExact">,
 ): number {
   if (a.createdAtExact !== b.createdAtExact) {
     return a.createdAtExact < b.createdAtExact ? 1 : -1
@@ -288,6 +290,7 @@ export class ShardedMessageRepository implements IMessageRepository {
   private async fetchAndGroupAttachments(
     shardClient: MessageShardDatabaseClient,
     messages: { id: string; createdAt: Date }[],
+    workspaceId?: string,
   ): Promise<Record<string, AttachmentModel[]>> {
     const messageIds = messages.map((m) => m.id)
     const messageCreatedAts = messages.map((m) => m.createdAt)
@@ -295,6 +298,7 @@ export class ShardedMessageRepository implements IMessageRepository {
       shardClient,
       messageIds,
       messageCreatedAts,
+      workspaceId,
     )
     return this.groupAttachmentsByMessageId(attachments)
   }
@@ -330,6 +334,7 @@ export class ShardedMessageRepository implements IMessageRepository {
     db: MessageShardDatabaseClient,
     messageIds: string[],
     messageCreatedAts?: Date[],
+    workspaceId?: string,
   ): Promise<AttachmentModel[]> {
     if (messageIds.length === 0) {
       return []
@@ -339,13 +344,23 @@ export class ShardedMessageRepository implements IMessageRepository {
       const perMessageConditions = messageIds.map((id, i) =>
         and(
           eq(attachmentModel.messageId, id),
-          eq(attachmentModel.messageCreatedAt, messageCreatedAts[i]),
+          matchesCreatedAt(
+            attachmentModel.messageCreatedAt,
+            messageCreatedAts[i],
+          ),
         ),
       )
       const attachments = await db
         .select()
         .from(attachmentModel)
-        .where(or(...perMessageConditions))
+        .where(
+          and(
+            workspaceId
+              ? eq(attachmentModel.workspaceId, workspaceId)
+              : undefined,
+            or(...perMessageConditions),
+          ),
+        )
       return attachments as AttachmentModel[]
     }
 
@@ -1561,6 +1576,76 @@ export class ShardedMessageRepository implements IMessageRepository {
       throw firstFailure
     }
     return deleted
+  }
+
+  async listEvidence(query: MessageEvidenceQuery) {
+    const { workspaceId, conversationId, from, to, before, limit } = query
+    const shards = this.mergeWriteShard(
+      await this.getShardsForRange(
+        from ? new Date(from) : new Date(0),
+        new Date(before?.createdAt ?? to ?? Date.now()),
+      ),
+      await this.shardManager.getWriteShardInfo(workspaceId),
+    )
+    if (shards.length === 0) {
+      throw new MessageShardUnavailableError(
+        "No shards are available for message history",
+      )
+    }
+    const rows: (MessageWithAttachments & { createdAtExact: string })[] = []
+    // Backfilled messages can be on the current write shard regardless of their
+    // timestamps. Merge the top rows from every candidate physical shard.
+    for (const { shard } of shards) {
+      const page = await this.shardManager.withShardClientForRead(
+        shard,
+        async (client) => {
+          const messages = await client
+            .select({
+              ...getTableColumns(messageModel),
+              createdAtExact: createdAtExactSql,
+            })
+            .from(messageModel)
+            .where(
+              and(
+                eq(messageModel.workspaceId, workspaceId),
+                conversationId
+                  ? eq(messageModel.conversationId, conversationId)
+                  : and(
+                      eq(messageModel.senderType, "contact"),
+                      eq(messageModel.messageType, "incoming"),
+                      eq(messageModel.type, "message"),
+                    ),
+                ne(messageModel.messageType, "activity"),
+                from
+                  ? sql`${messageModel.createdAt} >= ${from}::timestamptz`
+                  : undefined,
+                to
+                  ? sql`${messageModel.createdAt} < ${to}::timestamptz`
+                  : undefined,
+                before
+                  ? sql`(${messageModel.createdAt}, ${messageModel.id}) < (${before.createdAt}::timestamptz, ${before.id}::bigint)`
+                  : undefined,
+              ),
+            )
+            .orderBy(desc(messageModel.createdAt), desc(messageModel.id))
+            .limit(limit)
+          if (!messages.length) {
+            return []
+          }
+          const attachments = await this.fetchAndGroupAttachments(
+            client,
+            messages,
+            workspaceId,
+          )
+          return messages.map((message) => ({
+            ...message,
+            attachments: attachments[message.id] ?? [],
+          }))
+        },
+      )
+      rows.push(...page)
+    }
+    return rows.sort(compareOutgoingDesc).slice(0, limit)
   }
 
   async listInboundContactInboxIds({

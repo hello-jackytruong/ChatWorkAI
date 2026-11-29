@@ -206,6 +206,15 @@ export const receiveMessage: MessageHandlers<ZaloAccountAuthValue>["receiveMessa
 export const sendMessage: MessageHandlers<ZaloAccountAuthValue>["sendMessage"] =
   async ({ ctx, data }) => {
     const route = accountContext(ctx.integrationDetail)
+    const approvedAccount = data.message.contentAttributes?.zaloAccount as
+      | { approvedAccountId?: string }
+      | undefined
+    if (
+      approvedAccount?.approvedAccountId &&
+      route.accountId !== approvedAccount.approvedAccountId
+    ) {
+      throw new Error("The approved Zalo Account changed before dispatch")
+    }
     const attachments = (
       data.zaloAccountContent ? [] : (data.message.attachments ?? [])
     ).map((attachment) => {

@@ -318,6 +318,7 @@ export const workspaceTokenAuthMidddleware = base.middleware(
             }),
             ...(javis?.approvalId && {
               approvedIdempotencyKey: javis.approvalId,
+              approvedRecipientVersion: javis.approvedRecipientVersion,
             }),
             ...(mobile && {
               user: mobile.user,

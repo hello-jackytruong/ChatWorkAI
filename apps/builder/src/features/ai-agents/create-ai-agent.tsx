@@ -50,6 +50,7 @@ import {
   type AIAgentActionOptions,
 } from "./components/ai-actions-field"
 import { JavisAgentFields } from "./components/javis-agent-fields"
+import { JavisMcpGroupField } from "./components/javis-mcp-group-field"
 import { WebSearchAuthorizedDomainsField } from "./components/web-search-authorized-domains-field"
 import {
   buildOpenaiCompatibleAgentModels,
@@ -369,6 +370,7 @@ export function CreateAIAgentDialog({
             </div>
 
             <AIToolMultiSelect name="tools" />
+            {manageJavis && <JavisMcpGroupField />}
             <WebSearchAuthorizedDomainsField />
             <AIActionsField options={actionOptions} />
             <div>
