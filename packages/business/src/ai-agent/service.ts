@@ -492,21 +492,6 @@ class AiAgentService extends BaseService {
     if (input.target === "inbox" && !input.inboxId) {
       throw validationException("inboxId", "An inbox is required.")
     }
-    if (input.agentId) {
-      const agent = await this.findByIdForWorkspace({
-        workspaceId,
-        id: input.agentId,
-      })
-      if (!agent) {
-        throw notFoundException("AI agent not found")
-      }
-      if (input.target === "javis" && !getJavisModel(agent.models)) {
-        throw validationException(
-          "agentId",
-          "Javis requires a native OpenAI model.",
-        )
-      }
-    }
     if (input.target === "default") {
       const id = input.agentId ?? (await this.findDefault(workspaceId))?.id
       if (id) {
@@ -517,18 +502,46 @@ class AiAgentService extends BaseService {
       }
       return this.getRouting(workspaceId)
     }
-    if (input.target === "javis") {
-      await db
-        .update(workspaceModel)
-        .set({ javisAgentId: input.agentId ?? null })
-        .where(eq(workspaceModel.id, workspaceId))
-    } else if (input.inboxId) {
-      await inboxService.updateAutoReplyAgent({
-        workspaceId,
-        id: input.inboxId,
-        agentId: input.agentId ?? null,
-      })
-    }
+
+    const { target, inboxId, agentId = null } = input
+    await withTemplateLockedTransaction(
+      async (tx) => {
+        if (agentId) {
+          await assertReferencable({
+            workspaceId,
+            parents: [{ kind: "aiAgent", resourceId: agentId }],
+            tx,
+          })
+          const agent = await this.findBy({
+            where: { workspaceId, id: agentId },
+            tx,
+          })
+          if (!agent) {
+            throw notFoundException("AI agent not found")
+          }
+          if (target === "javis" && !getJavisModel(agent.models)) {
+            throw validationException(
+              "agentId",
+              "Javis requires a native OpenAI model.",
+            )
+          }
+        }
+        if (target === "javis") {
+          await tx
+            .update(workspaceModel)
+            .set({ javisAgentId: agentId })
+            .where(eq(workspaceModel.id, workspaceId))
+        } else if (inboxId) {
+          await inboxService.updateAutoReplyAgent({
+            workspaceId,
+            id: inboxId,
+            agentId,
+            tx,
+          })
+        }
+      },
+      { workspaceId },
+    )
     await this.audit("update", "updated AI agent routing")
     return this.getRouting(workspaceId)
   }

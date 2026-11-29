@@ -216,8 +216,9 @@ class InboxService extends BaseService {
     workspaceId: string
     id: string
     agentId: string | null
+    tx: DatabaseClient
   }): Promise<void> {
-    const [inbox] = await db
+    const [inbox] = await props.tx
       .update(inboxModel)
       .set({ autoReplyAgentId: props.agentId })
       .where(

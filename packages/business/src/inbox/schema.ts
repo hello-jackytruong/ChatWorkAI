@@ -37,7 +37,7 @@ export type ListInboxesRequest = z.infer<typeof listInboxesRequest>
 export const inboxResource = createSelectSchema(inboxModel, {
   id: zodBigintAsString(),
   workspaceId: zodBigintAsString(),
-})
+}).omit({ autoReplyAgentId: true })
 export const inboxWithIntegrationsResource = inboxResource.extend({
   integrationWhatsapp: integrationWhatsappResource.nullish(),
   integrationWebchat: integrationWebchatResource.nullish(),

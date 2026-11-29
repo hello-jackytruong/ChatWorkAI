@@ -12,7 +12,7 @@ import z from "zod"
 // createSelectSchema(workspaceModel) would otherwise leak it verbatim.
 export const workspaceResource = createSelectSchema(workspaceModel, {
   id: zodBigintAsString(),
-}).omit({ token: true })
+}).omit({ token: true, javisAgentId: true })
 export type WorkspaceResource = z.infer<typeof workspaceResource>
 
 export const withWorkspaceIdSchema = z.object({

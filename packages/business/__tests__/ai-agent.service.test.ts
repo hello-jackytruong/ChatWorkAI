@@ -285,6 +285,7 @@ describe("AI agent assignments", () => {
         workspaceId,
         id: "page-1",
         agentId: aiAgent.id,
+        tx: expect.any(Object),
       })
       expect(mockUpdate).not.toHaveBeenCalled()
     } finally {
