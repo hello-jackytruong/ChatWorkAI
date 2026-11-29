@@ -23,14 +23,18 @@ describe("OAuth protected resource discovery", () => {
     env.MCP_PUBLIC_URL = undefined
   })
 
-  test("serves metadata for the configured MCP prefix", async () => {
-    const response = await getMetadata(["mcp", "messages"])
+  test.each([
+    "messages",
+    "sse",
+  ])("advertises the exact MCP endpoint for %s", async (transport) => {
+    const response = await getMetadata(["mcp", transport])
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({
       authorization_servers: ["https://app.chatbotx.io"],
       bearer_methods_supported: ["header"],
-      resource: "https://app.chatbotx.io/mcp",
+      resource: `https://app.chatbotx.io/mcp/${transport}`,
+      scopes_supported: ["openid", "profile", "email", "offline_access"],
     })
   })
 

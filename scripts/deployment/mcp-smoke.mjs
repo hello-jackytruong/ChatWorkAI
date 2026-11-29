@@ -61,10 +61,13 @@ async function smokeMcp(origin) {
     }
     const { body: metadata } = await fetchJson(origin, metadataPath, 200)
     if (
-      metadata.resource !== `${origin}/mcp` ||
-      !metadata.authorization_servers?.includes(origin)
+      metadata.resource !== `${origin}${endpoint}` ||
+      !metadata.authorization_servers?.includes(origin) ||
+      !metadata.scopes_supported?.includes("offline_access")
     ) {
-      throw new Error(`${metadataPath} advertises the wrong resource or issuer`)
+      throw new Error(
+        `${metadataPath} advertises the wrong resource, issuer, or OAuth scopes`,
+      )
     }
   }
 

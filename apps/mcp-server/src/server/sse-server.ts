@@ -411,7 +411,12 @@ export const createRequestListener =
         res.statusCode = 200
         res.setHeader("Cache-Control", "no-store")
         res.setHeader("Content-Type", "application/json")
-        res.end(JSON.stringify(buildProtectedResourceMetadata(req)))
+        const resourcePath = url.pathname.slice(protectedResourcePrefix.length)
+        res.end(
+          JSON.stringify(
+            buildProtectedResourceMetadata(req, resourcePath || "/mcp"),
+          ),
+        )
         return
       }
 

@@ -30,20 +30,20 @@ const resolvePublicOrigin = (req: IncomingMessage): string => {
   return `${protocol}://${host}`
 }
 
-const resolveMcpResourceUrl = (req: IncomingMessage): string =>
-  new URL("/mcp", resolvePublicOrigin(req))
-    .toString()
-    .replace(trailingSlashPattern, "")
+export const buildProtectedResourceMetadata = (
+  req: IncomingMessage,
+  resourcePath = "/mcp",
+) => {
+  const resource = new URL(resolvePublicOrigin(req))
+  resource.pathname = resourcePath
 
-const resolveMetadataUrl = (req: IncomingMessage, pathSuffix: string): string =>
-  new URL(pathSuffix, resolvePublicOrigin(req)).toString()
-
-export const buildProtectedResourceMetadata = (req: IncomingMessage) => ({
-  resource: resolveMcpResourceUrl(req),
-  authorization_servers: [resolveIssuer()],
-  scopes_supported: oauthScopes,
-  bearer_methods_supported: ["header"],
-})
+  return {
+    resource: resource.href,
+    authorization_servers: [resolveIssuer()],
+    scopes_supported: oauthScopes,
+    bearer_methods_supported: ["header"],
+  }
+}
 
 export const buildWwwAuthenticate = (
   req: IncomingMessage,
@@ -55,7 +55,7 @@ export const buildWwwAuthenticate = (
       ? `/mcp${pathSuffix}`
       : pathSuffix
   const metadataPath = `${protectedResourcePrefix}${publicPath}`
-  const metadataUrl = resolveMetadataUrl(req, metadataPath)
+  const metadataUrl = new URL(metadataPath, resolvePublicOrigin(req))
   const attributes = [`resource_metadata="${metadataUrl}"`]
   if (error) {
     attributes.unshift(

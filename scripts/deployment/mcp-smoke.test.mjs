@@ -12,6 +12,7 @@ for (const failure of [
   "missing transport",
   "wrong challenge",
   "wrong issuer",
+  "wrong resource",
 ]) {
   test(`MCP release smoke detects ${failure ?? "a working OAuth transport"}`, async () => {
     const requests = []
@@ -48,7 +49,11 @@ for (const failure of [
       if (url.startsWith("/.well-known/oauth-protected-resource/mcp/")) {
         response.end(
           JSON.stringify({
-            resource: `${origin}/mcp`,
+            resource:
+              failure === "wrong resource"
+                ? `${origin}/mcp`
+                : url.replace("/.well-known/oauth-protected-resource", origin),
+            scopes_supported: ["openid", "offline_access"],
             authorization_servers: [origin],
           }),
         )
