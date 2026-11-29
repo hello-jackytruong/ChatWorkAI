@@ -17,7 +17,6 @@ import {
   zaloAccountGroupMembersQuerySchema,
 } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
-import { aiAgentService } from "../ai-agent/service"
 import { dispatchAuditRecordSafely } from "../audit/dispatcher"
 import { conflictException, notFoundException } from "../errors"
 import { captureZaloAccountResourceMedia } from "../zalo-account-media/resource-capture"
@@ -92,6 +91,11 @@ export const zaloAccountGroupService = {
   }): Promise<boolean> {
     return isAllowedGroupFlow(
       await flowRepository.findCurrentVersionNodes(input),
+    )
+  },
+  async workspaceHasDefaultAiAgent(workspaceId: string) {
+    return await integrationZaloAccountGroupRepository.workspaceHasDefaultAiAgent(
+      workspaceId,
     )
   },
   async getAiMode(
@@ -471,7 +475,7 @@ export const zaloAccountGroupService = {
       input.aiMode !== "disabled" &&
       !(
         account.groupMessagingEnabled &&
-        (await aiAgentService.findDefault(input.workspaceId))
+        (await this.workspaceHasDefaultAiAgent(input.workspaceId))
       )
     ) {
       throw conflictException(

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   findAccount: vi.fn(),
+  workspaceHasDefaultAiAgent: vi.fn(),
   findGroup: vi.fn(),
   readAiAttributes: vi.fn(),
   finishCompleteSync: vi.fn(),
@@ -15,9 +16,6 @@ const mocks = vi.hoisted(() => ({
   takeRate: vi.fn(),
   beginSync: vi.fn(),
   withRuntimeAccount: vi.fn(),
-}))
-vi.mock("../src/ai-agent/service", () => ({
-  aiAgentService: { findDefault: vi.fn() },
 }))
 vi.mock("../src/zalo-account/group-rate-limit", () => ({
   takeGroupSendCapacity: mocks.takeRate,
@@ -42,6 +40,7 @@ vi.mock("@chatbotx.io/database/repositories", () => ({
   },
   integrationZaloAccountGroupRepository: {
     find: mocks.findGroup,
+    workspaceHasDefaultAiAgent: mocks.workspaceHasDefaultAiAgent,
     findByProviderId: mocks.findGroup,
     findByAnchor: mocks.findGroup,
     readAiAttributes: mocks.readAiAttributes,
@@ -68,7 +67,6 @@ vi.mock("../src/zalo-account/transport.service", () => ({
   },
 }))
 
-const { aiAgentService } = await import("../src/ai-agent/service")
 const { zaloAccountGroupService } = await import(
   "../src/zalo-account/group.service"
 )
@@ -362,9 +360,7 @@ describe("zaloAccountGroupService", () => {
   })
 
   it("reports missing send capability as an AI policy conflict for an accessible group", async () => {
-    vi.mocked(aiAgentService.findDefault).mockResolvedValueOnce({
-      id: "agent-1",
-    } as Awaited<ReturnType<typeof aiAgentService.findDefault>>)
+    mocks.workspaceHasDefaultAiAgent.mockResolvedValueOnce(true)
     mocks.updateInboxPolicy.mockResolvedValueOnce(null)
     mocks.findGroup.mockResolvedValueOnce({
       accessible: true,

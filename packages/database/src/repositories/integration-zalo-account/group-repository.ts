@@ -31,6 +31,14 @@ const scope = (input: { workspaceId: string; accountId: string }) =>
   )
 
 export const integrationZaloAccountGroupRepository = {
+  async workspaceHasDefaultAiAgent(workspaceId: string) {
+    const agent = await db.query.aiAgentModel.findFirst({
+      where: { workspaceId, isDefault: true },
+      columns: { id: true },
+    })
+    return Boolean(agent)
+  },
+
   async canAccessInbox(input: {
     workspaceId: string
     accountId: string
