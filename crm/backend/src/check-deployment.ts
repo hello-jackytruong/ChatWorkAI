@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { get } from 'node:http';
 import { isMcpOAuthEnabled } from './config/features.js';
 
 const appUrl = process.env.APP_URL;
@@ -28,7 +29,20 @@ if (isMcpOAuthEnabled()) {
   const meta = await discovery.json() as { authorization_servers: string[] };
   const issuer = new URL(process.env.MCP_OAUTH_ISSUER || appUrl).origin;
   assert.ok(meta.authorization_servers.includes(issuer), 'MCP metadata points to a different issuer');
-  const oauth = await request('/.well-known/oauth-authorization-server');
+  const metadataPath = '/.well-known/oauth-authorization-server';
+  // The local probe reaches the container directly, before Nginx supplies the public Host.
+  const oauth = process.argv.includes('--public') ? await request(metadataPath) :
+    await new Promise<Response>((resolve, reject) => {
+      get(new URL(metadataPath, origin), {
+        headers: { host: new URL(issuer).host }, signal: AbortSignal.timeout(10000),
+      }, async (res) => {
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of res) chunks.push(chunk);
+          resolve(new Response(Buffer.concat(chunks).toString(), { status: res.statusCode }));
+        } catch (error) { reject(error); }
+      }).on('error', reject);
+    });
   assert.equal(oauth.status, 200, 'OAuth issuer metadata unavailable');
   assert.ok((await oauth.json() as { issuer: string }).issuer === issuer, 'Unexpected OAuth issuer');
   const response = await request('/mcp', { method: 'POST' });

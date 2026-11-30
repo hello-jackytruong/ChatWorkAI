@@ -28,7 +28,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 const random = () => randomBytes(32).toString('hex');
 const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
 const values = {
-  APP_URL: 'http://127.0.0.1:3000',
+  APP_URL: 'https://crm.example.test',
   JWT_SECRET: random(),
   ENCRYPTION_KEY: random(),
   DB_PASSWORD: random(),
