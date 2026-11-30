@@ -1,0 +1,25 @@
+{
+  "name": "@zalocrm/mcp",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test",
+    "check": "tsc --noEmit --types node --strict --skipLibCheck --module nodenext --allowImportingTsExtensions src/index.ts src/http.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "mime-types": "^3.0.2",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/mime-types": "^3.0.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^6.0.0"
+  }
+}

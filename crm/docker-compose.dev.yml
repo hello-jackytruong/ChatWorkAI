@@ -1,0 +1,94 @@
+x-app: &app
+  image: zalocrm-local:dev
+  environment: &database
+    DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql://${DB_USER:-crmuser}:${DB_PASSWORD:?Set DB_PASSWORD}@db:5432/${DB_NAME:-zalocrm}}
+
+services:
+  app:
+    <<: *app
+    env_file: ${ZALO_ENV_FILE:-.env.dev}
+    environment:
+      <<: *database
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-1d}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      APP_URL: ${APP_URL:-http://localhost:${APP_PORT:-3080}}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "${APP_BIND_ADDR:-127.0.0.1}:${APP_PORT:-3080}:${PORT:-3000}"
+    volumes:
+      - ${DEV_MEDIA_DATA:-file_storage_dev}:/var/lib/zalo-crm/files
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then(r => r.json()).then(r => { if (r.status !== 'ok') process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  migrate:
+    <<: *app
+    pull_policy: never
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    container_name: zalo-crm-db-dev
+    environment:
+      POSTGRES_USER: ${DB_USER:-crmuser}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-zalocrm}
+      TZ: Asia/Ho_Chi_Minh
+    # Cùng quy ước với prod: log giờ VN, NHƯNG timezone=UTC để @default(now()) lưu UTC
+    # (Prisma đọc cột timestamp như UTC — đổi sang ICT sẽ lệch +7h).
+    command: >
+      postgres
+      -c timezone=UTC
+      -c log_timezone=Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - ${DEV_POSTGRES_DATA:-pg_data_dev}:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ${DEV_REDIS_DATA:-redis_data_dev}:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  clamav:
+    image: clamav/clamav:1.4
+    platform: linux/amd64 # This image runs under Docker emulation on Apple Silicon.
+    profiles: [antivirus]
+    volumes:
+      - ${DEV_CLAMAV_DATA:-clamav_data_dev}:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+
+volumes:
+  pg_data_dev:
+  file_storage_dev:
+  redis_data_dev:
+  clamav_data_dev:

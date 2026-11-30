@@ -1,0 +1,78 @@
+name: zalocrm-production
+
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  app:
+    image: ${CRM_IMAGE:?Set CRM_IMAGE}
+    restart: unless-stopped
+    env_file: ./app.env
+    ports:
+      - "127.0.0.1:${CRM_APP_PORT:-3188}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      CRM_RELEASE_ID: ${CRM_RELEASE_ID:?Set CRM_RELEASE_ID}
+      DATABASE_URL: postgresql://${DB_USER:-crmuser}:${DB_PASSWORD:?Set DB_PASSWORD}@db:5432/${DB_NAME:-zalocrm}
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>r.json()).then(r=>process.exit(r.status==='ok'?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - files:/var/lib/zalo-crm/files
+    networks: [app, data]
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logs
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-crmuser}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-zalocrm}
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [data]
+    logging: *bounded-logs
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --maxmemory-policy, noeviction]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - redis:/data
+    networks: [data]
+    logging: *bounded-logs
+
+networks:
+  app:
+  data:
+    internal: true
+
+volumes:
+  postgres:
+  redis:
+  files:

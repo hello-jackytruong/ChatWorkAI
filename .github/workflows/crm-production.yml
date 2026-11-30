@@ -1,0 +1,149 @@
+name: ZaloCRM CI and production
+
+on:
+  pull_request:
+    branches: [crm]
+  push:
+    branches: [crm]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zalocrm-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: source
+        name: Locate CRM source
+        run: |
+          if [[ -f crm/docker/compose.production.yml ]]; then
+            echo "path=crm" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=." >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Run CRM, frontend and MCP tests
+        working-directory: ${{ steps.source.outputs.path }}
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/test
+          MCP_OAUTH_E2E: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server shellcheck
+          npm --prefix backend ci
+          (cd backend && npm exec -- prisma generate)
+          npm --prefix frontend ci --legacy-peer-deps
+          npm --prefix mcp ci
+          npm --prefix backend test -- tests/feature-defaults.test.ts tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts
+          npm --prefix frontend test
+          npm --prefix mcp test
+          npm --prefix mcp run check
+          shellcheck scripts/deployment/*.sh
+      - id: tag
+        run: echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}/zalocrm:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.source.outputs.path }}
+          file: ${{ steps.source.outputs.path }}/docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.tag.outputs.tag }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=zalocrm
+          cache-to: type=gha,scope=zalocrm,mode=min
+      - name: Verify first install and MCP opt-out in Docker
+        working-directory: ${{ steps.source.outputs.path }}
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+        run: bash scripts/deployment/ci-smoke.sh "$IMAGE_TAG" "$GITHUB_SHA"
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker push "$IMAGE_TAG"
+          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")"
+          [[ "$digest_ref" =~ ^ghcr\.io/.+/zalocrm@sha256:[0-9a-f]{64}$ ]]
+          echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deploy verified CRM image
+        env:
+          PROD_HOST: ${{ secrets.PROD_HOST }}
+          PROD_USER: ${{ secrets.PROD_USER }}
+          PROD_PORT: ${{ secrets.PROD_PORT }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          CRM_PROD_ENV_FILE: ${{ secrets.CRM_PROD_ENV_FILE }}
+          GHCR_TOKEN: ${{ github.token }}
+          CRM_IMAGE: ${{ needs.verify.outputs.image }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${PROD_SSH_KEY:?Missing SSH key}"
+          : "${PROD_SSH_KNOWN_HOSTS:?Missing verified SSH host key}"
+          : "${CRM_PROD_ENV_FILE:?Missing CRM_PROD_ENV_FILE}"
+          port="${PROD_PORT:-22}"
+          [[ "$port" =~ ^[0-9]+$ ]]
+          [[ "$PROD_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$PROD_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$GITHUB_ACTOR" =~ ^[a-zA-Z0-9_-]+$ ]]
+          [[ "$CRM_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+/zalocrm@sha256:[0-9a-f]{64}$ ]]
+
+          session="$(mktemp -d)"
+          trap 'rm -rf -- "$session"' EXIT
+          printf '%s\n' "$PROD_SSH_KEY" | tr -d '\r' > "$session/key"
+          printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > "$session/known_hosts"
+          mkdir "$session/release"
+          printf '%s\n' "$CRM_PROD_ENV_FILE" > "$session/release/app.env"
+          printf '%s\n' "$GHCR_TOKEN" > "$session/release/github-token"
+          source_dir=.
+          if [[ -f crm/docker/compose.production.yml ]]; then source_dir=crm; fi
+          cp "$source_dir/docker/compose.production.yml" "$session/release/"
+          cp "$source_dir"/scripts/deployment/{production.sh,configure-nginx.sh,validate-config.py} "$session/release/"
+
+          release_id="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$release_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
+          ssh_opts=(-i "$session/key" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$session/known_hosts"
+            -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
+          # shellcheck disable=SC2016
+          receiver='set -euo pipefail; umask 077; session=$(mktemp -d); trap "rm -rf -- \"\$session\"" EXIT; tar -xz -C "$session"; bash "$session/production.sh" "$1" "$2" "$3" "$session"'
+          # The validated arguments expand locally before SSH passes them to the receiver.
+          # shellcheck disable=SC2029
+          tar -cz -C "$session/release" . |
+            ssh "${ssh_opts[@]}" "$PROD_USER@$PROD_HOST" "bash -c '$receiver' -- '$release_id' '$CRM_IMAGE' '$GITHUB_ACTOR'"
