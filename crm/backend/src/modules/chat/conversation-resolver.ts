@@ -16,6 +16,8 @@
  *   3. A2 theo contactId — dự phòng khi chưa có globalId (contact đã resolve đúng).
  *   4. Chưa có gì → tạo mới.
  */
+import { resolveMergedConversation } from '../chatbot/consolidate.js';
+import { runtimeOn } from '../chatbot/store.js';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../shared/database/prisma-client.js';
 
@@ -40,6 +42,10 @@ export async function findExistingUserConversation(args: ResolveConvArgs): Promi
     select: { id: true },
   });
   if (byThread) return byThread.id;
+  if (runtimeOn()) {
+    const canonical = await resolveMergedConversation(args.orgId, nickId, externalThreadId);
+    if (canonical) return canonical;
+  }
 
   // 2. GLOBALID-AWARE: cùng globalId trên CÙNG nick (UID khác do drift) → dùng lại hội thoại đó.
   //    globalId từ caller; thiếu thì tra từ Friend row của UID này.

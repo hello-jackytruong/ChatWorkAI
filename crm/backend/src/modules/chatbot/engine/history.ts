@@ -1,0 +1,346 @@
+import { Prisma } from '@prisma/client';
+import { access, type Viewer } from '../catalog/scope.js';
+import { check, field, found, rows, sql } from '../catalog/db.js';
+import { staffReplyAvailable } from '../assistance.js';
+import { getAssistant } from '../catalog/service.js';
+import { readHistoricalDocument } from '../catalog/knowledge.js';
+import { evidenceAvailable, messages, scopeFor } from './context.js';
+import { columns, getRun, steps, type RunRow, type SourceRef } from './store.js';
+
+export async function runEvidenceAvailable(orgId: string, runId: string) {
+  const row = await getRun(orgId, runId);
+  if (!row || row.kind !== 'customer' || row.decision !== 'reply') return false;
+  const assistant = await getAssistant(orgId, row.assistantId);
+  return (
+    !assistant.archived &&
+    assistant.publishedRevisionId === row.revisionId &&
+    (await evidenceAvailable(row, false))
+  );
+}
+const visible = (v: Viewer) => sql`r.org_id=${v.orgId} AND (r.kind='customer' OR r.principal_id=${v.userId})
+  AND EXISTS(SELECT 1 FROM (SELECT r.account_id,r.org_id) d WHERE ${access(v)})
+  AND (r.thread_id IS NULL OR EXISTS(SELECT 1 FROM conversations c WHERE c.org_id=r.org_id AND c.zalo_account_id=r.account_id
+      AND c.id=r.thread_id AND c.deleted_at IS NULL))`;
+export async function authorizedRun(v: Viewer, id: string) {
+  return found(
+    (await rows<RunRow>(sql`SELECT ${columns} FROM chatbot_runs r WHERE ${visible(v)} AND r.id=${id}`))[0],
+  );
+}
+export function summary(r: RunRow) {
+  const {
+    id,
+    kind,
+    assistantId,
+    revisionId,
+    botId,
+    botRevision,
+    accountId,
+    threadId,
+    decision,
+    reason,
+    createdAt,
+    originId,
+    sessionId,
+    permission,
+    mode,
+  } = r;
+  return {
+    id,
+    kind,
+    assistantId,
+    revisionId,
+    botId,
+    botRevision,
+    accountId,
+    threadId,
+    decision,
+    reason,
+    createdAt,
+    originId,
+    sessionId,
+    permission,
+    mode,
+  };
+}
+// Keep simulations and replays separate from messages that were handled in a real inbox.
+const conversationKey = sql`r.kind || ':' || coalesce(r.session_id,r.thread_id,r.bot_id,r.assistant_id)`;
+const historyNames = sql`
+  LEFT JOIN conversations c ON c.org_id=r.org_id AND c.id=r.thread_id AND c.zalo_account_id=r.account_id
+  LEFT JOIN contacts person ON person.org_id=r.org_id AND person.id=c.contact_id
+  LEFT JOIN friends f ON f.org_id=r.org_id AND f.zalo_account_id=c.zalo_account_id AND f.zalo_uid_in_nick=c.external_thread_id
+  LEFT JOIN zalo_accounts a ON a.org_id=r.org_id AND a.id=r.account_id
+  LEFT JOIN chatbot_sessions sess ON sess.org_id=r.org_id AND sess.id=r.session_id AND sess.principal_id=r.principal_id
+  LEFT JOIN chatbot_bots b ON b.org_id=r.org_id AND b.id=r.bot_id
+  LEFT JOIN chatbot_assistants ast ON ast.org_id=r.org_id AND ast.id=r.assistant_id`;
+const historyTitle = sql`coalesce(nullif(sess.title,''),nullif(c.group_name,''),nullif(f.alias_in_nick,''),
+  nullif(person.full_name,''),nullif(f.zalo_display_name,''),
+  CASE WHEN r.thread_id IS NOT NULL THEN 'Hội thoại Zalo' END, b.name,ast.draft->>'name','Trợ lý')`;
+
+const accented = 'àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ';
+const plain = accented.normalize('NFD').replace(/\p{M}/gu, '').replace('đ', 'd');
+const fold = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+
+const parseDate = (v: unknown) => {
+  const date = new Date(field(v, 40, true));
+  check(!isNaN(+date), 'Thời gian không hợp lệ.');
+  return date;
+};
+function filters(v: Viewer, p: Record<string, unknown>) {
+  const clauses = [visible(v)];
+  if (p.conversation) clauses.push(sql`${conversationKey}=${field(p.conversation, 200, true)}`);
+  if (p.botId) clauses.push(sql`r.bot_id=${field(p.botId, 160, true)}`);
+  if (p.assistantId) clauses.push(sql`r.assistant_id=${field(p.assistantId, 160, true)}`);
+  if (p.accountId) clauses.push(sql`r.account_id=${field(p.accountId, 160, true)}`);
+  if (p.threadId) clauses.push(sql`r.thread_id=${field(p.threadId, 160, true)}`);
+  if (p.status) clauses.push(sql`r.decision=${field(p.status, 32, true)}`);
+  if (p.from) clauses.push(sql`r.created_at>=${parseDate(p.from)}`);
+  if (p.to) clauses.push(sql`r.created_at<=${parseDate(p.to)}`);
+  if (p.kind) clauses.push(sql`r.kind=${field(p.kind, 32, true)}`);
+  if (p.channel === 'zalo_oa')
+    clauses.push(sql`EXISTS(SELECT 1 FROM chatbot_steps s WHERE s.org_id=r.org_id AND s.run_id=r.id
+      AND s.name='eligibility' AND s.detail#>>'{channel,kind}'='zalo_oa')`);
+  else if (p.channel === 'zalo_personal') clauses.push(sql`r.account_id IS NOT NULL`);
+  else if (p.channel) clauses.push(sql`false`);
+  if (p.search) {
+    const search = fold(field(p.search, 160, true));
+    const names = [
+      historyTitle,
+      sql`r.id`,
+      sql`b.name`,
+      sql`a.display_name`,
+      sql`ast.draft->>'name'`,
+      sql`person.full_name`,
+      sql`person.crm_name`,
+      sql`f.zalo_display_name`,
+    ];
+    clauses.push(sql`EXISTS(SELECT 1 FROM (SELECT 1) base ${historyNames}
+      WHERE ${Prisma.join(
+        names.map((name) => sql`strpos(translate(lower(${name}),${accented},${plain}),${search}) > 0`),
+        ' OR ',
+      )})`);
+  }
+  return Prisma.join(clauses, ' AND ');
+}
+export async function listRuns(v: Viewer, p: Record<string, unknown>) {
+  const limit = Number(p.limit ?? 40);
+  check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'Giới hạn trang không hợp lệ.');
+  let cursor = Prisma.empty;
+  if (p.cursor) {
+    const raw = Buffer.from(field(p.cursor, 300, true), 'base64url')
+      .toString('utf8')
+      .split('|');
+    check(raw.length === 2, 'Con trỏ trang không hợp lệ.');
+    cursor = sql`AND (r.created_at,r.id)<(${parseDate(raw[0])},${field(raw[1], 160, true)})`;
+  }
+  const found = await rows<RunRow>(sql`SELECT ${columns} FROM chatbot_runs r WHERE ${filters(v, p)} ${cursor}
+    ORDER BY r.created_at DESC,r.id DESC LIMIT ${limit + 1}`);
+  const list = found.slice(0, limit),
+    last = list.at(-1);
+  return {
+    items: p.conversation && p.transcript === 'true' ? await transcript(v, list) : list.map(summary),
+    nextCursor:
+      found.length > limit && last
+        ? Buffer.from(last.createdAt.toISOString() + '|' + last.id).toString('base64url')
+        : null,
+  };
+}
+export async function listHistoryConversations(v: Viewer, p: Record<string, unknown>) {
+  const limit = Number(p.limit ?? 30);
+  check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'Giới hạn trang không hợp lệ.');
+  let cursor = Prisma.empty;
+  if (p.cursor) {
+    const [date, id, extra] = Buffer.from(field(p.cursor, 350, true), 'base64url')
+      .toString('utf8')
+      .split('|');
+    check(date && id && !extra, 'Con trỏ trang không hợp lệ.');
+    cursor = sql`WHERE ("createdAt",id)<(${parseDate(date)},${field(id, 160, true)})`;
+  }
+  const found = await rows<{
+    id: string;
+    key: string;
+    title: string;
+    kind: string;
+    createdAt: Date;
+    threadId: string | null;
+    accountName: string | null;
+    runCount: number;
+    decision: string;
+  }>(sql`
+    WITH grouped AS (
+      SELECT DISTINCT ON (${conversationKey}) r.id,${conversationKey} key,r.kind,
+        r.thread_id "threadId",r.created_at "createdAt",r.decision,
+        count(*) OVER (PARTITION BY ${conversationKey})::int "runCount"
+      FROM chatbot_runs r WHERE ${filters(v, p)}
+      ORDER BY ${conversationKey},r.created_at DESC,r.id DESC
+    ), page AS (
+      SELECT * FROM grouped ${cursor} ORDER BY "createdAt" DESC,id DESC LIMIT ${limit + 1}
+    )
+    SELECT page.*,${historyTitle} title,a.display_name "accountName"
+    FROM page JOIN chatbot_runs r ON r.org_id=${v.orgId} AND r.id=page.id
+    ${historyNames}
+    ORDER BY page."createdAt" DESC,page.id DESC
+  `);
+  const items = found.slice(0, limit),
+    last = items.at(-1);
+  return {
+    items,
+    nextCursor:
+      found.length > limit && last
+        ? Buffer.from(last.createdAt.toISOString() + '|' + last.id).toString('base64url')
+        : null,
+  };
+}
+
+const receiptJoin = sql`LEFT JOIN messages m ON m.id=d.message_id AND m.conversation_id=d.thread_id AND m.sender_type='self'
+  AND m.zalo_msg_id=d.remote_id AND d.status IN ('accepted','delivered','read')`;
+const receiptStatus = sql`CASE WHEN m.seen_at IS NOT NULL THEN 'read' WHEN m.delivered_at IS NOT NULL THEN 'delivered' ELSE d.status END`;
+async function transcript(v: Viewer, list: RunRow[]) {
+  if (!list.length) return [];
+  const receipts = await rows<{ runId: string; status: string }>(sql`
+    SELECT DISTINCT ON (d.run_id) d.run_id "runId",${receiptStatus} status
+    FROM chatbot_deliveries d ${receiptJoin}
+    WHERE d.org_id=${v.orgId} AND d.kind='reply' AND d.run_id IN (${Prisma.join(list.map((r) => r.id))})
+    ORDER BY d.run_id,d.created_at DESC,d.id DESC
+  `);
+  // Resolve only trigger messages and the visible reply. References and trace are loaded on demand.
+  const entries = [];
+  for (const r of list) {
+    const pins = r.pins.filter((p) => r.triggerIds.includes(p.id));
+    const [available, pinned] = await Promise.all([
+      r.text ? evidenceAvailable(r, true) : true,
+      pins.length
+        ? messages({
+            kind: r.kind,
+            orgId: r.orgId,
+            assistantId: r.assistantId,
+            principalId: r.principalId,
+            accountId: r.accountId ?? undefined,
+            threadId: r.threadId ?? undefined,
+            pins,
+          })
+        : null,
+    ]);
+    entries.push({
+      ...summary(r),
+      input: r.input,
+      text: available ? r.text : null,
+      inputs: pinned?.lines ?? [],
+      triggerIds: r.triggerIds,
+      evidenceAvailable: available,
+      deliveryStatus: receipts.find((d) => d.runId === r.id)?.status ?? null,
+    });
+  }
+  return entries;
+}
+
+export async function runDetail(v: Viewer, id: string) {
+  const r = await authorizedRun(v, id),
+    events = await steps(v.orgId, id);
+  const available = await evidenceAvailable(r, true);
+  const enriched = [];
+  for (const e of events) {
+    const refs = e.detail.sources as SourceRef[] | undefined;
+    const detail = refs
+      ? {
+          ...e.detail,
+          sources: await Promise.all(
+            refs.map(async (ref) => {
+              const hit = await readHistoricalDocument(scopeFor(r), ref.versionId, ref.chunkId);
+              return hit
+                ? { ...ref, title: hit.title, locator: hit.locator, text: hit.text.slice(0, 1800) }
+                : { ...ref, unavailable: true };
+            }),
+          ),
+        }
+      : e.detail;
+    enriched.push({ ...e, detail });
+  }
+  const draft = (
+    await rows<{
+      id: string;
+      originalText: string;
+      text: string;
+      status: string;
+      revision: number;
+      approvedBy: string | null;
+    }>(sql`
+    SELECT id,original_text "originalText",text,status,revision,approved_by "approvedBy" FROM chatbot_drafts WHERE org_id=${v.orgId} AND run_id=${id}`)
+  )[0];
+  const delivery = await rows<{
+    kind: string;
+    status: string;
+    text: string;
+    remoteId: string | null;
+    messageId: string | null;
+    approvedBy: string | null;
+  }>(sql`
+    SELECT d.kind,${receiptStatus} status,d.text,d.remote_id "remoteId",d.message_id "messageId",d.approved_by "approvedBy",
+     m.delivered_at "deliveredAt",m.seen_at "readAt" FROM chatbot_deliveries d ${receiptJoin} WHERE d.org_id=${v.orgId} AND d.run_id=${id} ORDER BY d.created_at,d.id`);
+  const actions = await rows<{
+    id: string;
+    tool: string;
+    status: string;
+    detail: object;
+  }>(sql`SELECT id,tool,status,detail,approved_by "approvedBy" FROM chatbot_operations
+    WHERE org_id=${v.orgId} AND run_id=${id} ORDER BY created_at,id`);
+  const pinned = await messages({
+    kind: r.kind,
+    orgId: r.orgId,
+    assistantId: r.assistantId,
+    principalId: r.principalId,
+    accountId: r.accountId ?? undefined,
+    threadId: r.threadId ?? undefined,
+    pins: r.pins,
+  });
+  const canReadDraft =
+    available &&
+    (!draft || r.decision !== 'needs_staff' || (await staffReplyAvailable(v.orgId, id, draft.originalText)));
+  const deliveries = await Promise.all(
+    delivery.map(async (d) => ({
+      ...d,
+      text:
+        available &&
+        (d.kind !== 'staff_reply' || (await staffReplyAvailable(v.orgId, id, d.text, !!d.approvedBy)))
+          ? d.text
+          : null,
+    })),
+  );
+  return {
+    ...summary(r),
+    triggerIds: r.triggerIds,
+    inputs: pinned.lines,
+    input: r.input,
+    text: available ? r.text : null,
+    evidenceAvailable: available,
+    steps: enriched,
+    draft: draft
+      ? {
+          ...draft,
+          text: canReadDraft ? draft.text : null,
+          originalText: canReadDraft ? draft.originalText : null,
+        }
+      : null,
+    deliveries,
+    operations: actions.map((a) => ({ ...a, detail: available ? a.detail : null })),
+  };
+}
+export async function stats(v: Viewer, p: Record<string, unknown>) {
+  const [result] = await rows<Record<string, number | null>>(sql`WITH scoped AS (
+    SELECT r.* FROM chatbot_runs r WHERE ${filters(v, p)} AND r.kind='customer'
+  ), sends AS (SELECT ${receiptStatus} status FROM chatbot_deliveries d JOIN scoped r ON r.org_id=d.org_id AND r.id=d.run_id ${receiptJoin})
+  SELECT count(*)::int total,count(*) FILTER(WHERE decision='reply')::int generated,count(*) FILTER(WHERE decision='silent')::int silent,
+    count(*) FILTER(WHERE decision='error')::int failed,count(*) FILTER(WHERE decision='needs_staff')::int handoff,
+    count(*) FILTER(WHERE reason='missing_evidence')::int gaps,
+    (SELECT count(*)::int FROM chatbot_drafts d JOIN scoped r ON r.org_id=d.org_id AND r.id=d.run_id) draft,
+    (SELECT count(*)::int FROM sends WHERE status IN ('accepted','delivered','read')) accepted,
+    (SELECT count(*)::int FROM sends WHERE status IN ('delivered','read')) delivered,(SELECT count(*)::int FROM sends WHERE status='read') read,(SELECT count(*)::int FROM sends WHERE status='unknown') unknown,
+    (SELECT count(*)::int FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') "modelCalls",
+    (SELECT sum((s.detail->>'estimatedUsd')::numeric)::float FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') "estimatedUsd",
+    (SELECT count(s.detail->>'estimatedUsd')::int FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') "pricedCalls",
+    (SELECT COALESCE(sum((s.detail#>>'{usage,total_tokens}')::bigint),0)::float FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') tokens,
+    (SELECT count(*)::int FROM chatbot_judge_cases c JOIN scoped r ON r.org_id=c.org_id AND r.id=c.run_id WHERE c.verdict='missed') missed,
+    (SELECT count(*)::int FROM chatbot_judge_cases c JOIN scoped r ON r.org_id=c.org_id AND r.id=c.run_id WHERE c.verdict='intruded') intruded
+  FROM scoped`);
+  return result;
+}

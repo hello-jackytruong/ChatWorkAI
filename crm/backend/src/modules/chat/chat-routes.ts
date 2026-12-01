@@ -1,3 +1,6 @@
+import { withSendPolicy } from '../../shared/zalo-send-policy.js';
+import { BotError } from '../chatbot/policy.js';
+import { beforeManualSend,beforeExternalSend } from '../chatbot/store.js';
 import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-routes.ts — REST API for conversations and messages.
@@ -1249,6 +1252,7 @@ export async function chatRoutes(app: FastifyInstance) {
         counterReconciled,
       };
     } catch (err) {
+      if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
       const msg = err instanceof Error ? err.message : 'Touch profile failed';
       logger.warn(`[touch-profile] conv=${conv.id}: ${msg}`);
       // Reset cooldown nếu fail để lần sau retry sớm
@@ -1708,6 +1712,7 @@ export async function chatRoutes(app: FastifyInstance) {
       let zaloMsgId = '';
       let sendFail: { reason: string; code: string | null } | null = null;
       try {
+        await beforeManualSend(user.orgId,id,user.id,echoId);
         const sendResult = await instance.api.sendMessage(sendPayload, threadId, threadType);
         // zca-js trả về { message: { msgId } | null, attachment: [{ msgId }] }
         // Extract zaloMsgId từ message (text) hoặc attachment[0] (media) để dedup với selfListen
@@ -1854,6 +1859,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
       return safeMessage;
     } catch (err) {
+      if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
       logger.error('[chat] Send message error:', err);
       // 2026-06-09 (anh báo "Máy chủ lỗi" khi gửi tin): phân biệt lỗi ZALO nghiệp vụ
       // (vd "người này chặn không nhận tin từ người lạ") với lỗi hệ thống thật.
@@ -1978,6 +1984,7 @@ export async function chatRoutes(app: FastifyInstance) {
     // media + video retry) → FE axios timeout 30s báo lỗi DÙ đã gửi xong. Anh chốt: GỬI NỀN — trả về
     // NGAY {accepted}, vòng gửi chạy detached. Tin vẫn hiện live qua socket (emitChatMessage mỗi tin).
     // Lỗi từng tin chỉ log (không có HTTP response để trả). Gate validation phía trên VẪN đồng bộ.
+    const managed=await beforeManualSend(user.orgId,id,user.id);
     void (async () => {
     let sentCount = 0;
     const errors: Array<{ index: number; type: string; message: string }> = [];
@@ -1995,6 +2002,7 @@ export async function chatRoutes(app: FastifyInstance) {
       // album*: gom N ảnh album thành 1 cụm trong CRM (message-bubble gom theo albumKey).
       const toPersist: Array<{ sdkResult: unknown; content: string; contentType: string; albumKey?: string; albumIndex?: number; albumTotal?: number }> = [];
       try {
+        if (managed && i > 0) await beforeManualSend(user.orgId,id,user.id);
         if (m.messageType === 'text') {
           // D6 (2026-06-13): GIỮ format khi có biến — dịch offset style theo giá trị thật (an toàn).
           const rawStyles = Array.isArray(m.payload.styles) ? m.payload.styles : [];
@@ -2008,7 +2016,7 @@ export async function chatRoutes(app: FastifyInstance) {
           const useStyles = styles.length > 0;
           const sendPayload: Record<string, unknown> = { msg: rendered };
           if (useStyles) sendPayload.styles = styles;
-          const sdkResult = await zaloOps.sendMessage(zaloAccountId, threadId, threadType, sendPayload, io);
+          const sdkResult = await withSendPolicy(managed,()=>zaloOps.sendMessage(zaloAccountId, threadId, threadType, sendPayload, io));
           toPersist.push({
             sdkResult,
             content: useStyles
@@ -2020,7 +2028,7 @@ export async function chatRoutes(app: FastifyInstance) {
           const caption = await renderCaption(m.payload.caption);
           const dl = await downloadChatMedia({ url: m.payload.url }, 'image', mediaOwner);
           cleanups.push(dl.cleanup);
-          const sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
+          const sdkResult = await withSendPolicy(managed,()=>zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption));
           toPersist.push({
             sdkResult,
             content: JSON.stringify({ href: dl.stored.url, thumb: dl.stored.url, size: dl.stored.size }),
@@ -2042,7 +2050,7 @@ export async function chatRoutes(app: FastifyInstance) {
             stored.push(dl.stored);
           }
           const albumCaption = await renderCaption(allItems[0]?.caption);
-          const sdkResult = await zaloOps.sendImage(zaloAccountId, threadId, threadType, paths, io, albumCaption);
+          const sdkResult = await withSendPolicy(managed,()=>zaloOps.sendImage(zaloAccountId, threadId, threadType, paths, io, albumCaption));
           // Khách nhận 1 cụm album (gửi gộp). CRM render mỗi ảnh = 1 Message {href,thumb} NHƯNG gắn
           // albumKey/albumIndex/albumTotal để message-bubble GOM lại thành 1 album (MessageThread:2302).
           // sdkResult gắn ảnh đầu (lấy zaloMsgId), ảnh sau để trống id.
@@ -2064,8 +2072,9 @@ export async function chatRoutes(app: FastifyInstance) {
           try {
             sdkResult = await sendNativeVideo({ api: instance.api as any, threadId, threadType, videoPath: dl.path });
           } catch (vErr) {
+            if (managed) throw vErr;
             logger.warn('[send-block] native video lỗi, fallback sendFile:', vErr);
-            sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
+            sdkResult = await withSendPolicy(managed,()=>zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption));
           }
           toPersist.push({
             sdkResult,
@@ -2083,7 +2092,7 @@ export async function chatRoutes(app: FastifyInstance) {
           );
           const dl = await downloadChatMedia({ url: m.payload.url, filename: sendName, mimeType: meta.mime }, 'file', mediaOwner);
           cleanups.push(dl.cleanup);
-          const sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
+          const sdkResult = await withSendPolicy(managed,()=>zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption));
           toPersist.push({
             sdkResult,
             // name+mime+size đủ → CRM message-bubble getFileInfo hiện file-card (không rơi về '🔗 url').
@@ -2248,6 +2257,7 @@ export async function chatRoutes(app: FastifyInstance) {
       const uploadResults = await instance.api.uploadAttachment(tmpFiles, conversation.externalThreadId, threadType);
 
       // Bước 2: send message — zca-js sẽ re-upload (chấp nhận để có URLs đúng từ bước 1)
+      await beforeManualSend(user.orgId,id,user.id);
       const sendResult = await instance.api.sendMessage(
         { msg: '', attachments: tmpFiles },
         conversation.externalThreadId,
@@ -2488,6 +2498,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
     try {
       zaloRateLimiter.recordSend(senderNick.id);
+      await beforeExternalSend(user.orgId,senderNick.id,threadId,user.id);
       const sendResult = await instance.api.sendMessage({ msg: body.content }, threadId, 0);
       const sr = sendResult as unknown as { message?: { msgId?: number | string } | null };
       const zaloMsgId = String(sr?.message?.msgId ?? '');
@@ -2500,6 +2511,7 @@ export async function chatRoutes(app: FastifyInstance) {
         lookupVia,
       };
     } catch (err: unknown) {
+      if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(`[chat/send-handoff] failed: ${msg}`);
       return reply.status(500).send({ error: 'Gửi tin nội bộ thất bại — ' + msg });

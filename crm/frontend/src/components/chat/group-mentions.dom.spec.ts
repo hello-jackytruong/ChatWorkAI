@@ -215,3 +215,32 @@ it('finishes loading an open picker when another worker has the roster lease', a
     expect(get).toHaveBeenCalledTimes(2);
   } finally { editor.unmount(); }
 });
+
+it('keeps an employee edit made while their suggestion is in flight',async()=>{
+  get.mockResolvedValue(roster([ada]));
+  const thread=openThread();
+  try{
+    await flushPromises();
+    const control=thread.findComponent({name:'ThreadControl'});
+    if(control.exists())Object.assign(control.vm,{compose:async()=>true});
+    await thread.get('button.ai-btn').trigger('click');await flushPromises();
+    expect(thread.emitted('ask-ai')).toHaveLength(1);
+    thread.getComponent(RichTextEditor).vm.insertText('Để em kiểm tra');
+    await thread.setProps({aiSuggestion:'Văn bản từ yêu cầu trước'});await flushPromises();
+    expect(thread.getComponent(RichTextEditor).vm.getRichPayload().text).toBe('Để em kiểm tra');
+  }finally{thread.unmount();}
+});
+
+it('clears composed text and mention entities before the next recipient can send',async()=>{
+  get.mockResolvedValue(roster([ada]));
+  const thread=openThread();
+  try{
+    await flushPromises();
+    thread.getComponent(RichTextEditor).vm.insertText('Đính chính riêng cho khách A');
+    await flushPromises();
+    await thread.setProps({conversation:{...thread.props('conversation')!,id:'conversation-b',externalThreadId:'group-b'},messages:[]});
+    await flushPromises();
+    expect(thread.getComponent(RichTextEditor).vm.getRichPayload()).toMatchObject({text:'',mentions:[]});
+    expect((thread.get('button.send-btn').element as HTMLButtonElement).disabled).toBe(true);
+  }finally{thread.unmount();}
+});

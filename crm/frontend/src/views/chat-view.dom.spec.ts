@@ -182,3 +182,27 @@ it('toggles the filter drawer on mobile inbox and closes on Escape', async () =>
     expect(view.get('#chat-scope').isVisible()).toBe(false);
   } finally { view.unmount(); }
 });
+
+it('discards a slow suggestion after navigation even when the new conversation asks for one',async()=>{
+  vi.stubGlobal('innerWidth',390);
+  const conversations=['a','b'].map(id=>({id,threadType:'user',contact:{id,fullName:id},zaloAccount:{id:'nick'}}));
+  get.mockImplementation(async(url:string)=>{
+    if(url==='/conversations')return {data:{conversations}};
+    if(url.endsWith('/messages'))return {data:{messages:[]}};
+    if(url==='/zalo-accounts')return {data:[{id:'nick'}]};
+    return {data:{}};
+  });
+  let first!:(v:unknown)=>void;
+  post.mockImplementation(async(url:string,body:{conversationId?:string})=>url==='/ai/suggest'?
+    (body.conversationId==='a'?new Promise(r=>{first=r;}):{data:{content:'Gợi ý đúng cho B'}}):{data:{}});
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/chat/:convId?',name:'Chat',component:ChatView}]});
+  await router.push('/chat/a');
+  const view=shallowMount(ChatView,{global:{plugins:[router,createPinia()],stubs:{VIcon:true}}});
+  try{
+    await flushPromises();view.getComponent({name:'MessageThread'}).vm.$emit('ask-ai');
+    await router.push('/chat/b');await flushPromises();
+    view.getComponent({name:'MessageThread'}).vm.$emit('ask-ai');await flushPromises();
+    first({data:{content:'Không được hiện ở B'}});await flushPromises();
+    expect(view.getComponent({name:'MessageThread'}).props('aiSuggestion')).toBe('Gợi ý đúng cho B');
+  }finally{view.unmount();}
+});

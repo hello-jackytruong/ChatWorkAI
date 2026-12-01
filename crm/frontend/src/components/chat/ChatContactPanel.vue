@@ -956,6 +956,8 @@ const router = useRouter();
 // "Cannot access 'suggestText' before initialization" làm crash setup panel (fix 2026-06-06).
 const suggestText = ref('');
 const suggestLoading = ref(false);
+let suggestionRequest = 0;
+watch(() => props.conversationId, () => { ++suggestionRequest; suggestText.value=''; suggestLoading.value=false; }, {flush:'sync'});
 
 // Khi đổi sang contact mới, reset về tab Hồ sơ + refetch relations
 // (NotesSection tự fetch khi prop contactId đổi).
@@ -1164,15 +1166,18 @@ async function runAiSuggest() {
     toast.warning('Chưa có hội thoại để AI gợi ý');
     return;
   }
+  const conversationId = props.conversationId, request = ++suggestionRequest;
+  const current = () => conversationId === props.conversationId && request === suggestionRequest;
   suggestLoading.value = true;
   try {
-    const { data } = await api.post<{ content: string }>('/ai/suggest', { conversationId: props.conversationId });
+    const { data } = await api.post<{ content: string }>('/ai/suggest', { conversationId });
+    if (!current()) return;
     suggestText.value = (data?.content || '').trim();
   } catch (err) {
     const msg = (err as { response?: { data?: { error?: string } } }).response?.data?.error || 'AI suggest thất bại';
-    toast.error(msg);
+    if(current()) toast.error(msg);
   } finally {
-    suggestLoading.value = false;
+    if(current()) suggestLoading.value = false;
   }
 }
 
@@ -1184,7 +1189,7 @@ function onInsertSuggest() {
   if (!suggestText.value) return;
   emit('insert-suggestion', suggestText.value);
   // Phát event toàn cục cho ChatComposer nghe (giảm prop drill)
-  window.dispatchEvent(new CustomEvent('chat:insert-suggestion', { detail: { text: suggestText.value } }));
+  window.dispatchEvent(new CustomEvent('chat:insert-suggestion', { detail: { text: suggestText.value, conversationId: props.conversationId } }));
   toast.success('Đã chèn vào ô soạn tin');
 }
 

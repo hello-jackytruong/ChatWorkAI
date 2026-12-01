@@ -4,6 +4,8 @@
 **Cập nhật lần cuối:** 2026-06-15  
 **URL Cơ sở:** `http://localhost:3000` (phát triển) | `https://api.zalocrm.com` (sản xuất)
 
+Các API trợ lý trong CRM dùng phiên đăng nhập và tiền tố `/api/v1/chatbot`. Xem các route cấu hình, kiến thức và lịch sử tại [module chatbot](../../backend/src/modules/chatbot/) và [hướng dẫn vận hành](../huong-dan-tro-ly-chatbot.md).
+
 ---
 
 ## Mục Lục

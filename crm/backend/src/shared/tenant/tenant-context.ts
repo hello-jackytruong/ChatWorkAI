@@ -76,6 +76,7 @@ export function requireTenantContext(): TenantContext {
 }
 
 /**
+ * Settle lazy Prisma promises inside the storage frame so the query executes in its tenant.
  * Chạy `fn` trong một tenant scope tường minh — dùng cho worker/cron/socket/
  * webhook chạy NGOÀI request HTTP. Đây là API bắt buộc để Phase 1 enforce an toàn.
  *
@@ -96,7 +97,7 @@ export function withTenant<T>(
       role: opts?.role ?? 'system',
       bypassTenantGuard: opts?.bypassTenantGuard ?? false,
     },
-    fn,
+    () => Promise.resolve(fn()),
   );
 }
 
@@ -110,7 +111,7 @@ export function withTenant<T>(
 export function runSystemQuery<T>(fn: () => Promise<T>): Promise<T> {
   return storage.run(
     { orgId: '*', userId: 'system', role: 'system', bypassTenantGuard: true },
-    fn,
+    () => Promise.resolve(fn()),
   );
 }
 
@@ -124,5 +125,5 @@ export function runSystemQuery<T>(fn: () => Promise<T>): Promise<T> {
 export function runWithRlsApplied<T>(fn: () => Promise<T>): Promise<T> {
   const ctx = storage.getStore();
   if (!ctx) return fn();
-  return storage.run({ ...ctx, rlsConfigApplied: true }, fn);
+  return storage.run({ ...ctx, rlsConfigApplied: true }, () => Promise.resolve(fn()));
 }

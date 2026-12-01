@@ -9,11 +9,14 @@ import { mockZaloOps } from './test-helpers.js';
 const zaloOpsMock = mockZaloOps();
 
 const prismaMock = {
+  $executeRaw: vi.fn().mockResolvedValue(0),
   contact: {
+    findUnique: vi.fn(),
     findFirst: vi.fn(),
     create: vi.fn(),
   },
   friend: {
+    findFirst: vi.fn(),
     findMany: vi.fn(),
     update: vi.fn(),
   },
@@ -34,7 +37,12 @@ vi.mock('../src/modules/activity/activity-logger.js', () => ({
   logActivity: logActivityMock,
 }));
 
-const { syncFriendsForAccount } = await import('../src/modules/zalo/friend-sync-service.js');
+vi.mock('../src/modules/zalo/zalo-labels-routes.js', () => ({
+  syncLabelsIfStale: vi.fn().mockResolvedValue(null),
+}));
+
+const { logger } = await import('../src/shared/utils/logger.js');
+const { syncAccountFully, syncFriendsForAccount } = await import('../src/modules/zalo/friend-sync-service.js');
 
 function mockIO() {
   const toMock = { emit: vi.fn() };
@@ -49,6 +57,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.contact.findFirst.mockReset();
   prismaMock.contact.create.mockReset();
+  prismaMock.friend.findFirst.mockReset().mockResolvedValue(null);
+  prismaMock.contact.findUnique.mockReset().mockImplementation(async ({ where }) => ({
+    id: where.id, orgId: 'org-1', fullName: 'Existing contact',
+  }));
   prismaMock.friend.findMany.mockReset();
   prismaMock.friend.update.mockReset();
   applyFriendTransitionMock.mockReset().mockResolvedValue(undefined);
@@ -85,12 +97,36 @@ describe('syncFriendsForAccount — cooldown gate', () => {
 describe('syncFriendsForAccount — SDK fetch errors', () => {
   it('logs activity error when getAllFriends throws', async () => {
     zaloOpsMock.getAllFriends.mockRejectedValue(new Error('rate_limited'));
-    zaloOpsMock.getSentFriendRequests.mockRejectedValue(new Error('rate_limited'));
-    prismaMock.friend.findMany.mockResolvedValue([]);
     const r = await syncFriendsForAccount('za-err', 'org-1', { trigger: 'cron' });
-    // .catch(() => []) absorbs reject → liveCount 0 but no service-level error
-    expect(r.liveCount).toBe(0);
-    expect(r.errors).toBe(0);
+    expect(r).toMatchObject({ liveCount: 0, errors: 1 });
+    expect(logActivityMock).toHaveBeenCalledWith(expect.objectContaining({
+      systemSource: 'friend_sync_error',
+      details: expect.objectContaining({ operation: 'getAllFriends', error: 'rate_limited' }),
+    }));
+    expect(zaloOpsMock.getSentFriendRequests).not.toHaveBeenCalled();
+    expect(prismaMock.friend.findMany).not.toHaveBeenCalled();
+  });
+
+  it('syncs accepted friends and reports a failed sent-request lookup in the full summary', async () => {
+    zaloOpsMock.getAllFriends.mockResolvedValue([{ userId: 'uid-a', zaloName: 'Accepted' }]);
+    zaloOpsMock.getSentFriendRequests.mockRejectedValue(new Error('code 112'));
+    prismaMock.friend.findMany.mockResolvedValue([]);
+    prismaMock.contact.create.mockResolvedValue({ id: 'c-a', orgId: 'org-1' });
+    prismaMock.friend.update.mockResolvedValue({
+      id: 'f-a', contactId: 'c-a', zaloAccountId: 'za-partial', zaloUidInNick: 'uid-a',
+    });
+
+    const r = await syncAccountFully('za-partial', 'org-1', { trigger: 'connect', io: mockIO() });
+
+    expect(r.friends).toMatchObject({ liveCount: 1, upsertedFriends: 1, emittedCount: 1, errors: 1 });
+    expect(applyFriendTransitionMock).toHaveBeenCalledTimes(1);
+    expect(applyFriendTransitionMock).toHaveBeenCalledWith(expect.objectContaining({
+      zaloUidInNick: 'uid-a', newFriendshipStatus: 'accepted',
+    }));
+    expect(logActivityMock).toHaveBeenCalledWith(expect.objectContaining({
+      details: expect.objectContaining({ operation: 'getSentFriendRequests', error: 'code 112' }),
+    }));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/friend-sync-full:za-partial.*errors=1\b/));
   });
 });
 
@@ -152,12 +188,12 @@ describe('syncFriendsForAccount — diff-then-emit', () => {
 });
 
 describe('syncFriendsForAccount — contact resolution', () => {
-  it('reuses existing Contact when zaloUid match', async () => {
+  it('reuses the contact linked to the friend UID in this account', async () => {
     zaloOpsMock.getAllFriends.mockResolvedValue([
       { userId: 'uid-2', zaloName: 'KH Cũ', avatar: '', globalId: '', username: '' },
     ]);
     prismaMock.friend.findMany.mockResolvedValue([]); // no existing friend
-    prismaMock.contact.findFirst.mockResolvedValue({ id: 'c-existing' });
+    prismaMock.friend.findFirst.mockResolvedValue({ contact: { id: 'c-existing' } });
     prismaMock.friend.update.mockResolvedValue({
       id: 'f-new', contactId: 'c-existing', zaloAccountId: 'za-x',
     });
@@ -186,12 +222,12 @@ describe('syncFriendsForAccount — contact resolution', () => {
     expect(r.createdContacts).toBe(1);
     expect(prismaMock.contact.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        zaloUid: 'uid-3',
+        orgId: 'org-1',
         fullName: 'KH Mới Tạo',
         avatarUrl: 'avatar.png',
         hasZalo: true,
       }),
-      select: { id: true },
+      select: { id: true, orgId: true },
     });
   });
 });
@@ -203,7 +239,7 @@ describe('syncFriendsForAccount — pending sent requests', () => {
       { uid: 'uid-p', zaloName: 'KH Pending', avatar: '', globalId: '', username: '' },
     ]);
     prismaMock.friend.findMany.mockResolvedValue([]);
-    prismaMock.contact.findFirst.mockResolvedValue({ id: 'c-p' });
+    prismaMock.friend.findFirst.mockResolvedValue({ contact: { id: 'c-p' } });
     prismaMock.friend.update.mockResolvedValue({
       id: 'f-p', contactId: 'c-p', zaloAccountId: 'za-p',
     });

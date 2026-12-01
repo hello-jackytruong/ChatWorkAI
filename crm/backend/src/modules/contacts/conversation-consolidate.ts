@@ -10,7 +10,8 @@
  * tie → cũ nhất), dời message + FK phụ về canonical, XÓA conversation rỗng còn lại.
  * Idempotent. Dùng cho mergeContacts (A1) + script dọn data (A3).
  */
-import { prisma } from '../../shared/database/prisma-client.js';
+import {consolidateBotReferences} from '../chatbot/consolidate.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 
 export interface ConsolidateResult {
@@ -28,7 +29,7 @@ export async function consolidateContactConversations(contactId: string): Promis
 
   // Đếm message mỗi conversation → chọn canonical. Gom theo nick (zaloAccountId).
   const convs = await prisma.conversation.findMany({
-    where: { contactId },
+    where: { contactId, threadType:'user', isVirtual:false, deletedAt:null },
     select: { id: true, zaloAccountId: true, createdAt: true, _count: { select: { messages: true } } },
   });
   const byNick = new Map<string, typeof convs>();
@@ -43,7 +44,7 @@ export async function consolidateContactConversations(contactId: string): Promis
     // Canonical = nhiều tin nhất, tie → cũ nhất (createdAt asc).
     group.sort((a, b) =>
       b._count.messages - a._count.messages ||
-      a.createdAt.getTime() - b.createdAt.getTime());
+      a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
     const canonical = group[0];
     const others = group.slice(1);
     try {
@@ -70,18 +71,14 @@ export async function consolidateContactConversations(contactId: string): Promis
  * Trả số message đã dời.
  */
 async function mergeOneConversation(fromId: string, toId: string): Promise<number> {
-  return prisma.$transaction(async (tx) => {
+  return tenantTransaction(async (tx) => {
+    const duplicates=await consolidateBotReferences(tx,fromId,toId);
     // 1. Dời message KHÔNG trùng zaloMsgId (giữ unique). Trả số dòng dời.
     const movedRows = await tx.$executeRaw`
       UPDATE messages m
       SET conversation_id = ${toId}
       WHERE m.conversation_id = ${fromId}
-        AND (
-          m.zalo_msg_id IS NULL
-          OR NOT EXISTS (
-            SELECT 1 FROM messages t WHERE t.conversation_id = ${toId} AND t.zalo_msg_id = m.zalo_msg_id
-          )
-        )
+        AND NOT (m.id=ANY(${duplicates}::text[]))
     `;
     // 2. Tin trùng zaloMsgId còn sót ở fromId (đã có bản ở canonical) → xóa (an toàn, là bản dup).
     await tx.$executeRaw`DELETE FROM messages WHERE conversation_id = ${fromId}`;

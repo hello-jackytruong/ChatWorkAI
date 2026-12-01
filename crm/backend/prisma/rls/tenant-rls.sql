@@ -588,3 +588,19 @@ DROP POLICY IF EXISTS tenant_isolation ON "zalo_lead_events";
 CREATE POLICY tenant_isolation ON "zalo_lead_events"
   USING ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on')
   WITH CHECK ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on');
+
+-- Chatbot migrations install the tenant policy even before RLS rollout.
+DO $$
+DECLARE
+  chatbot_table regclass;
+BEGIN
+  FOR chatbot_table IN
+    SELECT c.oid::regclass FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_policy p ON p.polrelid = c.oid
+    WHERE n.nspname = current_schema() AND p.polname = 'chatbot_tenant'
+  LOOP
+    EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', chatbot_table);
+    EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', chatbot_table);
+  END LOOP;
+END $$;

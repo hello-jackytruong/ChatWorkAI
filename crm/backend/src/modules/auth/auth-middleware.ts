@@ -6,14 +6,24 @@
  * JWT cũ sau khi đổi password / admin reset password. Token thiếu 'tv' (legacy) → bypass
  * check vì user.jwtTokenVersion = 0 default.
  */
-import type { FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyRequest, FastifyReply, HookHandlerDoneFunction } from 'fastify';
 import { isMcpOAuthEnabled } from '../../config/features.js';
 import { getRedis } from '../../shared/redis-client.js';
 import { matchesSecret, restSecrets, verifyCredential } from '../mcp-auth/credential.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { enterTenantContext, runSystemQuery } from '../../shared/tenant/tenant-context.js';
 
-export async function authMiddleware(
+// Fastify's next hook must start in the frame that holds the verified tenant.
+export function authMiddleware(request: FastifyRequest, reply: FastifyReply, done?: HookHandlerDoneFunction) {
+  const verification = verifyRequest(request, reply);
+  if (!done) return verification;
+  void verification.then(() => {
+    if (reply.sent) return;
+    if (request.authCtx) enterTenantContext(request.authCtx);
+    done();
+  }, done);
+}
+async function verifyRequest(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {

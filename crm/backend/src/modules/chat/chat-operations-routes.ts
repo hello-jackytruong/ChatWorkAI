@@ -1,3 +1,6 @@
+import { withSendPolicy } from '../../shared/zalo-send-policy.js';
+import { BotError } from '../chatbot/policy.js';
+import { beforeManualSend } from '../chatbot/store.js';
 /**
  * chat-operations-routes.ts — Extended chat operations: reactions, typing, delete/undo/edit,
  * forward, pin/unpin, sticker, link, card. All ported from openzca CLI capabilities.
@@ -182,7 +185,7 @@ function pickString(source: Record<string, unknown>, keys: string[]): string | u
 }
 
 function handleError(err: unknown, reply: FastifyReply) {
-  if (err instanceof ZaloOpError) return reply.status(err.statusCode).send({ error: err.message });
+  if (err instanceof BotError || err instanceof ZaloOpError) return reply.status(err.statusCode).send({ error: err.message });
   logger.error('[chat-ops] Unexpected error:', err);
   return reply.status(500).send({ error: 'Internal server error' });
 }
@@ -517,6 +520,9 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         return reply.status(403).send({ error: 'Each target must be an active conversation on the source Zalo nick', code: 'FORWARD_TARGET_FORBIDDEN' });
       }
 
+      let managed=false;
+      for(const target of validTargets) if(await beforeManualSend(user.orgId,target.id,user.id)) managed=true;
+
       type FwdResp = { success?: unknown[]; fail?: unknown[] };
       let succeeded = 0;
       let failed = 0;
@@ -541,12 +547,12 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         const userTargets = validTargets.filter((t) => t.threadType !== 'group').map((t) => t.externalThreadId!);
         const groupTargets = validTargets.filter((t) => t.threadType === 'group').map((t) => t.externalThreadId!);
         if (userTargets.length) {
-          const res = (await (zaloOps.forwardMessage as any)(conv.zaloAccountId, textToForward, userTargets, 0, reference)) as FwdResp;
+          const res = (await withSendPolicy(managed,()=>(zaloOps.forwardMessage as any)(conv.zaloAccountId, textToForward, userTargets, 0, reference))) as FwdResp;
           succeeded += res?.success?.length ?? userTargets.length;
           failed += res?.fail?.length ?? 0;
         }
         if (groupTargets.length) {
-          const res = (await (zaloOps.forwardMessage as any)(conv.zaloAccountId, textToForward, groupTargets, 1, reference)) as FwdResp;
+          const res = (await withSendPolicy(managed,()=>(zaloOps.forwardMessage as any)(conv.zaloAccountId, textToForward, groupTargets, 1, reference))) as FwdResp;
           succeeded += res?.success?.length ?? groupTargets.length;
           failed += res?.fail?.length ?? 0;
         }
@@ -576,7 +582,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
                 params: JSON.stringify({ fileSize: stored.size }),
               });
               if (refs.contentType === 'image') {
-                sendResult = await zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io);
+                sendResult = await withSendPolicy(managed,()=>zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io));
               } else if (refs.contentType === 'video' && instance?.api) {
                 try {
                   sendResult = await sendNativeVideo({
@@ -586,18 +592,20 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
                     videoPath: downloaded.path,
                   });
                 } catch (err) {
+                  if (managed) throw err;
                   logger.warn('[chat-ops] native forward video failed, falling back to attachment:', err);
-                  sendResult = await zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io);
+                  sendResult = await withSendPolicy(managed,()=>zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io));
                 }
               } else if (refs.contentType === 'voice' || refs.contentType === 'audio') {
                 try {
-                  sendResult = await zaloOps.sendVoice(targetAccountId, threadId, threadType, downloaded.path);
+                  sendResult = await withSendPolicy(managed,()=>zaloOps.sendVoice(targetAccountId, threadId, threadType, downloaded.path));
                 } catch (err) {
+                  if (managed) throw err;
                   logger.warn('[chat-ops] forward voice failed, falling back to attachment:', err);
-                  sendResult = await zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io);
+                  sendResult = await withSendPolicy(managed,()=>zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io));
                 }
               } else {
-                sendResult = await zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io);
+                sendResult = await withSendPolicy(managed,()=>zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io));
               }
 
               const zaloMsgId = extractZaloMsgId(sendResult);
@@ -730,12 +738,13 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
       const stickerPayload = { id: stickerId, cateId: cateId || 0, type: type || 0 };
-      const result = await zaloOps.sendSticker(
+      const managed=await beforeManualSend(user.orgId,id,user.id);
+      const result = await withSendPolicy(managed,()=>zaloOps.sendSticker(
         conv.zaloAccountId,
         stickerPayload,
         conv.externalThreadId || '',
         threadType,
-      );
+      ));
 
       // Extract zaloMsgId từ sendSticker result để dedup với selfListen echo
       // (cũ: zaloMsgId undefined → selfListen tạo row 2 → double sticker UI)
@@ -798,7 +807,8 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
 
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
-      const result = await zaloOps.sendLink(conv.zaloAccountId, conv.externalThreadId || '', threadType, { link: url });
+      const managed=await beforeManualSend(user.orgId,id,user.id);
+      const result = await withSendPolicy(managed,()=>zaloOps.sendLink(conv.zaloAccountId, conv.externalThreadId || '', threadType, { link: url }));
 
       const created = await prisma.message.create({
         data: {
@@ -848,7 +858,8 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
 
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
-      const result = await zaloOps.sendCard(conv.zaloAccountId, conv.externalThreadId || '', threadType, contactId);
+      const managed=await beforeManualSend(user.orgId,id,user.id);
+      const result = await withSendPolicy(managed,()=>zaloOps.sendCard(conv.zaloAccountId, conv.externalThreadId || '', threadType, contactId));
 
       const created = await prisma.message.create({
         data: {

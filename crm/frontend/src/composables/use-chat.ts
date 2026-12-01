@@ -192,6 +192,7 @@ export interface Message {
   automationStepIndex?: number | null;
   // metadata mở rộng cho M11: sender = { kind, name, detail?, sequenceId?, stepIdx?, syncedFromNative? }
   metadata?: {
+    chatbot?: { runId:string; botId?:string; approvedBy?:string|null };
     sender?: {
       // Kind: 4 variant (Anh chốt 2026-06-02 hợp nhất user_native vào user_crm).
       // Legacy 'user_native' vẫn accept ở payload BE để backward compat — FE remap.
@@ -338,6 +339,7 @@ export function useChat() {
     get: () => workScope.scopeAccountId() ?? null,
     set: (v) => workScope.lockToNick(v),
   });
+  let suggestionRequest = 0;
   const aiSuggestion = ref('');
   const aiSuggestionLoading = ref(false);
   const aiSuggestionError = ref('');
@@ -393,9 +395,15 @@ export function useChat() {
     || (selectedConvDetail.value?.id === selectedConvId.value ? selectedConvDetail.value : null),
   );
 
-  function clearAiState() {
+  function invalidateAiSuggestion() {
+    suggestionRequest++;
+    aiSuggestionLoading.value = false;
     aiSuggestion.value = '';
     aiSuggestionError.value = '';
+  }
+
+  function clearAiState() {
+    invalidateAiSuggestion();
     aiSummary.value = '';
     aiSentiment.value = null;
   }
@@ -636,17 +644,22 @@ export function useChat() {
   }
 
   async function generateAiSuggestion() {
-    if (!selectedConvId.value) return;
+    const conversationId = selectedConvId.value;
+    if (!conversationId) return;
+    const request = ++suggestionRequest;
+    const current = () => request === suggestionRequest && selectedConvId.value === conversationId;
     aiSuggestionLoading.value = true;
+    aiSuggestion.value = '';
     aiSuggestionError.value = '';
     try {
-      const res = await api.post('/ai/suggest', { conversationId: selectedConvId.value });
+      const res = await api.post('/ai/suggest', { conversationId });
+      if (!current()) return;
       aiSuggestion.value = res.data.content || '';
       await fetchAiUsage();
     } catch (err: any) {
-      aiSuggestionError.value = err.response?.data?.error || 'Không thể tạo gợi ý AI';
+      if (current()) aiSuggestionError.value = err.response?.data?.error || 'Không thể tạo gợi ý AI';
     } finally {
-      aiSuggestionLoading.value = false;
+      if (current()) aiSuggestionLoading.value = false;
     }
   }
 
@@ -1306,6 +1319,7 @@ export function useChat() {
     sendMessage,
     sendMessageTo,
     generateAiSuggestion,
+    invalidateAiSuggestion,
     generateAiSummary,
     generateAiSentiment,
     clearAiState,

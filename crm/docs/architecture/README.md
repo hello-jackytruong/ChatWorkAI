@@ -47,3 +47,8 @@ Quyết định gốc: mô hình **"2 cuốn sổ"**.
 
 ### Cập nhật sơ đồ
 Sửa file `.mmd` tương ứng rồi chạy lại `/diagram` (re-render từ nguồn). Hoặc sửa `.excalidraw` trên excalidraw.com rồi re-render từ scene đã sửa.
+
+
+## Trợ lý trực kênh
+
+Listener ghi tin và sự kiện chatbot trong cùng transaction. Worker theo nick gộp sự kiện, kiểm chính sách, chụp phiên bản trợ lý và gọi model ngoài transaction. Quyết định tạo nháp, chuyển nhân viên hoặc xếp yêu cầu gửi có liên kết đến lượt chạy. Trước khi gọi SDK, worker giành quyền gửi trong PostgreSQL rồi kiểm lại phiên, nguồn và trạng thái tiếp quản. Phản hồi SDK thiếu mã xác nhận đi vào đối soát theo cuộc trò chuyện. Mỗi sự kiện lưu danh tính kênh và tài khoản. Bản triển khai kết nối Zalo cá nhân. [Module chatbot](../../backend/src/modules/chatbot/) · [Hướng dẫn vận hành](../huong-dan-tro-ly-chatbot.md).

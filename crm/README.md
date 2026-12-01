@@ -27,6 +27,10 @@ Trong hội thoại nhóm, gõ `@` và chọn thành viên theo tên hoặc UID.
 
 ## Tính năng
 
+### Trợ lý trực tin nhắn
+
+Cấu hình bot theo nick, tạo bản nháp cho nhân viên hoặc trả lời tự động. Mỗi lượt có lịch sử gắn với tài liệu, công cụ và trạng thái giao nhận. [Hướng dẫn thiết lập và kiểm tra câu trả lời](docs/huong-dan-tro-ly-chatbot.md).
+
 ### Mới trong v3.4
 - **Giao diện mới** — Redesign toàn diện UI: layout, theme sáng/tối, responsive desktop/mobile
 - **Giao diện Dashboard mới** — Trang điều hành thiết kế lại, biểu đồ + KPI trực quan hơn
@@ -167,6 +171,8 @@ Dùng chung file mẫu với production. Tạo `.env.dev` với quyền chỉ ch
 (umask 077; set -C; cat .env.example > .env.dev)
 docker compose --env-file .env.dev -f docker-compose.dev.yml up -d --build --wait
 ```
+
+Dev mount trực tiếp source backend. Prisma Client, thư viện npm và các migration nằm trong image. Khi đổi nhánh hoặc cập nhật schema, kiểm tra database đích (kể cả `COMPOSE_DATABASE_URL`), xem các migration chờ chạy và sao lưu dữ liệu cần giữ trước khi dùng lệnh có `--build` ở trên. Restart riêng container app sẽ dùng lại Prisma Client cũ. Lỗi thiếu bảng quota hoặc thiếu `groupRoster.updateMany` là dấu hiệu cần kiểm tra cả database và image.
 
 Mở [http://localhost:5173](http://localhost:5173) để phát triển giao diện với Vite HMR. Vite chuyển tiếp API, file upload và Socket.IO tới backend. Backend tự khởi động lại khi sửa mã trong `backend/src`. Compose chạy Prisma migration trước app khi khởi động stack.
 

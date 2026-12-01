@@ -1,3 +1,4 @@
+import { sendAttempts } from './zalo-send-policy.js';
 /**
  * zalo-operations.ts — DRY wrapper for all zca-js API calls.
  * Every Zalo operation goes through this service:
@@ -181,7 +182,7 @@ async function exec<T>(opts: ExecOptions, fn: (api: any) => Promise<T>): Promise
 
   // 3. Execute with retry on session expiry + transient network blip.
   //    MAX_ATTEMPTS=3 để lỗi socket tạm thời (album nhiều ảnh) có cơ hội thử lại.
-  const MAX_ATTEMPTS = 3;
+  const MAX_ATTEMPTS = sendAttempts();
   let lastError: any;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     try {
@@ -208,7 +209,7 @@ async function exec<T>(opts: ExecOptions, fn: (api: any) => Promise<T>): Promise
       lastError = err;
 
       // On first attempt, check if session expired → reconnect + retry
-      if (attempt === 0 && isSessionExpiredError(err)) {
+      if (MAX_ATTEMPTS > 1 && attempt === 0 && isSessionExpiredError(err)) {
         logger.warn(`[zalo-ops:${accountId}] Session expired during ${operation}, attempting reconnect...`);
         try {
           await attemptReconnect(accountId);

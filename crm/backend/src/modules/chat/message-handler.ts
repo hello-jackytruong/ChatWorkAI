@@ -1,8 +1,12 @@
+import { chatbotSchemaReady } from '../chatbot/schema-readiness.js';
+import {wakeAccount} from '../chatbot/wakeup.js';
 /**
  * message-handler.ts — persists incoming Zalo messages to the database.
  * Called from zalo-pool's startListener on every 'message' / 'undo' event.
  */
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { binding, runtimeOn, scopedSql } from '../chatbot/store.js';
+import { observeMessage, recallInputs } from '../chatbot/inbound.js';
 import { logger } from '../../shared/utils/logger.js';
 import { safeContactUpdate, safeContactCreate } from '../../shared/database/safe-contact-write.js';
 import { publishMessagePersisted } from '../../shared/bridge-bus.js';
@@ -298,9 +302,10 @@ export async function handleIncomingMessage(
     const conversation = await findOrCreateConversation(msg, account.orgId, contactId);
 
     const sentAt = new Date(msg.timestamp);
+    const botReady = runtimeOn() && (!msg.isBackfill || msg.isSelf) && await chatbotSchemaReady();
 
     // Dedup guard for self messages: if a self message exists in the last 30s, this is likely a selfListen echo of a CRM-sent message
-    if (msg.isSelf && msg.msgId) {
+    if (msg.isSelf && msg.msgId && !(botReady && (await withTenant(account.orgId,()=>binding(scopedSql,account.orgId,msg.accountId)))?.enabled)) {
       // For text: match by content. For attachments (image/video/file): match by contentType only —
       // CRM persists with our MinIO URL while Zalo echo carries Zalo CDN URL, so content strings differ.
       const isAttachment = msg.contentType && ['image', 'video', 'file'].includes(msg.contentType);
@@ -403,7 +408,7 @@ export async function handleIncomingMessage(
             syncedFromNative: true,
           }
         : undefined;
-      message = await prisma.message.create({
+      const createArgs: Parameters<typeof prisma.message.create>[0] = {
         data: {
           id: randomUUID(),
           conversationId: conversation.id,
@@ -435,12 +440,28 @@ export async function handleIncomingMessage(
             mentions: msg.mentions,
           }),
         },
-      });
+      };
+      let wake:Awaited<ReturnType<typeof observeMessage>>=undefined;
+      message = botReady && !msg.isBackfill
+        ? await withTenant(account.orgId, () => tenantTransaction(async tx => {
+            const saved = await tx.message.create(createArgs);
+            wake=await observeMessage(tx, account.orgId, conversation.id, saved.id, msg);
+            return msg.isSelf?tx.message.findUniqueOrThrow({where:{id:saved.id}}):saved;
+          }))
+        : await prisma.message.create(createArgs);
+      if(wake) void wakeAccount(wake);
     } catch (err: any) {
       // P2002 = unique constraint violation → duplicate zaloMsgId, skip silently.
       // 2026-05-21: trước khi skip, backfill cliMsgId vào row existing nếu chưa có
       // (case CRM-sent row insert TRƯỚC + listener echo về SAU mang cliMsgId thật).
       if (err?.code === 'P2002') {
+        if (botReady && !msg.isBackfill && !msg.isSelf && msg.msgId) {
+          const prior = await prisma.message.findFirst({ where: {conversationId:conversation.id,zaloMsgId:msg.msgId,isDeleted:false}, select:{id:true} });
+          if(prior) {
+            const wake=await withTenant(account.orgId,()=>tenantTransaction(tx=>observeMessage(tx,account.orgId,conversation.id,prior.id,msg)));
+            if(wake) void wakeAccount(wake);
+          }
+        }
         if (msg.cliMsgId && msg.msgId) {
           await prisma.message.updateMany({
             where: { zaloMsgId: msg.msgId, zaloCliMsgId: null },
@@ -1030,12 +1051,14 @@ async function findOrCreateConversation(
     });
   }
 
-  return prisma.conversation.create({
-    data: {
+  return prisma.conversation.upsert({
+    where: {zaloAccountId_externalThreadId:{zaloAccountId:msg.accountId,externalThreadId}},
+    update: {},
+    create: {
       id: randomUUID(),
       orgId,
       zaloAccountId: msg.accountId,
-      contactId: msg.threadType === 'user' ? contactId : contactId,
+      contactId,
       threadType: msg.threadType,
       externalThreadId,
       groupName: msg.threadType === 'group' ? msg.groupName : null,
@@ -1046,6 +1069,12 @@ async function findOrCreateConversation(
       isReplied: msg.isSelf,
     },
     select: { id: true, contactId: true },
+  }).catch(async err => {
+    if (err?.code !== 'P2002') throw err;
+    return prisma.conversation.findUniqueOrThrow({
+      where: {zaloAccountId_externalThreadId:{zaloAccountId:msg.accountId,externalThreadId}},
+      select: {id:true,contactId:true},
+    });
   });
 }
 
@@ -1077,6 +1106,7 @@ export async function handleMessageUndo(
   accountId: string,
   refs: { globalMsgIdNum: bigint | null; cliMsgIdNum: bigint | null },
 ): Promise<string[]> {
+  if (!accountId) return [];
   try {
     const orWhere: Array<Record<string, unknown>> = [];
     if (refs.globalMsgIdNum) orWhere.push({ zaloMsgIdNum: refs.globalMsgIdNum });
@@ -1092,8 +1122,8 @@ export async function handleMessageUndo(
 
     // Fetch rows TRƯỚC khi update để biết id để emit socket sau.
     const affected = await prisma.message.findMany({
-      where: { OR: orWhere, isDeleted: false },
-      select: { id: true, conversationId: true, zaloMsgId: true },
+      where: { conversation: { zaloAccountId: accountId }, OR: orWhere, isDeleted: false },
+      select: { id: true, conversationId: true, zaloMsgId: true, conversation:{ select:{orgId:true} } },
     });
     if (affected.length === 0) {
       logger.warn(
@@ -1102,10 +1132,19 @@ export async function handleMessageUndo(
       return [];
     }
 
-    await prisma.message.updateMany({
-      where: { id: { in: affected.map((m) => m.id) } },
-      data: { isDeleted: true, deletedAt: recalledAt },
-    });
+    if (runtimeOn() && await chatbotSchemaReady()) {
+      for (const orgId of new Set(affected.map(m=>m.conversation.orgId))) {
+        const rows=affected.filter(m=>m.conversation.orgId===orgId);
+        await withTenant(orgId,()=>tenantTransaction(async tx=>{
+          for(const id of [...new Set(rows.map(m=>m.conversationId))].sort()) {
+            await recallInputs(tx,orgId,id,rows.filter(m=>m.conversationId===id).map(m=>m.id));
+          }
+          await tx.message.updateMany({where:{id:{in:rows.map(m=>m.id)}},data:{isDeleted:true,deletedAt:recalledAt}});
+        }));
+      }
+    } else {
+      await prisma.message.updateMany({where:{id:{in:affected.map(m=>m.id)}},data:{isDeleted:true,deletedAt:recalledAt}});
+    }
 
     for (const m of affected) {
       void applyContactInteraction({

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import type { RequestListener } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import type { Configuration } from 'oidc-provider';
+import {resolveRunGrant} from '../chatbot/engine/mcp.js';
 import { config } from '../../config/index.js';
 import { getRedis } from '../../shared/redis-client.js';
 import { logger } from '../../shared/utils/logger.js';
@@ -119,7 +120,7 @@ export function createRestExchange(exchange: ReturnType<typeof createOAuthProvid
     if (!auth) return null;
     const { identity, scopes, actor, clientId } = auth;
     return {
-      scopes, actor, clientId, userId: identity.id, orgId: identity.orgId,
+      scopes, actor, clientId, ...(auth.chatbot ? {chatbot:true} : {}), userId: identity.id, orgId: identity.orgId,
       ...(operation && { crmToken: issueCredential(restSecrets.key, identity, operation, actor, clientId) }),
     };
   };
@@ -173,6 +174,7 @@ export async function registerMcpAuth(app: FastifyInstance) {
     uploadRoot: process.env.MCP_UPLOAD_ROOT,
     allowedOrigins: process.env.MCP_ALLOWED_ORIGINS?.split(',').map((origin) => origin.trim()),
     exchange: createRestExchange(service.exchange),
+    chatbotGrant:resolveRunGrant,
     audit: (event: object) => logger.info('mcp_tool_call', event),
   });
   mountMcpRoutes(app, resource, mcp, service.handle);

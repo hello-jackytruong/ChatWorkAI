@@ -100,11 +100,15 @@ function logout() {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
-.mobile-main:has(.smax-chat-grid) {
+.mobile-main:has(.smax-chat-grid, .cb-workspace) {
   overflow: hidden;
 }
 .mobile-main-inner {
   padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+}
+.mobile-main-inner:has(.cb-workspace) {
+  height: 100%;
+  min-height: 0;
 }
 .mobile-main-inner:has(.smax-chat-grid) {
   padding-bottom: 0;

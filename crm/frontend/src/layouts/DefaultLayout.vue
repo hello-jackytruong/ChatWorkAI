@@ -299,6 +299,7 @@ interface NavTab {
 const primaryTabs: NavTab[] = [
   { path: '/',                       label: 'Dashboard',   icon: 'mdi-view-dashboard-outline', matchPrefix: '/$' },
   { path: '/chat',                   label: 'Tin nhắn',    icon: 'mdi-message-text-outline', resource: 'conversation' },
+  { path: '/assistants',             label: 'Trợ lý',      icon: 'mdi-robot-outline', resource: 'conversation' },
   { path: '/friends',                label: 'Bạn bè',      icon: 'mdi-account-multiple-outline', resource: 'friend' },
   { path: '/contacts',               label: 'Khách hàng',  icon: 'mdi-account-outline', resource: 'contact' },
   { path: '/appointments',           label: 'Lịch hẹn',    icon: 'mdi-calendar-outline' },
@@ -573,6 +574,21 @@ function logout() {
   background: var(--smax-grey-100);
 }
 .smax-main :deep(.v-main__wrap) { min-height: calc(100vh - var(--smax-topnav-h)); }
+/* The workspace owns scrolling. Fit it between the actual shell header and mobile navigation. */
+.smax-app:has(.cb-workspace) :deep(.v-application__wrap) {
+  height: 100dvh;
+  min-height: 0;
+}
+.smax-main:has(.cb-workspace) {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.smax-main:has(.cb-workspace) :deep(.v-main__wrap) {
+  height: 100%;
+  min-height: 0;
+}
+
 
 /* Vuetify menus rendered from v-menu follow active Light/Dark surface tokens. */
 :deep(.v-overlay__content > .v-list) {

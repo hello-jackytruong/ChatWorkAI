@@ -11,7 +11,7 @@ import type { JwtPayload } from '../auth/auth-service.js';
 
 export const scopes = ['crm:read', 'crm:write', 'group:admin'] as const;
 type Scope = typeof scopes[number];
-type Worker = { userId: string; orgId: string; scopes: Scope[] };
+type Worker = { userId: string; orgId: string; scopes: Scope[]; chatbot?:boolean };
 export type CimdClient = { clientId: string; redirectUris: string[]; name: string; jwksUri?: string };
 export type PilotClient = ClientMetadata & { worker?: Worker };
 type IdentityServices = {
@@ -275,7 +275,7 @@ export function createOAuthProvider(options: Options) {
     if (!identity) return null;
     const authorizedScopes = (worker?.scopes ?? scopes).filter((scope) => token.scopes.has(scope));
     if (!authorizedScopes.length) return null;
-    return { identity, scopes: authorizedScopes, clientId: token.clientId, actor: access ? 'human' as const : 'worker' as const };
+    return { identity, scopes: authorizedScopes, clientId: token.clientId, ...(worker?.chatbot ? {chatbot:true} : {}), actor: access ? 'human' as const : 'worker' as const };
   }
 
   return { provider, handle, exchange };

@@ -1,4 +1,5 @@
-import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { prisma } from '../../shared/database/prisma-client.js';
+import { meteredSales, readSalesUsage } from '../chatbot/engine/quota.js';
 import { config } from '../../config/index.js';
 import { logger } from '../../shared/utils/logger.js';
 import { getProviderConfig, getAvailableProviders, resolveProviderApiKey, getProviderBaseUrl } from './provider-registry.js';
@@ -73,9 +74,7 @@ export async function updateAiConfig(orgId: string, input: { provider?: string; 
 
 export async function getAiUsage(orgId: string) {
   const currentConfig = await getAiConfig(orgId);
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
-  const usedToday = await prisma.aiSuggestion.count({ where: { orgId, createdAt: { gte: startOfDay } } });
+  const usedToday = await readSalesUsage(orgId);
   return {
     usedToday,
     maxDaily: currentConfig.maxDaily,
@@ -117,9 +116,10 @@ export async function generateText(provider: string, apiKey: string, model: stri
   throw new Error(`Unsupported AI provider: ${provider}`);
 }
 
-async function saveSuggestion(input: { orgId: string; conversationId: string | null; messageId?: string; type: AiTaskType; content: string; confidence: number }) {
+async function saveSuggestion(input: { id?: string; orgId: string; conversationId: string | null; messageId?: string; type: AiTaskType; content: string; confidence: number }) {
   return prisma.aiSuggestion.create({
     data: {
+      id: input.id,
       orgId: input.orgId,
       conversationId: input.conversationId,
       messageId: input.messageId,
@@ -137,15 +137,6 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
   ]);
 
   if (!currentConfig.enabled) throw new Error('AI is disabled for this organization');
-
-  // Atomic quota check — count inside transaction to prevent TOCTOU race
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
-  const withinQuota = await tenantTransaction(async (tx) => {
-    const usedToday = await tx.aiSuggestion.count({ where: { orgId: input.orgId, createdAt: { gte: startOfDay } } });
-    return usedToday < currentConfig.maxDaily;
-  });
-  if (!withinQuota) throw new Error('AI daily quota exceeded');
 
   const apiKey = await getProviderApiKey(input.orgId, currentConfig.provider);
   if (!apiKey) throw new Error('AI provider key is not configured');
@@ -166,7 +157,7 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
       ? buildSummaryPrompt(language)
       : buildSentimentPrompt(language);
 
-  const raw = await generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider));
+  const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider)));
 
   if (input.type === 'sentiment') {
     let parsed: SentimentResult;
@@ -181,6 +172,7 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
       reason: parsed.reason || raw,
     };
     await saveSuggestion({
+      id: reservationId,
       orgId: input.orgId,
       conversationId: input.conversationId,
       messageId: input.messageId,
@@ -193,6 +185,7 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
 
   const text = raw.trim();
   await saveSuggestion({
+    id: reservationId,
     orgId: input.orgId,
     conversationId: input.conversationId,
     messageId: input.messageId,
@@ -270,7 +263,8 @@ export async function parseAppointmentFromText(input: { orgId: string; text: str
 
   let raw: string;
   try {
-    raw = await generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider));
+    // Appointment parsing had no suggestion-history quota before the ledger migration.
+    ({ result: raw } = await meteredSales(input.orgId, undefined, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider))));
   } catch (err: unknown) {
     // AI fail (429 quota, timeout, network) → fallback to rule-based parser
     const msg = err instanceof Error ? err.message : String(err);
@@ -559,12 +553,6 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
   const currentConfig = await getAiConfig(input.orgId);
   if (!currentConfig.enabled) return { text, styles: [], source: 'fallback' };
 
-  // Quota check (cùng counter với các AI task khác)
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
-  const usedToday = await prisma.aiSuggestion.count({ where: { orgId: input.orgId, createdAt: { gte: startOfDay } } });
-  if (usedToday >= currentConfig.maxDaily) throw new Error('AI daily quota exceeded');
-
   const apiKey = await getProviderApiKey(input.orgId, currentConfig.provider);
   if (!apiKey) return { text, styles: [], source: 'fallback' };
 
@@ -572,7 +560,7 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
     // 2026-05-21 fix: cap đủ cho JSON output dài (text + nhiều style overlap per range).
     // Test với đoạn dự án 800 chars input → Gemini muốn trả ~7900 chars JSON ≈ 5000 tokens.
     // Set 8000 = sát limit Gemini 2.5 Flash (8192) + buffer. Nếu vẫn cap → cần shrink prompt.
-    const raw = await generateText(currentConfig.provider, apiKey, currentConfig.model, AI_FORMAT_SYSTEM_PROMPT, text, 8000, await getProviderBaseUrl(input.orgId, currentConfig.provider));
+    const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, AI_FORMAT_SYSTEM_PROMPT, text, 8000, await getProviderBaseUrl(input.orgId, currentConfig.provider)));
 
     let parsed: { ranges?: unknown } | null = null;
     try {
@@ -593,6 +581,7 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
 
     // Save vào aiSuggestion để track quota (nullable conversationId 2026-05-28)
     await saveSuggestion({
+      id: reservationId,
       orgId: input.orgId,
       conversationId: null,               // format-rich không gắn vào conv cụ thể
       type: 'reply_draft',                // reuse type để tránh schema migration
@@ -602,6 +591,7 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
 
     return { text, styles, source: 'ai' };
   } catch (err) {
+    if (err instanceof Error && err.message.includes('quota exceeded')) throw err;
     logger.warn('[ai-format-rich] AI call failed:', err);
     return { text, styles: [], source: 'fallback' };
   }

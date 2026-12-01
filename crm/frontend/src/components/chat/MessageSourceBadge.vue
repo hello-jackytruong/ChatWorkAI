@@ -49,7 +49,7 @@ const emit = defineEmits<{
 // Derive kind từ sentVia + metadata.sender
 // ✨ Anh chốt 2026-06-02: hợp nhất user_native vào user_crm (icon 🔄 trailing).
 // Variants còn lại: user_crm (CRM hoặc Native sync) | bot_automation | bot_ai | bot_system.
-type BadgeKind = 'user_crm' | 'bridge' | 'bot_automation' | 'bot_ai' | 'bot_system' | null;
+type BadgeKind = 'user_crm' | 'bridge' | 'bot_automation' | 'bot_ai' | 'bot_system' | 'unresolved' | null;
 
 const badgeKind = computed<BadgeKind>(() => {
   // ── Fix 2026-06-03 (Anh báo bug ảnh 2 chat nhóm + Minh Pháp) ──
@@ -66,6 +66,7 @@ const badgeKind = computed<BadgeKind>(() => {
     return null;
   }
 
+  if (['pending','unattributed_self'].includes(props.message.sentVia ?? '')) return 'unresolved';
   const meta = props.message.metadata?.sender;
   if (meta?.kind) {
     // Legacy 'user_native' → map về 'user_crm' (giữ syncedFromNative flag)
@@ -111,7 +112,7 @@ const showBadge = computed(() => {
   if (!badgeKind.value) return false;
 
   // Bot variants ALWAYS render (audit critical)
-  if (badgeKind.value.startsWith('bot_')) return true;
+  if (badgeKind.value==='unresolved'||badgeKind.value.startsWith('bot_')) return true;
 
   // User variants — group consecutive
   if (!props.prevMessage) return true;
@@ -202,10 +203,12 @@ const labelData = computed(() => {
         showSyncIcon: false,
       };
     }
+    case 'unresolved':
+      return {icon:'◷',label:props.message.sentVia==='pending'?'Đang đối soát':'Chưa rõ người gửi',tooltip:'Tin gửi từ nick này. CRM chưa xác định được người hoặc bot gửi.',clickable:false,showSyncIcon:false};
     case 'bot_ai':
       return {
         icon: '✨',
-        label: `Trợ lý AI · ${meta?.detail ?? 'phản hồi tự động'}`,
+        label: props.message.metadata?.chatbot ? `Trợ lý AI · ${meta?.name??'Bot'} · ${props.message.metadata.chatbot.approvedBy?'nhân viên duyệt':'tự gửi'}` : `Trợ lý AI · ${meta?.detail ?? 'phản hồi tự động'}`,
         tooltip: 'AI Trợ lý reply tự động — click audit',
         clickable: true,
         showSyncIcon: false,
@@ -257,8 +260,12 @@ function handleClick(): void {
 </script>
 
 <template>
+  <RouterLink v-if="showBadge && labelData && message.metadata?.chatbot?.runId" class="source-badge source-badge--bot_ai"
+    :to="{path:'/assistants/history',query:{runId:message.metadata.chatbot.runId}}" title="Xem lượt AI">
+    {{ labelData.icon }} {{ labelData.label }}
+  </RouterLink>
   <div
-    v-if="showBadge && labelData"
+    v-else-if="showBadge && labelData"
     class="source-badge"
     :class="`source-badge--${badgeKind}`"
     :title="labelData.tooltip"

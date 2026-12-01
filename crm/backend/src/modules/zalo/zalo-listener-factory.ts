@@ -1,5 +1,5 @@
 import { groupInfoCache } from './group-info-cache.js';
-import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
+import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { applyRosterEvent, markRostersForReconnect } from './group-roster.js';
 import { memberChange } from './group-membership-event.js';
 /**
@@ -818,7 +818,16 @@ export function attachZaloListener(ctx: ListenerContext): void {
 
   listener.on('friend_event', async (event: any) => {
     try {
+      const observedAt = new Date();
       await handleFriendEvent(accountId, event);
+      if (process.env.CHATBOT_ENABLED === 'true') {
+        const org = await resolveOrgId();
+        if (org) {
+          const { observeFriend } = await import('../chatbot/assistance.js');
+          await withTenant(org, () => observeFriend(org, accountId, event, observedAt)).catch(err =>
+            logger.warn(`[zalo:${accountId}] chatbot friend intake failed`, { reason: err instanceof Error ? err.name : 'unknown' }));
+        }
+      }
       // Coarse event (giữ backward-compat — không ai mới subscribe nhưng cũ có thể vẫn dùng)
       // PRIVACY 2026-06-11: scope org (chặn cross-tenant).
       await emitOrg('friend:event', { accountId, type: event.type, threadId: event.threadId });

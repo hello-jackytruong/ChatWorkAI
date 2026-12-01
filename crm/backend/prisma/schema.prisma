@@ -183,6 +183,19 @@ model Organization {
   mediaAlbums             MediaAlbum[]
   mediaUsageEvents        MediaUsageEvent[]
 
+  chatbotAccounts ChatbotAccount[]
+  chatbotAssistants ChatbotAssistant[]
+  chatbotBots ChatbotBot[]
+  chatbotConversationAliases ChatbotConversationAlias[]
+  chatbotDocuments ChatbotDocument[]
+  chatbotLessons ChatbotLesson[]
+  chatbotMessageAliases ChatbotMessageAlias[]
+  chatbotQuota ChatbotQuota[]
+  chatbotQuotaLimits ChatbotQuotaLimit?
+  chatbotRuns ChatbotRun[]
+  chatbotSessions ChatbotSession[]
+  chatbotSkills ChatbotSkill[]
+
   @@map("organizations")
 }
 
@@ -315,6 +328,9 @@ model User {
   ownedMediaAlbums          MediaAlbum[]                 @relation("MediaAlbumOwner")
   createdMediaAlbums        MediaAlbum[]                 @relation("MediaAlbumCreatedBy")
 
+  chatbotBots ChatbotBot[]
+  chatbotSessions ChatbotSession[]
+
   @@map("users")
 }
 
@@ -432,7 +448,16 @@ model ZaloAccount {
   groupRosters                      GroupRoster[]
   groupScans                       GroupScan[]
 
+  chatbotAccounts ChatbotAccount?
+  chatbotConversationAliases ChatbotConversationAlias[]
+  documentsByAccount ChatbotDocument[] @relation("chatbot_documents_account_idTozalo_accounts")
+  scopedChatbotDocuments ChatbotDocument[] @relation("chatbot_documents_org_id_account_idTozalo_accounts")
+  lessonsByAccount ChatbotLesson[] @relation("chatbot_lessons_account_idTozalo_accounts")
+  scopedChatbotLessons ChatbotLesson[] @relation("chatbot_lessons_org_id_account_idTozalo_accounts")
+  chatbotMessageAliases ChatbotMessageAlias[]
+
   @@map("zalo_accounts")
+  @@unique([orgId, id], map: "chatbot_zalo_org_account_key")
 }
 
 // 2026-06-06 (Anh chốt) — Trần an toàn SDK Zalo, cấu hình được (thay CATEGORY_LIMITS hardcode).
@@ -797,6 +822,15 @@ model Conversation {
   // 2026-06-18 — Cầu Telegram: 1 hội thoại = 1 forum topic (định tuyến reply).
   telegramTopic TelegramTopicMap?
 
+  assistanceByConversation ChatbotAssistance[] @relation("chatbot_assistance_conversation_idToconversations")
+  scopedChatbotAssistance ChatbotAssistance[] @relation("chatbot_assistance_org_id_account_id_conversation_idToconversations")
+  chatbotConversationAliases ChatbotConversationAlias[]
+  scopedChatbotDocuments ChatbotDocument[] @relation("chatbot_documents_org_id_account_id_thread_idToconversations")
+  documentsByThread ChatbotDocument[] @relation("chatbot_documents_thread_idToconversations")
+  scopedChatbotLessons ChatbotLesson[] @relation("chatbot_lessons_org_id_account_id_thread_idToconversations")
+  lessonsByThread ChatbotLesson[] @relation("chatbot_lessons_thread_idToconversations")
+  chatbotThreads ChatbotThread?
+
   @@unique([zaloAccountId, externalThreadId])
   @@index([orgId, zaloAccountId, isReplied, lastMessageAt])
   @@index([orgId, zaloAccountId, lastMessageAt])
@@ -809,6 +843,7 @@ model Conversation {
   // Tab Chính/Khác: filter tab + accountId, sort lastMessageAt desc.
   @@index([orgId, tab, zaloAccountId, lastMessageAt(sort: Desc)])
   @@map("conversations")
+  @@unique([orgId, zaloAccountId, id], map: "chatbot_conversation_scope_key")
 }
 
 // Individual message within a conversation
@@ -881,6 +916,8 @@ model Message {
   conversation Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   repliedBy    User?             @relation("RepliedMessages", fields: [repliedByUserId], references: [id])
   reactions    MessageReaction[]
+
+  chatbotMessageAliases ChatbotMessageAlias[]
 
   @@unique([conversationId, zaloMsgId])
   // BE-3 idempotency — 1 echoId duy nhất / conversation. Multiple NULL cho phép (tin cũ).
@@ -4083,4 +4120,551 @@ model MediaUsageEvent {
   @@index([mediaAssetId])
   @@index([orgId, createdAt])
   @@map("media_usage_events")
+}
+
+// Customer-facing assistant configuration, knowledge, decisions, and delivery evidence.
+model ChatbotAccount {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  kind String
+  externalId String @map("external_id")
+  zaloAccountId String? @unique @map("zalo_account_id")
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  zaloAccounts ZaloAccount? @relation(fields: [zaloAccountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotAssistance ChatbotAssistance[]
+  chatbotBindings ChatbotBinding[]
+  chatbotThreads ChatbotThread[]
+  @@unique([orgId, id])
+  @@unique([orgId, kind, externalId])
+  @@map("chatbot_accounts")
+}
+
+model ChatbotAssistance {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  kind String
+  botId String @map("bot_id")
+  botRevision Int @map("bot_revision")
+  accountId String @map("account_id")
+  conversationId String @map("conversation_id")
+  threadId String @map("thread_id")
+  epoch Int
+  runId String? @map("run_id")
+  triggerIds String[] @default([]) @map("trigger_ids")
+  peerId String? @map("peer_id")
+  mode String
+  question String
+  status String
+  open Boolean @default(true)
+  notifyOwner Boolean @default(false) @map("notify_owner")
+  approvedBy String? @map("approved_by")
+  answer String?
+  replyRemoteId String? @map("reply_remote_id")
+  requestRemoteId String? @map("request_remote_id")
+  attemptId String? @map("attempt_id")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+  expiresAt DateTime @default(dbgenerated("(now() + '24:00:00'::interval)")) @db.Timestamptz(6) @map("expires_at")
+  conversation Conversation @relation("chatbot_assistance_conversation_idToconversations", fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scopedConversation Conversation @relation("chatbot_assistance_org_id_account_id_conversation_idToconversations", fields: [orgId, accountId, conversationId], references: [orgId, zaloAccountId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotAccounts ChatbotAccount @relation(fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotRuns ChatbotRun? @relation(fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotThreads ChatbotThread @relation(fields: [orgId, threadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, runId])
+  @@index([orgId, accountId, status, createdAt], map: "chatbot_assistance_worker")
+  @@map("chatbot_assistance")
+}
+
+model ChatbotAssistantRevision {
+  id String @id
+  orgId String @map("org_id")
+  assistantId String @map("assistant_id")
+  revision Int
+  payload Json
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdBy String @map("created_by")
+  assistantRelation ChatbotAssistant @relation("chatbot_assistant_revisions_org_id_assistant_idTochatbot_assistants", fields: [orgId, assistantId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  publishedBy ChatbotAssistant[] @relation("chatbot_assistants_org_id_id_published_revision_idTochatbot_assistant_revisions")
+  @@unique([assistantId, revision])
+  @@unique([orgId, assistantId, id])
+  @@unique([orgId, id])
+  @@map("chatbot_assistant_revisions")
+}
+
+model ChatbotAssistant {
+  id String @id
+  orgId String @map("org_id")
+  revision Int @default(1)
+  archived Boolean @default(false)
+  draft Json
+  publishedRevisionId String? @map("published_revision_id")
+  revisions ChatbotAssistantRevision[] @relation("chatbot_assistant_revisions_org_id_assistant_idTochatbot_assistants")
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  publishedRevision ChatbotAssistantRevision? @relation("chatbot_assistants_org_id_id_published_revision_idTochatbot_assistant_revisions", fields: [orgId, id, publishedRevisionId], references: [orgId, assistantId, id], onDelete: NoAction, onUpdate: NoAction)
+  chatbotBots ChatbotBot[]
+  chatbotDocuments ChatbotDocument[]
+  chatbotLessons ChatbotLesson[]
+  @@unique([orgId, id])
+  @@map("chatbot_assistants")
+}
+
+model ChatbotBinding {
+  orgId String @map("org_id")
+  accountId String @id @map("account_id")
+  botId String @map("bot_id")
+  chatbotAccounts ChatbotAccount @relation(fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@index([botId], map: "chatbot_bindings_bot")
+  @@map("chatbot_bindings")
+}
+
+model ChatbotBotRevision {
+  orgId String @map("org_id")
+  botId String @map("bot_id")
+  revision Int
+  snapshot Json
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([botId, revision])
+  @@map("chatbot_bot_revisions")
+}
+
+model ChatbotBot {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  assistantId String @map("assistant_id")
+  name String
+  avatar String?
+  enabled Boolean @default(false)
+  mode String @default("human")
+  revision Int @default(1)
+  config Json
+  archived Boolean @default(false)
+  enabledAt DateTime? @db.Timestamptz(6) @map("enabled_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+  principalId String @map("principal_id")
+  chatbotAssistance ChatbotAssistance[]
+  chatbotBindings ChatbotBinding[]
+  chatbotBotRevisions ChatbotBotRevision[]
+  chatbotAssistants ChatbotAssistant @relation(fields: [orgId, assistantId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users User @relation(fields: [principalId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  chatbotDeliveries ChatbotDelivery[]
+  chatbotDrafts ChatbotDraft[]
+  chatbotIngress ChatbotIngress[]
+  chatbotJudgeCases ChatbotJudgeCase[]
+  chatbotPendingChats ChatbotPendingChat[]
+  @@unique([orgId, id])
+  @@map("chatbot_bots")
+}
+
+model ChatbotCase {
+  id String @id
+  orgId String @map("org_id")
+  runId String @map("run_id")
+  principalId String @map("principal_id")
+  expectation Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  chatbotRuns ChatbotRun @relation(fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@map("chatbot_cases")
+}
+
+model ChatbotConversationAlias {
+  orgId String @map("org_id")
+  accountId String @map("account_id")
+  originalId String @id @map("original_id")
+  externalId String @map("external_id")
+  conversationId String @map("conversation_id")
+  zaloAccounts ZaloAccount @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  conversations Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, accountId, externalId])
+  @@index([orgId, accountId, conversationId], map: "chatbot_aliases_canonical")
+  @@map("chatbot_conversation_aliases")
+}
+
+model ChatbotDelivery {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  threadId String @map("thread_id")
+  botId String @map("bot_id")
+  runId String @map("run_id")
+  accountId String @map("account_id")
+  chatThreadId String @map("chat_thread_id")
+  epoch Int
+  botRevision Int @map("bot_revision")
+  text String
+  triggerIds String[] @map("trigger_ids")
+  status String @default("queued")
+  kind String @default("reply")
+  approvedBy String? @map("approved_by")
+  reconciledBy String? @map("reconciled_by")
+  reconciledAt DateTime? @db.Timestamptz(6) @map("reconciled_at")
+  reconciliationNote String? @map("reconciliation_note")
+  attemptId String? @map("attempt_id")
+  remoteId String? @map("remote_id")
+  messageId String? @map("message_id")
+  reason String?
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotThreads ChatbotThread @relation(fields: [orgId, chatThreadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, runId, kind])
+  @@map("chatbot_deliveries")
+}
+
+model ChatbotDocumentChunk {
+  id String @id
+  orgId String @map("org_id")
+  versionId String @map("version_id")
+  position Int
+  locator Json
+  text String
+  words String[]
+  headingWords String[] @map("heading_words")
+  chatbotDocumentVersions ChatbotDocumentVersion @relation(fields: [orgId, versionId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([versionId, position])
+  @@index([words], map: "chatbot_chunk_words", type: Gin)
+  @@map("chatbot_document_chunks")
+}
+
+model ChatbotDocumentVersion {
+  id String @id
+  orgId String @map("org_id")
+  documentId String @map("document_id")
+  revision Int
+  filename String
+  mime String
+  contentHash String @map("content_hash")
+  original Bytes
+  state String @default("processing")
+  error String?
+  previewedBy String? @map("previewed_by")
+  publishedBy String? @map("published_by")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  effectiveFrom DateTime? @db.Timestamptz(6) @map("effective_from")
+  effectiveUntil DateTime? @db.Timestamptz(6) @map("effective_until")
+  sourceUrl String? @map("source_url")
+  chatbotDocumentChunks ChatbotDocumentChunk[]
+  chatbotDocuments ChatbotDocument @relation(fields: [orgId, documentId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([documentId, revision])
+  @@unique([orgId, id])
+  @@map("chatbot_document_versions")
+}
+
+model ChatbotDocument {
+  id String @id
+  orgId String @map("org_id")
+  title String
+  assistantId String? @map("assistant_id")
+  accountId String? @map("account_id")
+  threadId String? @map("thread_id")
+  createdBy String @map("created_by")
+  originalThreadId String? @map("original_thread_id")
+  chatbotDocumentVersions ChatbotDocumentVersion[]
+  zaloAccount ZaloAccount? @relation("chatbot_documents_account_idTozalo_accounts", fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scopedZaloAccount ZaloAccount? @relation("chatbot_documents_org_id_account_idTozalo_accounts", fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  scopedConversation Conversation? @relation("chatbot_documents_org_id_account_id_thread_idToconversations", fields: [orgId, accountId, threadId], references: [orgId, zaloAccountId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotAssistants ChatbotAssistant? @relation(fields: [orgId, assistantId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  conversation Conversation? @relation("chatbot_documents_thread_idToconversations", fields: [threadId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotLessons ChatbotLesson[]
+  @@unique([orgId, id])
+  @@map("chatbot_documents")
+}
+
+model ChatbotDraft {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  threadId String @map("thread_id")
+  accountId String @map("account_id")
+  conversationId String @map("conversation_id")
+  botId String @map("bot_id")
+  runId String @unique @map("run_id")
+  originalText String @map("original_text")
+  text String
+  messageIds String[] @map("message_ids")
+  epoch Int
+  revision Int @default(1)
+  botRevision Int @map("bot_revision")
+  status String @default("draft")
+  approvedBy String? @map("approved_by")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotThreads ChatbotThread @relation(fields: [orgId, threadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotLessons ChatbotLesson[]
+  @@unique([orgId, id])
+  @@map("chatbot_drafts")
+}
+
+model ChatbotIngress {
+  seq BigInt @id @default(autoincrement())
+  orgId String @map("org_id")
+  threadId String @map("thread_id")
+  botId String @map("bot_id")
+  messageId String @map("message_id")
+  remoteId String @map("remote_id")
+  botRevision Int @map("bot_revision")
+  metadata Json @default("{}")
+  covered Boolean @default(false)
+  observedAt DateTime @default(now()) @db.Timestamptz(6) @map("observed_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotThreads ChatbotThread @relation(fields: [orgId, threadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([threadId, remoteId])
+  @@map("chatbot_ingress")
+}
+
+model ChatbotJudgeCase {
+  orgId String @map("org_id")
+  botId String @map("bot_id")
+  conversationId String @map("conversation_id")
+  runId String @map("run_id")
+  verdict String
+  reviewedBy String @map("reviewed_by")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([botId, runId])
+  @@map("chatbot_judge_cases")
+}
+
+model ChatbotLessonRevision {
+  id String @id
+  orgId String @map("org_id")
+  lessonId String @map("lesson_id")
+  revision Int
+  payload Json
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotLessons ChatbotLesson @relation(fields: [orgId, lessonId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([lessonId, revision])
+  @@map("chatbot_lesson_revisions")
+}
+
+model ChatbotLesson {
+  id String @id
+  orgId String @map("org_id")
+  revision Int @default(1)
+  kind String
+  text String
+  state String @default("draft")
+  assistantId String? @map("assistant_id")
+  accountId String? @map("account_id")
+  threadId String? @map("thread_id")
+  runId String? @map("run_id")
+  draftId String? @map("draft_id")
+  editedBy String @map("edited_by")
+  approvedBy String? @map("approved_by")
+  documentId String? @map("document_id")
+  originalThreadId String? @map("original_thread_id")
+  chatbotLessonRevisions ChatbotLessonRevision[]
+  chatbotDrafts ChatbotDraft? @relation(fields: [orgId, draftId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction, map: "chatbot_lesson_draft_origin")
+  zaloAccount ZaloAccount? @relation("chatbot_lessons_account_idTozalo_accounts", fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scopedZaloAccount ZaloAccount? @relation("chatbot_lessons_org_id_account_idTozalo_accounts", fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  scopedConversation Conversation? @relation("chatbot_lessons_org_id_account_id_thread_idToconversations", fields: [orgId, accountId, threadId], references: [orgId, zaloAccountId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotAssistants ChatbotAssistant? @relation(fields: [orgId, assistantId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotDocuments ChatbotDocument? @relation(fields: [orgId, documentId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotRuns ChatbotRun? @relation(fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction, map: "chatbot_lessons_run_fk")
+  conversation Conversation? @relation("chatbot_lessons_thread_idToconversations", fields: [threadId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, id])
+  @@map("chatbot_lessons")
+}
+
+model ChatbotManualSend {
+  orgId String @map("org_id")
+  threadId String @map("thread_id")
+  clientKey String @map("client_key")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotThreads ChatbotThread @relation(fields: [orgId, threadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([threadId, clientKey])
+  @@map("chatbot_manual_sends")
+}
+
+model ChatbotMessageAlias {
+  orgId String @map("org_id")
+  accountId String @map("account_id")
+  originalId String @id @map("original_id")
+  messageId String @map("message_id")
+  sourceHash String? @map("source_hash")
+  zaloAccounts ZaloAccount @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  messages Message @relation(fields: [messageId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@index([orgId, accountId, messageId], map: "chatbot_message_aliases_target")
+  @@map("chatbot_message_aliases")
+}
+
+model ChatbotOperation {
+  id String @id
+  orgId String @map("org_id")
+  runId String @map("run_id")
+  tool String
+  status String
+  detail Json
+  contactId String? @map("contact_id")
+  approvedBy String? @map("approved_by")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotRuns ChatbotRun @relation(fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, runId, tool])
+  @@map("chatbot_operations")
+}
+
+model ChatbotPendingChat {
+  orgId String @map("org_id")
+  botId String @map("bot_id")
+  accountId String @map("account_id")
+  chatId String @map("chat_id")
+  isGroup Boolean @map("is_group")
+  name String
+  callCount Int @default(0) @map("call_count")
+  updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+  chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([botId, accountId, chatId])
+  @@map("chatbot_pending_chats")
+}
+
+model ChatbotQuota {
+  id String @id
+  orgId String @map("org_id")
+  bucket DateTime @db.Date
+  timezone String
+  pool String
+  state String
+  expiresAt DateTime @db.Timestamptz(6) @map("expires_at")
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@index([orgId, bucket, pool, state], map: "chatbot_quota_bucket")
+  @@map("chatbot_quota")
+}
+
+model ChatbotQuotaLimit {
+  orgId String @id @map("org_id")
+  botDaily Int @map("bot_daily")
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@map("chatbot_quota_limits")
+}
+
+model ChatbotRun {
+  id String @id
+  orgId String @map("org_id")
+  principalId String @map("principal_id")
+  kind String
+  assistantId String @map("assistant_id")
+  revisionId String? @map("revision_id")
+  botId String? @map("bot_id")
+  botRevision Int? @map("bot_revision")
+  accountId String? @map("account_id")
+  threadId String? @map("thread_id")
+  sessionId String? @map("session_id")
+  originId String? @map("origin_id")
+  batchId String? @map("batch_id")
+  mode String
+  permission String
+  triggerIds Json @map("trigger_ids")
+  pins Json @default("[]")
+  input String?
+  text String?
+  decision String @default("running")
+  reason String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  finishedAt DateTime? @db.Timestamptz(3) @map("finished_at")
+  originalThreadId String? @map("original_thread_id")
+  chatbotAssistance ChatbotAssistance?
+  chatbotCases ChatbotCase[]
+  chatbotLessons ChatbotLesson[]
+  chatbotOperations ChatbotOperation[]
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotRuns ChatbotRun? @relation("chatbot_runsTochatbot_runs", fields: [orgId, originId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  otherChatbotRuns ChatbotRun[] @relation("chatbot_runsTochatbot_runs")
+  chatbotSessions ChatbotSession? @relation(fields: [orgId, sessionId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotSteps ChatbotStep[]
+  @@unique([orgId, batchId])
+  @@unique([orgId, id])
+  @@index([orgId, createdAt(sort: Desc), id(sort: Desc)], map: "chatbot_runs_history")
+  @@index([orgId, sessionId, createdAt, id], map: "chatbot_runs_session")
+  @@index([orgId, threadId, createdAt(sort: Desc), id(sort: Desc)], map: "chatbot_runs_thread")
+  @@map("chatbot_runs")
+}
+
+model ChatbotSession {
+  id String @id
+  orgId String @map("org_id")
+  principalId String @map("principal_id")
+  assistantId String @map("assistant_id")
+  title String
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  chatbotRuns ChatbotRun[]
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users User @relation(fields: [principalId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, id])
+  @@index([orgId, principalId, assistantId, createdAt(sort: Desc)], map: "chatbot_sessions_owner")
+  @@map("chatbot_sessions")
+}
+
+model ChatbotSkillRevision {
+  id String @id
+  orgId String @map("org_id")
+  skillId String @map("skill_id")
+  revision Int
+  name String
+  description String
+  instructions String
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  chatbotSkills ChatbotSkill @relation(fields: [orgId, skillId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, id])
+  @@unique([skillId, revision])
+  @@map("chatbot_skill_revisions")
+}
+
+model ChatbotSkill {
+  id String @id
+  orgId String @map("org_id")
+  revision Int @default(1)
+  enabled Boolean @default(true)
+  chatbotSkillRevisions ChatbotSkillRevision[]
+  organizations Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, id])
+  @@map("chatbot_skills")
+}
+
+model ChatbotStep {
+  id BigInt @id @default(autoincrement())
+  orgId String @map("org_id")
+  runId String @map("run_id")
+  kind String
+  name String
+  status String
+  detail Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  chatbotRuns ChatbotRun @relation(fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@index([orgId, runId, id], map: "chatbot_steps_timeline")
+  @@map("chatbot_steps")
+}
+
+model ChatbotThread {
+  id String @id @default(dbgenerated("(gen_random_uuid())::text"))
+  orgId String @map("org_id")
+  accountId String @map("account_id")
+  externalId String @map("external_id")
+  conversationId String? @unique @map("conversation_id")
+  redirectId String? @map("redirect_id")
+  modeOverride String? @map("mode_override")
+  epoch Int @default(0)
+  holdUntil DateTime? @db.Timestamptz(6) @map("hold_until")
+  holdKind String? @map("hold_kind")
+  holdOwner String? @map("hold_owner")
+  readyAt DateTime? @db.Timestamptz(6) @map("ready_at")
+  leaseUntil DateTime? @db.Timestamptz(6) @map("lease_until")
+  claim String?
+  batchStartedAt DateTime? @db.Timestamptz(6) @map("batch_started_at")
+  chatbotAssistance ChatbotAssistance[]
+  chatbotDeliveries ChatbotDelivery[]
+  chatbotDrafts ChatbotDraft[]
+  chatbotIngress ChatbotIngress[]
+  chatbotManualSends ChatbotManualSend[]
+  conversations Conversation? @relation(fields: [conversationId], references: [id], onUpdate: NoAction)
+  chatbotAccounts ChatbotAccount @relation(fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  chatbotThreads ChatbotThread? @relation("chatbot_threadsTochatbot_threads", fields: [redirectId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  otherChatbotThreads ChatbotThread[] @relation("chatbot_threadsTochatbot_threads")
+  @@unique([orgId, accountId, externalId])
+  @@unique([orgId, id])
+  @@map("chatbot_threads")
 }

@@ -1,0 +1,464 @@
+import {requireChatbotSchema} from './schema-readiness.js';
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { Prisma } from '@prisma/client';
+import { authMiddleware } from '../auth/auth-middleware.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
+import { access as accountScope, viewer } from './catalog/scope.js';
+import { accountPermission } from './channel-context.js';
+import { getZaloScope } from '../zalo/zalo-scope.js';
+import { zaloPool } from '../zalo/zalo-pool.js';
+import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
+import { prisma } from '../../shared/database/prisma-client.js';
+import { BotError, integer, object, parseConfig, parseMode, validateChange, word, type AssistantResources } from './policy.js';
+import {
+  scopedSql,
+  binding,
+  humanAction,
+  inaccessible,
+  invalidate,
+  loadBot,
+  listBots,
+  missing,
+  readThread,
+  runtimeOn,
+  sendsOn,
+  stale,
+  threadFor,
+  transaction,
+  type Bot,
+  type Db,
+} from './store.js';
+
+import { runEvidenceAvailable } from './engine/history.js';
+import { staffReplyAvailable } from './assistance.js';
+import { matchingReceipts, reconcileDelivery } from './reconciliation.js';
+
+const prefix = '/api/v1/chatbot';
+const paramId = (r: FastifyRequest) => word((r.params as { id: string }).id);
+const admin = { preHandler: requireGrant('settings', 'edit') };
+const inbox = { preHandler: requireGrant('conversation', 'access') };
+async function access(
+  req: FastifyRequest,
+  ids: string[],
+  action: 'admin' | 'chat' | 'read',
+  db: Db = scopedSql,
+) {
+  if (!ids.length) return;
+  const u = req.user!;
+  const owned = await db.$queryRaw<{ id: string }[]>`SELECT id FROM zalo_accounts WHERE org_id=${u.orgId}
+    AND archived_at IS NULL AND id IN (${Prisma.join(ids)})`;
+  if (owned.length !== ids.length) missing();
+  for (const id of ids) if (!(await accountPermission(db, u.orgId, u.id, id, action))) inaccessible();
+}
+async function conversation(req: FastifyRequest, id: string, action: 'chat' | 'read') {
+  const row = await prisma.conversation.findFirst({
+    where: { id, orgId: req.user!.orgId, deletedAt: null, isVirtual: false },
+    select: {
+      id: true,
+      externalThreadId: true,
+      zaloAccountId: true,
+      zaloAccount: { select: { ownerUserId: true, privacyMode: true } },
+    },
+  });
+  if (!row?.externalThreadId) missing();
+  await access(req, [row.zaloAccountId], action);
+  if (!canSeeConversationContent(row, await buildPrivacyContext(req))) inaccessible();
+  return { ...row, externalThreadId: row.externalThreadId! };
+}
+async function snapshot(tx: Db, bot: Bot) {
+  await tx.$executeRaw`INSERT INTO chatbot_bot_revisions(org_id,bot_id,revision,snapshot) VALUES(${bot.orgId},${bot.id},${bot.revision},${JSON.stringify(bot)}::jsonb)`;
+}
+function ids(raw: unknown): string[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 40)
+    throw new BotError('Chọn từ 1 đến 40 tài khoản.');
+  return [...new Set(raw.map((v) => word(v)))].sort();
+}
+export async function registerBotRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', async (req, reply) => {
+    const actor = await prisma.user.findFirst({
+      where: { id: req.user.id, orgId: req.user.orgId, isActive: true },
+      select: { role: true },
+    });
+    if (!actor) return reply.code(401).send({ error: 'Tài khoản không còn hoạt động.' });
+    req.user.role = actor.role;
+  });
+  app.addHook('preHandler',requireChatbotSchema);
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return payload;
+  });
+  app.get(prefix + '/accounts', admin, async (req) => {
+    const u = req.user!,
+      scope = await getZaloScope(u.id, u.orgId, u.role);
+    if (!scope.accessibleIds.length)
+      return { accounts: [], runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
+    const accounts =
+      await scopedSql.$queryRaw`SELECT a.id,a.display_name AS name,a.status,b.bot_id AS "boundBotId" FROM zalo_accounts a
+       LEFT JOIN chatbot_bindings b ON b.org_id=a.org_id AND b.account_id=a.id
+       WHERE a.org_id=${u.orgId} AND a.archived_at IS NULL AND a.id IN (${Prisma.join(scope.accessibleIds)}) ORDER BY a.display_name,a.id`;
+    return { accounts, runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
+  });
+  app.get(prefix + '/bots', admin, async (req) => {
+    const u = req.user!,
+      scope = await getZaloScope(u.id, u.orgId, u.role);
+    const bots = await listBots(scopedSql, u.orgId, scope.accessibleIds);
+    return { bots };
+  });
+  app.get(prefix + '/bot-options', admin, async (req) => {
+    const q = object(req.query), u = req.user!;
+    const accounts = typeof q.accounts === 'string' && q.accounts ? ids(q.accounts.split(',')) : [];
+    await access(req, accounts, 'admin');
+    const v = await viewer(req);
+    const labels = accounts.length ? await scopedSql.$queryRaw`
+      SELECT DISTINCT d.text AS name
+      FROM (SELECT org_id,zalo_account_id AS account_id,text,synced_at FROM zalo_labels) d
+      WHERE ${accountScope(v)} AND d.account_id IN (${Prisma.join(accounts)})
+      AND d.text<>'' AND d.synced_at>now()-interval '24 hours' ORDER BY name` : [];
+    return { labels };
+  });
+  async function save(req: FastifyRequest, creating: boolean) {
+    const u = req.user!,
+      body = object(req.body),
+      id = creating ? randomUUID() : paramId(req);
+    return transaction(u.orgId, async (tx) => {
+      const old = creating ? undefined : await loadBot(tx, u.orgId, id, true, true);
+      if (!creating && !old) missing();
+      if (old && old.revision !== body.expectedRevision) stale();
+      const accountIds = ids(body.accountIds ?? old?.accountIds);
+      await access(req, [...new Set([...accountIds, ...(old?.accountIds ?? [])])], 'admin', tx);
+      const name = word(body.name ?? old?.name),
+        assistant = word(body.assistantId ?? old?.assistantId);
+      const mode = parseMode(body.mode ?? old?.mode);
+      const changes = body.config === undefined ? {} : object(body.config);
+      if (['permission', 'documentIds', 'toolIds', 'mcpToolIds', 'toolAllowlist'].some(key => key in changes))
+        throw new BotError('Thiết lập quyền, tài liệu và công cụ trong Trợ lý của tổ chức.');
+      const sameAssistant = old?.assistantId === assistant;
+      const settings: Record<string, unknown> = {
+        ...(old?.config ?? {}),
+        ...(sameAssistant ? {} : { permission: 'suggest', documentIds: [], toolIds: [] }),
+        ...changes,
+      };
+      if (!sameAssistant || changes.exceptions !== undefined) {
+        const prior = sameAssistant ? old?.config.exceptions ?? [] : [];
+        if (Array.isArray(settings.exceptions)) settings.exceptions = settings.exceptions.map(value => {
+          const { permission, ...exception } = object(value);
+          const legacy = prior.find(e => e.accountId === exception.accountId && e.chatId === exception.chatId)?.permission;
+          if (changes.exceptions !== undefined && permission !== undefined && permission !== legacy)
+            throw new BotError('Thiết lập quyền trong Trợ lý của tổ chức.');
+          return legacy ? { ...exception, permission: legacy } : exception;
+        });
+      }
+      if (changes.automateGroups === undefined && (settings.audience !== 'all' || settings.replyWhen !== 'auto'))
+        settings.automateGroups = false;
+      const config = parseConfig(settings);
+      const avatar =
+        body.avatar === undefined ? (old?.avatar ?? null) : body.avatar ? word(body.avatar, 2048) : null;
+      validateChange(
+        old?.config ?? parseConfig({}),
+        config,
+        body.confirmRisk === true,
+        body.confirmException === true,
+      );
+      if (
+        [
+          ...config.people,
+          ...config.groups,
+          ...config.blocked,
+          ...config.exceptions,
+          ...(config.staffContact ? [config.staffContact] : []),
+        ].some((r) => !accountIds.includes(r.accountId))
+      )
+        throw new BotError('Đối tượng phải thuộc tài khoản đã chọn.');
+      if (old?.enabled && mode === 'auto' && !sendsOn())
+        throw new BotError('Tự gửi chưa được bật cho môi trường này.', 409);
+      const assistants = await tx.$queryRaw<
+        { payload: AssistantResources }[]
+      >`SELECT r.payload FROM chatbot_assistants a JOIN chatbot_assistant_revisions r
+        ON r.org_id=a.org_id AND r.id=a.published_revision_id
+        WHERE a.org_id=${u.orgId} AND a.id=${assistant} AND NOT a.archived`;
+      if (!assistants.length) throw new BotError('Chọn một trợ lý đã xuất bản.');
+      const resources = assistants[0].payload;
+      const { permission, documentIds, toolIds, ...channelConfig } = config;
+      const savedConfig = {
+        ...channelConfig,
+        ...(resources.permission == null ? { permission } : {
+          exceptions: config.exceptions.map(({ permission: _, ...exception }) => exception),
+        }),
+        ...(resources.documentIds == null ? { documentIds } : {}),
+        ...(resources.mcpToolIds == null ? { toolIds } : {}),
+      };
+      // Lock accounts in a consistent order so edits and concurrent creations serialize.
+      await tx.$queryRaw`SELECT id FROM zalo_accounts WHERE org_id=${u.orgId} AND id IN (${Prisma.join(accountIds)}) ORDER BY id FOR UPDATE`;
+      const conflicts = await tx.$queryRaw<
+        { account_id: string }[]
+      >`SELECT account_id FROM chatbot_bindings WHERE account_id IN (${Prisma.join(accountIds)}) AND bot_id<>${id}`;
+      if (conflicts.length) throw new BotError('Tài khoản đã có bot phụ trách.', 409);
+      for (const acct of accountIds)
+        await tx.$executeRaw`INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id)
+        SELECT id,org_id,'zalo_personal',coalesce(zalo_uid,id),id FROM zalo_accounts WHERE id=${acct} AND org_id=${u.orgId} AND archived_at IS NULL ON CONFLICT(id) DO NOTHING`;
+      if (creating)
+        await tx.$executeRaw`INSERT INTO chatbot_bots(id,org_id,assistant_id,name,avatar,mode,config,principal_id)
+        VALUES(${id},${u.orgId},${assistant},${name},${avatar},${mode},${JSON.stringify(savedConfig)}::jsonb,${u.id})`;
+      else
+        await tx.$executeRaw`UPDATE chatbot_bots SET revision=revision+1,updated_at=now(),assistant_id=${assistant},name=${name},
+        avatar=${avatar},mode=${mode},config=${JSON.stringify(savedConfig)}::jsonb WHERE id=${id} AND org_id=${u.orgId}`;
+      await tx.$executeRaw`DELETE FROM chatbot_bindings WHERE bot_id=${id} AND org_id=${u.orgId}`;
+      for (const acct of accountIds)
+        await tx.$executeRaw`INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES(${u.orgId},${acct},${id})`;
+      const bot = (await loadBot(tx, u.orgId, id, false, true))!;
+      await snapshot(tx, bot);
+      return { bot };
+    });
+  }
+  app.post(prefix + '/bots', admin, (req) => save(req, true));
+  app.patch(prefix + '/bots/:id', admin, (req) => save(req, false));
+  for (const op of ['enable', 'disable', 'archive'] as const) {
+    const handler = async (req: FastifyRequest) => {
+      const u = req.user!,
+        id = paramId(req),
+        body = object(req.body ?? {});
+      return transaction(u.orgId, async (tx) => {
+        const bot = await loadBot(tx, u.orgId, id, true, true);
+        if (!bot) missing();
+        await access(req, bot.accountIds, 'admin', tx);
+        if (bot.revision !== body.expectedRevision) stale();
+        if (op === 'enable') {
+          if (!runtimeOn() || (bot.mode === 'auto' && !sendsOn()))
+            throw new BotError('Máy chủ chưa bật chế độ trực đã chọn.', 409);
+          if (bot.accountIds.some((a) => !zaloPool.getApi(a)))
+            throw new BotError('Chờ xác minh kết nối Zalo của các nick đã chọn.', 409);
+          if (
+            (
+              await tx.$queryRaw<
+                { id: string }[]
+              >`SELECT id FROM zalo_accounts WHERE org_id=${u.orgId} AND id IN (${Prisma.join(bot.accountIds)}) AND privacy_mode='main' LIMIT 1`
+            ).length
+          )
+            throw new BotError('Nick riêng tư yêu cầu phiên mở khóa của chủ nick.', 403);
+        }
+        if (op !== 'archive' && bot.enabled === (op === 'enable')) return { bot };
+        await tx.$executeRaw`UPDATE chatbot_bots SET enabled=${op === 'enable'},archived=${op === 'archive'},revision=revision+1,
+          enabled_at=CASE WHEN ${op === 'enable'} THEN now() ELSE NULL END,updated_at=now() WHERE id=${id} AND org_id=${u.orgId}`;
+        if (op === 'archive')
+          await tx.$executeRaw`DELETE FROM chatbot_bindings WHERE bot_id=${id} AND org_id=${u.orgId}`;
+        const next = {
+          ...bot,
+          enabled: op === 'enable',
+          archived: op === 'archive',
+          revision: bot.revision + 1,
+        };
+        await snapshot(tx, next);
+        return { bot: next };
+      });
+    };
+    if (op === 'archive') app.delete(prefix + '/bots/:id', admin, handler);
+    else app.post(prefix + '/bots/:id/' + op, admin, handler);
+  }
+  app.get(prefix + '/bots/:id/pending', admin, async (req) => {
+    const org = req.user!.orgId,
+      bot = await loadBot(scopedSql, org, paramId(req));
+    if (!bot) missing();
+    await access(req, bot.accountIds, 'admin');
+    const v = await viewer(req);
+    const chats =
+      await scopedSql.$queryRaw`SELECT d.account_id AS "accountId",d.chat_id AS "chatId",d.is_group AS "group",d.name,d.call_count AS count
+      FROM chatbot_pending_chats d JOIN chatbot_bindings b ON b.org_id=d.org_id AND b.bot_id=d.bot_id AND b.account_id=d.account_id
+      WHERE d.bot_id=${bot.id} AND ${accountScope(v)} ORDER BY d.updated_at DESC LIMIT 200`;
+    return { chats };
+  });
+  app.post(prefix + '/bots/:id/feedback', admin, async (req) => {
+    const org = req.user!.orgId,
+      bot = await loadBot(scopedSql, org, paramId(req));
+    if (!bot) missing();
+    await access(req, bot.accountIds, 'admin');
+    const body = object(req.body),
+      conv = await conversation(req, word(body.conversationId), 'chat'),
+      run = word(body.runId);
+    const rows =
+      (await scopedSql.$queryRaw`SELECT id FROM chatbot_runs WHERE org_id=${org} AND id=${run} AND bot_id=${bot.id} AND thread_id=${conv.id} AND kind='customer'`) as unknown[];
+    if (!rows.length) missing();
+    if (body.verdict === 'revoke')
+      await scopedSql.$executeRaw`DELETE FROM chatbot_judge_cases WHERE org_id=${org} AND bot_id=${bot.id} AND run_id=${run}`;
+    else {
+      if (body.verdict !== 'missed' && body.verdict !== 'intruded') throw new BotError('Nhãn không hợp lệ.');
+      await scopedSql.$executeRaw`INSERT INTO chatbot_judge_cases(org_id,bot_id,conversation_id,run_id,verdict,reviewed_by)
+        VALUES(${org},${bot.id},${conv.id},${run},${body.verdict},${req.user!.id})
+        ON CONFLICT(bot_id,run_id) DO UPDATE SET verdict=excluded.verdict,reviewed_by=excluded.reviewed_by`;
+    }
+    return { ok: true };
+  });
+  registerThreadRoutes(app);
+}
+
+function registerThreadRoutes(app: FastifyInstance) {
+  const route = prefix + '/threads/:id';
+  const control = async (req: FastifyRequest, op: 'read' | 'change' | 'compose') => {
+    const user = req.user!,
+      org = user.orgId,
+      conv = await conversation(req, paramId(req), op === 'read' ? 'read' : 'chat');
+    return transaction(org, async (tx) => {
+      const bot = await binding(tx, org, conv.zaloAccountId);
+      await tx.$executeRaw`UPDATE chatbot_deliveries SET status='unknown',reason='lost_dispatcher',updated_at=now()
+        WHERE org_id=${org} AND thread_id=${conv.id} AND status='dispatching' AND updated_at<now()-interval '3 minutes'`;
+      const [pending] = await tx.$queryRaw<
+        { id: string; status: string }[]
+      >`SELECT id,status FROM chatbot_deliveries
+        WHERE org_id=${org} AND thread_id=${conv.id} AND status IN ('unknown','dispatching') ORDER BY created_at LIMIT 1`;
+      const receipts =
+        pending?.status === 'unknown' ? await matchingReceipts(tx, org, conv.id, pending.id) : [];
+      if (!bot)
+        return {
+          receipts,
+          deliveryId: pending?.id ?? null,
+          deliveryStatus: pending?.status ?? null,
+          mode: 'human',
+          override: null,
+          epoch: 0,
+          holdUntil: null,
+          botId: null,
+          enabled: false,
+        };
+      if (op !== 'read') await threadFor(tx, org, conv.zaloAccountId, conv.id, conv.externalThreadId);
+      let thread = await readThread(tx, org, conv.id, op !== 'read');
+      if (thread && op === 'change') {
+        const body = object(req.body);
+        if (body.expectedEpoch !== thread.epoch || !Object.hasOwn(body, 'mode')) stale();
+        const mode = body.mode === null ? null : parseMode(body.mode);
+        if (mode === 'auto' && !sendsOn()) throw new BotError('Máy chủ chưa cho phép tự gửi.', 409);
+        await humanAction(tx, thread, 'takeover', 0, user.id);
+        await tx.$executeRaw`UPDATE chatbot_threads SET mode_override=${mode},hold_until=NULL,hold_owner=NULL,hold_kind=NULL
+           WHERE org_id=${org} AND id=${thread.id}`;
+      }
+      if (thread && op === 'compose' && bot.enabled && (thread.override ?? bot.mode) !== 'human')
+        await humanAction(tx, thread, 'compose', 1, user.id);
+      if (op !== 'read') thread = await readThread(tx, org, conv.id);
+      return {
+        receipts,
+        deliveryId: pending?.id ?? null,
+        deliveryStatus: pending?.status ?? null,
+        mode: bot.enabled ? (thread?.override ?? bot.mode) : 'human',
+        override: thread?.override ?? null,
+        epoch: thread?.epoch ?? 0,
+        holdUntil: thread?.holdUntil ?? null,
+        botId: bot.id,
+        enabled: bot.enabled,
+      };
+    });
+  };
+  app.post(prefix + '/deliveries/:id/reconcile', inbox, async (req) => {
+    const u = req.user!,
+      id = paramId(req),
+      body = object(req.body);
+    const [ref] = await scopedSql.$queryRaw<
+      { conversation: string }[]
+    >`SELECT thread_id AS conversation FROM chatbot_deliveries WHERE org_id=${u.orgId} AND id=${id}`;
+    if (!ref) missing();
+    const conv = await conversation(req, ref.conversation, 'chat');
+    await access(req, [conv.zaloAccountId], 'admin');
+    const outcome = body.outcome;
+    if (outcome !== 'confirmed' && outcome !== 'not_sent') throw new BotError('Chọn kết quả đối soát.');
+    const message = outcome === 'confirmed' ? word(body.messageId) : null,
+      note = word(body.note, 1000);
+    return transaction(u.orgId, (tx) =>
+      reconcileDelivery(tx, u.orgId, conv.id, id, u.id, outcome, message, note),
+    );
+  });
+  app.get(route + '/control', inbox, (req) => control(req, 'read'));
+  app.patch(route + '/control', inbox, (req) => control(req, 'change'));
+  app.post(route + '/compose-intent', inbox, (req) => control(req, 'compose'));
+  app.get(route + '/drafts', inbox, async (req) => {
+    const org = req.user!.orgId,
+      conv = await conversation(req, paramId(req), 'read');
+    const candidates = await scopedSql.$queryRaw<
+      (DraftEvidence & {
+        id: string;
+        text: string;
+        status: string;
+        revision: number;
+        epoch: number;
+        createdAt: Date;
+      })[]
+    >`
+      SELECT d.id,d.run_id AS "runId",d.original_text AS "originalText",r.decision,d.text,d.status,d.revision,d.epoch,d.created_at AS "createdAt"
+      FROM chatbot_drafts d JOIN chatbot_runs r ON r.id=d.run_id AND r.org_id=d.org_id AND r.kind='customer'
+        AND r.account_id=d.account_id AND r.thread_id=d.conversation_id AND r.bot_id=d.bot_id
+      WHERE d.org_id=${org} AND d.account_id=${conv.zaloAccountId} AND d.conversation_id=${conv.id} ORDER BY d.created_at DESC LIMIT 40`;
+    const drafts = [];
+    for (const draft of candidates) {
+      if (await draftEvidenceAvailable(org, draft)) {
+        const { originalText, decision, ...visible } = draft;
+        drafts.push(visible);
+      }
+    }
+    return { drafts };
+  });
+  for (const verb of ['approve', 'dismiss'] as const)
+    app.post(prefix + '/drafts/:id/' + verb, inbox, async (req) => {
+      const u = req.user!,
+        org = u.orgId,
+        id = paramId(req),
+        body = object(req.body);
+      const [ref] = await scopedSql.$queryRaw<
+        (DraftEvidence & { id: string })[]
+      >`SELECT d.conversation_id AS id,
+      d.run_id AS "runId",d.original_text AS "originalText",r.decision FROM chatbot_drafts d
+      JOIN chatbot_runs r ON r.org_id=d.org_id AND r.id=d.run_id AND r.kind='customer'
+        AND r.thread_id=d.conversation_id AND r.account_id=d.account_id AND r.bot_id=d.bot_id
+      WHERE d.org_id=${org} AND d.id=${id}`;
+      if (!ref) missing();
+      const conv = await conversation(req, ref.id, 'chat');
+      if (verb === 'approve' && !(await draftEvidenceAvailable(org, ref)))
+        throw new BotError('Nguồn của bản nháp không còn khả dụng.', 409);
+      return transaction(org, async (tx) => {
+        const thread = await readThread(tx, org, conv.id, true);
+        const [draft] = await tx.$queryRaw<
+          {
+            id: string;
+            text: string;
+            status: string;
+            revision: number;
+            epoch: number;
+            bot_id: string;
+            bot_revision: number;
+            run_id: string;
+            message_ids: string[];
+          }[]
+        >`SELECT * FROM chatbot_drafts WHERE id=${id} AND org_id=${org} FOR UPDATE`;
+        if (
+          !thread ||
+          !draft ||
+          draft.status !== 'draft' ||
+          draft.epoch !== thread.epoch ||
+          draft.epoch !== body.expectedEpoch ||
+          draft.revision !== body.expectedRevision
+        )
+          stale();
+        const bot = await loadBot(tx, org, draft.bot_id);
+        if (
+          !bot?.enabled ||
+          bot.revision !== draft.bot_revision ||
+          bot.id !== thread.botId ||
+          (thread.override ?? bot.mode) === 'human'
+        )
+          stale();
+        const text = verb === 'approve' ? word(body.text ?? draft.text, 10000) : draft.text;
+        if (verb === 'approve' && !sendsOn())
+          throw new BotError('Đường gửi chưa được bật. Bản nháp vẫn được giữ.', 409);
+        const status = verb === 'approve' ? 'approved' : 'dismissed';
+        await tx.$executeRaw`UPDATE chatbot_drafts SET status=${status},revision=revision+1,text=${text},approved_by=${u.id} WHERE org_id=${org} AND id=${id}`;
+        if (verb === 'approve')
+          await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,approved_by)
+        VALUES(${org},${conv.id},${thread.id},${bot.id},${draft.run_id},${conv.zaloAccountId},${thread.epoch},${bot.revision},${text},${draft.message_ids}::text[],${u.id})`;
+        return { status, runId: draft.run_id };
+      });
+    });
+}
+
+type DraftEvidence = { runId: string; originalText: string; decision: string };
+function draftEvidenceAvailable(org: string, draft: DraftEvidence) {
+  return draft.decision === 'needs_staff'
+    ? staffReplyAvailable(org, draft.runId, draft.originalText)
+    : runEvidenceAvailable(org, draft.runId);
+}

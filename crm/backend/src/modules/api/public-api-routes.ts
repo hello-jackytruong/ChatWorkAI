@@ -1,3 +1,4 @@
+import { beforeExternalSend } from '../chatbot/store.js';
 /**
  * public-api-routes.ts — External REST API authenticated via API key (X-Api-Key header).
  * Provides read/write access to contacts, conversations, appointments, and message sending.
@@ -280,6 +281,7 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
       if (!api) return reply.status(422).send({ error: 'Zalo account not active in pool' });
 
       const threadType = body.threadType === 'group' ? 1 : 0;
+      await beforeExternalSend(orgId,body.zaloAccountId,body.threadId,null);
       await api.sendMessage(body.content, body.threadId, threadType);
 
       return { success: true };

@@ -22,12 +22,14 @@ const router = useRouter();
 
 const tabs = [
   { title: 'Chat', icon: 'mdi-message-text-outline', path: '/chat' },
+  { title: 'Trợ lý', icon: 'mdi-robot-outline', path: '/assistants' },
   { title: 'Khách hàng', icon: 'mdi-account-group-outline', path: '/contacts' },
   { title: 'Lịch hẹn', icon: 'mdi-calendar-clock-outline', path: '/appointments' },
   { title: 'Tổng quan', icon: 'mdi-view-dashboard-outline', path: '/' },
 ];
 
 const activeTab = computed(() => {
+  if (route.path.startsWith('/assistants')) return '/assistants';
   if (route.path.startsWith('/chat')) return '/chat';
   return tabs.find(t => t.path === route.path)?.path ?? '/chat';
 });

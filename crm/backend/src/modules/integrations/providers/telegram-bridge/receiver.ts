@@ -1,3 +1,5 @@
+import { beforeManualSend } from '../../../chatbot/store.js';
+import { withSendPolicy } from '../../../../shared/zalo-send-policy.js';
 /**
  * receiver.ts — Cầu Telegram chiều RA (Phase 2): sale gõ trong topic Telegram → khách Zalo nhận.
  *
@@ -191,11 +193,12 @@ async function processUpdate(u: TgMessageUpdate): Promise<void> {
       return;
     }
     try {
+      const managed=await beforeManualSend(crmUser!.orgId,conv.id,linked.userId);
       const caption = m.caption || '';
       const sendResult =
         media.kind === 'image'
-          ? await zaloOps.sendImage(conv.zaloAccountId, conv.externalThreadId, threadType, [tmp], null, caption)
-          : await zaloOps.sendFile(conv.zaloAccountId, conv.externalThreadId, threadType, [tmp], null, caption);
+          ? await withSendPolicy(managed,()=>zaloOps.sendImage(conv.zaloAccountId, conv.externalThreadId!, threadType, [tmp], null, caption))
+          : await withSendPolicy(managed,()=>zaloOps.sendFile(conv.zaloAccountId, conv.externalThreadId!, threadType, [tmp], null, caption));
       const sr = sendResult as { message?: { msgId?: number | string } | null; attachment?: Array<{ msgId?: number | string }> };
       const zaloMsgId = String(sr?.message?.msgId ?? sr?.attachment?.[0]?.msgId ?? '');
       if (zaloMsgId) markBridgeSent(zaloMsgId);
@@ -212,7 +215,8 @@ async function processUpdate(u: TgMessageUpdate): Promise<void> {
   const text = m.text;
 
   try {
-    const sendResult = await zaloOps.sendMessage(conv.zaloAccountId, conv.externalThreadId, threadType, { msg: text }, null);
+    const managed=await beforeManualSend(crmUser!.orgId,conv.id,linked.userId);
+    const sendResult = await withSendPolicy(managed,()=>zaloOps.sendMessage(conv.zaloAccountId, conv.externalThreadId!, threadType, { msg:text }, null));
     const sr = sendResult as { message?: { msgId?: number | string } | null; attachment?: Array<{ msgId?: number | string }> };
     const zaloMsgId = String(sr?.message?.msgId ?? sr?.attachment?.[0]?.msgId ?? '');
     if (zaloMsgId) markBridgeSent(zaloMsgId);

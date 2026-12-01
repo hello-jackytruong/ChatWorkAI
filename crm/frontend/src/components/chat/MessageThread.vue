@@ -524,13 +524,18 @@
       <!-- Typing indicator -->
       <TypingIndicator :typers="currentTypers" />
 
+      <ThreadControl
+        v-if="conversation && !isVirtualConv && !isArchivedNick && privacyVisibility.canSendInConv(conversation) && !privacyVisibility.shouldBlurConv(conversation)"
+        ref="botControl"
+        :conversation-id="conversation.id"
+      />
       <!-- AI suggest bar -->
       <AISuggestBar
         :suggestion="aiSuggestion"
         :loading="aiSuggestionLoading"
         :error="aiSuggestionError"
         @use="applySuggestion"
-        @refresh="$emit('ask-ai')"
+        @refresh="requestSuggestion"
       />
 
       <!-- ════════ Input area: toolbar trên textarea (Smax-style) ════════ -->
@@ -610,7 +615,7 @@
           >
             <PackageIcon :size="18" :stroke-width="1.5" />
           </button>
-          <button class="icon-tool ai-btn" title="AI compose" :disabled="aiSuggestionLoading" @click="$emit('ask-ai')">
+          <button class="icon-tool ai-btn" title="Gợi ý soạn tin" :disabled="aiSuggestionLoading" @click="requestSuggestion">
             <SparklesIcon :size="18" :stroke-width="1.5" />
           </button>
         </div>
@@ -636,7 +641,7 @@
           </div>
           </NickAvatarLock>
 
-          <div ref="editorWrapRef" class="editor-wrap" :class="{ 'editor-locked': !privacyVisibility.canSendInConv(conversation) || isArchivedNick }">
+          <div ref="editorWrapRef" class="editor-wrap" @input.capture="userEditedComposer" :class="{ 'editor-locked': !privacyVisibility.canSendInConv(conversation) || isArchivedNick }">
             <QuickTemplatePopup
               v-if="isExtension"
               ref="templatePopupRef"
@@ -650,6 +655,7 @@
               @close="showTemplatePopup = false"
             />
             <RichTextEditor
+              :key="conversation.id"
               ref="editorRef"
               v-model="inputText"
               :placeholder="inputPlaceholder"
@@ -920,6 +926,8 @@ import type { Conversation, Message } from '@/composables/use-chat';
 import { formatInOrgTz, weekdayInOrgTz, getOrgParts } from '@/composables/use-org-timezone';
 import { api } from '@/api/index';
 import { saveFromChat, saveFromChatBatch, toggleFavorite } from '@/api/media';
+import {takeChatbotText} from '@/composables/chatbot-draft-transfer';
+import ThreadControl from '@/components/chatbot/ThreadControl.vue';
 import AISuggestBar from '@/components/chat/AISuggestBar.vue';
 // Mission Fix 2 (2026-05-30) — header picker GHI `Contact.statusId` (FK Status table)
 // để Wave 3 evaluateStatusGate đọc đúng cột. Trước đây CareStatusBadge ghi enum legacy
@@ -1081,6 +1089,7 @@ const emit = defineEmits<{
   send: [content: string, replyMessageId?: string | null, styles?: Array<{ st: string; start: number; len: number }>, mentions?: Array<{ uid: string; pos: number; len: number }>];
   'toggle-contact-panel': [];
   'ask-ai': [];
+  'composer-edited': [];
   'add-reaction': [msgId: string, reaction: string];
   'remove-reaction': [msgId: string, reaction: string];
   'delete-message': [msgId: string];
@@ -1104,6 +1113,26 @@ const emit = defineEmits<{
 
 const toast = useToast();
 const inputText = ref('');
+watch(() => props.conversation?.id, () => { inputText.value = ''; }, { flush:'sync' });
+const botControl = ref<InstanceType<typeof ThreadControl>|null>(null);
+let editVersion = 0, suggestionIntent = 0;
+let suggestionTarget: {conversationId:string; edit:number; messageId?:string}|null = null;
+watch(inputText, () => { editVersion++; }, {flush:'sync'});
+function userEditedComposer() {
+  editVersion++;
+  suggestionTarget = null;
+  emit('composer-edited');
+  void botControl.value?.compose();
+}
+async function requestSuggestion() {
+  const conversationId = props.conversation?.id;
+  if (!conversationId) return;
+  const intent = ++suggestionIntent, edit = editVersion, messageId = props.messages.at(-1)?.id;
+  if (botControl.value && !await botControl.value.compose()) return;
+  if (intent !== suggestionIntent || props.conversation?.id !== conversationId || edit !== editVersion) return;
+  suggestionTarget = {conversationId,edit,messageId};
+  emit('ask-ai');
+}
 const messagesContainer = ref<HTMLElement | null>(null);
 const previewImageUrl = ref('');
 const showImagePreview = computed({ get: () => !!previewImageUrl.value, set: (v) => { if (!v) { previewImageUrl.value = ''; lightboxList.value = []; lightboxIndex.value = 0; } } });
@@ -2688,8 +2717,8 @@ onMounted(() => { if (isExtension) void loadTemplates(); });
 // Listener cho tab CRM (cột 4) — widget "AI Next Action" → emit insert-suggestion
 // qua window event để giảm prop drilling. Cùng pattern với 'zalo-labels-synced'.
 function onInsertSuggestionEvent(e: Event) {
-  const text = (e as CustomEvent<{ text: string }>).detail?.text;
-  if (text) void applySuggestion(text);
+  const detail = (e as CustomEvent<{ text: string; conversationId:string }>).detail;
+  if (detail?.conversationId === props.conversation?.id && detail?.text) { void botControl.value?.compose(); void applySuggestion(detail.text); }
 }
 onMounted(() => window.addEventListener('chat:insert-suggestion', onInsertSuggestionEvent));
 onBeforeUnmount(() => window.removeEventListener('chat:insert-suggestion', onInsertSuggestionEvent));
@@ -2699,21 +2728,24 @@ onBeforeUnmount(() => window.removeEventListener('chat:insert-suggestion', onIns
 import { useRoute as _useRouteDraft, useRouter as _useRouterDraft } from 'vue-router';
 const _draftRoute = _useRouteDraft();
 const _draftRouter = _useRouterDraft();
+watch(() => [props.conversation?.id, privacyVisibility.canSendInConv(props.conversation) && !privacyVisibility.shouldBlurConv(props.conversation)], async ([id,allowed]) => {
+  if (typeof id!=='string' || !allowed) return;
+  const text=takeChatbotText('correction',id);
+  if(text){await nextTick();if(id===props.conversation?.id) await applySuggestion(text);}
+}, {immediate:true});
 async function consumeDraftFromQuery() {
-  const draft = _draftRoute.query.draft;
-  if (typeof draft !== 'string' || !draft.trim()) return;
+  const draft = _draftRoute.query.draft, id = props.conversation?.id;
+  if (!id || typeof draft !== 'string' || !draft.trim()) return;
+  if (typeof _draftRoute.params.convId === 'string' && _draftRoute.params.convId !== id) return;
+  const edit = editVersion;
   await nextTick();
-  // delay nhẹ để editor mount xong rồi mới setContent
-  setTimeout(() => {
-    void applySuggestion(draft);
-    // Clear query để refresh không apply lại
-    const q = { ..._draftRoute.query };
-    delete q.draft;
-    _draftRouter.replace({ path: _draftRoute.path, query: q }).catch(() => {});
-  }, 250);
+  if (props.conversation?.id !== id || _draftRoute.query.draft !== draft) return;
+  if (editVersion === edit) await applySuggestion(draft);
+  const query = { ..._draftRoute.query };
+  delete query.draft;
+  void _draftRouter.replace({ path: _draftRoute.path, query }).catch(() => {});
 }
-onMounted(() => { void consumeDraftFromQuery(); });
-watch(() => _draftRoute.query.draft, () => { void consumeDraftFromQuery(); });
+watch(() => [_draftRoute.query.draft, props.conversation?.id], () => { void consumeDraftFromQuery(); }, {immediate:true});
 
 // Vị trí "/" mở popup — lưu để khi chọn mẫu chỉ cắt từ ĐÚNG dấu "/" này (không lastIndexOf
 // toàn chuỗi, tránh cắt nhầm URL/giá kiểu "50tr/m2"). Reset khi đóng popup.
@@ -2934,6 +2966,8 @@ watch(() => props.messages.length, async (_, previousLength) => {
 // + Auto-focus input editor → gõ tin được ngay không cần click thêm
 //   (matching Zalo/Messenger native behavior). Skip mobile để tránh bật bàn phím ảo.
 watch(() => props.conversation?.id, async (newId) => {
+  ++suggestionIntent;
+  suggestionTarget = null;
   if (!newId) return;
   await nextTick();
   scrollToBottom();
@@ -2943,12 +2977,16 @@ watch(() => props.conversation?.id, async (newId) => {
   }
 });
 
-// Auto-apply AI suggestion ngay khi generate xong (transition empty → non-empty).
-// User chỉ cần bấm ✨ → text vào input + caret cuối → Enter gửi luôn.
-watch(() => props.aiSuggestion, (next, prev) => {
-  if (next && next !== prev) {
-    applySuggestion(next);
+watch(() => props.aiSuggestion, (next) => {
+  const target = suggestionTarget;
+  if (!next || !target || target.conversationId !== props.conversation?.id) return;
+  suggestionTarget = null;
+  const latest = props.messages.at(-1);
+  if (target.messageId !== latest?.id) {
+    toast.warning(latest?.senderType === 'self' ? 'Hội thoại đã có tin trả lời mới.' : 'Khách đã gửi tin mới. Hãy xem lại gợi ý.');
+    return;
   }
+  if (target.edit === editVersion) void applySuggestion(next);
 });
 
 // Auto-focus editor khi vào Reply / Edit mode — con trỏ chuột nằm trong ô input

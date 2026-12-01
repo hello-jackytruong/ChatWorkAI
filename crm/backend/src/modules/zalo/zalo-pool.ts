@@ -497,7 +497,7 @@ class ZaloAccountPool {
         io: this.io,
       });
       logger.info(
-        `[zalo:${accountId}] Auto-sync on connect: friends_emitted=${res.friends?.emittedCount ?? 0} aliases=${res.aliasesUpdated} labels=${res.labelsUpdated} errors=${res.errors.length}`,
+        `[zalo:${accountId}] Auto-sync on connect: friends_emitted=${res.friends?.emittedCount ?? 0} aliases=${res.aliasesUpdated} labels=${res.labelsUpdated} errors=${res.errors.length + (res.friends?.errors ?? 0)}`,
       );
       if (res.errors.length > 0) {
         logger.warn(`[zalo:${accountId}] Auto-sync errors: ${res.errors.join(' | ')}`);

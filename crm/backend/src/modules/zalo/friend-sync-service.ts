@@ -54,7 +54,7 @@ export interface SyncFriendsResult {
   upsertedFriends: number;
   /** Số 'friend:updated' socket events đã emit (= số rows thực sự đổi field) */
   emittedCount: number;
-  /** Số errors gặp phải khi process per-friend (chỉ log, không throw) */
+  /** Số lỗi đọc danh sách SDK hoặc xử lý từng friend (chỉ log, không throw) */
   errors: number;
   durationMs: number;
   /** True khi bị cooldown 5s (chỉ áp cho trigger='manual'). Caller có thể trả 429 cho user. */
@@ -174,28 +174,31 @@ async function syncFriendsForAccountImpl(
   let liveFriends: Array<Record<string, unknown>> = [];
   let sentRequests: Array<Record<string, unknown>> = [];
 
-  // B4 fix — SDK errors PHẢI throw lên outer catch để increment errors + logActivity.
-  // Trước đây `.catch(() => [])` swallow lỗi → Zalo disconnect/rate-limit hiện liveCount=0
-  // không phân biệt với "0 friends" thật, sale không biết sync fail.
-  // Defensive Array.isArray normalize giữ nguyên (cho shape variants), nhưng lỗi SDK
-  // (rate limit, network) bubble lên outer try/catch.
   try {
     const liveRaw: any = await zaloOps.getAllFriends(accountId);
-    const sentRaw: any = await zaloOps.getSentFriendRequests(accountId);
     liveFriends = Array.isArray(liveRaw) ? liveRaw
       : Array.isArray(liveRaw?.data) ? liveRaw.data
       : Array.isArray(liveRaw?.items) ? liveRaw.items
       : [];
+  } catch (err) {
+    result.errors++;
+    logger.warn(`[friend-sync:${accountId}] getAllFriends failed:`, err);
+    await logSyncError(orgId, accountId, opts.trigger, err, { phase: 'sdk_fetch', operation: 'getAllFriends' });
+    result.durationMs = Date.now() - startedAt;
+    return result;
+  }
+
+  // Pending invitations are optional. A failed lookup must preserve the accepted list.
+  try {
+    const sentRaw: any = await zaloOps.getSentFriendRequests(accountId);
     sentRequests = Array.isArray(sentRaw) ? sentRaw
       : Array.isArray(sentRaw?.data) ? sentRaw.data
       : Array.isArray(sentRaw?.items) ? sentRaw.items
       : [];
   } catch (err) {
     result.errors++;
-    logger.warn(`[friend-sync:${accountId}] SDK fetch failed:`, err);
-    await logSyncError(orgId, accountId, opts.trigger, err, { phase: 'sdk_fetch' });
-    result.durationMs = Date.now() - startedAt;
-    return result;
+    logger.warn(`[friend-sync:${accountId}] getSentFriendRequests failed:`, err);
+    await logSyncError(orgId, accountId, opts.trigger, err, { phase: 'sdk_fetch', operation: 'getSentFriendRequests' });
   }
 
   result.liveCount = liveFriends.length + sentRequests.length;
@@ -576,7 +579,7 @@ async function syncAccountFullyImpl(
 
   result.durationMs = Date.now() - startedAt;
   logger.info(
-    `[friend-sync-full:${accountId}] trigger=${opts.trigger} friends_emitted=${result.friends?.emittedCount ?? 0} aliases=${result.aliasesUpdated} labels=${result.labelsUpdated} errors=${result.errors.length} dur=${result.durationMs}ms`,
+    `[friend-sync-full:${accountId}] trigger=${opts.trigger} friends_emitted=${result.friends?.emittedCount ?? 0} aliases=${result.aliasesUpdated} labels=${result.labelsUpdated} errors=${result.errors.length + (result.friends?.errors ?? 0)} dur=${result.durationMs}ms`,
   );
   return result;
 }

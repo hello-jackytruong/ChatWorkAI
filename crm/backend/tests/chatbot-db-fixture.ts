@@ -1,0 +1,62 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import pg from 'pg';
+const run = promisify(execFile);
+
+/** A private Unix socket isolates each suite, including concurrent processes using the same port. */
+export async function createChatbotDb() {
+  const dir = await mkdtemp('/tmp/zcrm-chatbot-test-');
+  const data = join(dir, 'data');
+  const url = `postgresql://postgres@localhost:55684/postgres?host=${encodeURIComponent(dir)}`;
+  const options = `-k ${dir} -p 55684 -c listen_addresses='' -c unix_socket_permissions=0700 -c timezone=UTC`;
+  let started = false;
+  let pool: pg.Pool | undefined;
+  async function close() {
+    try {
+      await pool?.end();
+    } finally {
+      if (started) await run('pg_ctl', ['-D', data, '-w', '-m', 'fast', 'stop']);
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  try {
+    await run('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8']);
+    await run('pg_ctl', ['-D', data, '-l', join(dir, 'pg.log'), '-o', options, '-w', 'start']);
+    started = true;
+    await run('npm', ['exec', '--offline', '--', 'prisma', 'migrate', 'deploy'], {
+      env: { ...process.env, DATABASE_URL: url, DOTENV_CONFIG_PATH: '/dev/null' },
+      timeout: 180_000,
+    });
+    pool = new pg.Pool({ connectionString: url });
+    async function restart() {
+      await pool!.end();
+      pool = undefined;
+      await run('pg_ctl', [
+        '-D',
+        data,
+        '-l',
+        join(dir, 'pg.log'),
+        '-o',
+        options,
+        '-m',
+        'fast',
+        '-w',
+        'restart',
+      ]);
+      pool = new pg.Pool({ connectionString: url });
+    }
+    return {
+      url,
+      get pool() {
+        return pool!;
+      },
+      restart,
+      close,
+    };
+  } catch (err) {
+    await close();
+    throw err;
+  }
+}

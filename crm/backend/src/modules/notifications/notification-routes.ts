@@ -2,6 +2,7 @@
  * Notification routes — computed on-the-fly notifications for the authenticated user.
  * Sources: unreplied conversations, today/tomorrow appointments, disconnected Zalo accounts.
  */
+import { chatbotSchemaReady } from '../chatbot/schema-readiness.js';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
@@ -123,6 +124,22 @@ export async function notificationRoutes(app: FastifyInstance) {
       }
     }
 
+    if (process.env.CHATBOT_ENABLED === 'true' && await chatbotSchemaReady()) {
+      const { tenantTransaction } = await import('../../shared/database/prisma-client.js');
+      const gaps = await tenantTransaction(tx => tx.$queryRaw<{ id: string; created_at: Date }[]>`
+        SELECT d.id,d.created_at FROM chatbot_assistance d JOIN zalo_accounts a ON a.id=d.account_id AND a.org_id=d.org_id
+        JOIN users u ON u.org_id=d.org_id AND u.id=${user.id} AND u.is_active
+        JOIN conversations c ON c.org_id=d.org_id AND c.zalo_account_id=d.account_id
+          AND c.id=d.conversation_id AND c.deleted_at IS NULL AND NOT c.is_virtual
+        WHERE d.org_id=${user.orgId} AND d.kind='staff' AND d.notify_owner AND d.expires_at>now()
+          AND d.status NOT IN ('answered','cancelled','expired') AND a.archived_at IS NULL AND a.privacy_mode='sub'
+          AND (a.owner_user_id=u.id OR u.role='owner')
+        ORDER BY d.created_at DESC LIMIT 20`);
+      for (const gap of gaps) notifications.push({
+        id: 'chatbot-'+gap.id, type:'warning', priority:'high', title:'Trợ lý cần người hỗ trợ',
+        detail:'Mở hội thoại trong lịch sử trợ lý để xem câu hỏi.', createdAt:gap.created_at.toISOString(),
+      });
+    }
     return { notifications };
   });
 }

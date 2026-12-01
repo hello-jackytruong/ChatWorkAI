@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createClient, mcpScopes, type McpScope } from './client.ts';
+import {chatbotServer,type ChatbotGrant} from './chatbot.ts';
 import { createMcpServer } from './server.ts';
 
 export type Operation = { method: string; url: string };
@@ -13,6 +14,7 @@ export type ExchangeResult = {
   actor?: 'human' | 'worker';
   clientId?: string;
   crmToken?: string;
+  chatbot?:boolean;
 };
 type Options = {
   resource: string;
@@ -21,6 +23,7 @@ type Options = {
   exchange: (token: string, operation?: Operation) => Promise<ExchangeResult | null>;
   uploadRoot?: string;
   bridgeSecret: string;
+  chatbotGrant?:(secret:string,auth:ExchangeResult)=>Promise<ChatbotGrant|null>;
   audit?: (event: Omit<ExchangeResult, 'scopes' | 'crmToken'> & { tool: string; outcome: string }) => void;
   allowedHosts?: string[];
   allowedOrigins?: string[];
@@ -102,6 +105,10 @@ export function createMcpHttpHandler(options: Options) {
     if (!token) return respond(res, 401, { error: 'authentication_required' }, { 'WWW-Authenticate': readChallenge });
     const auth = await options.exchange(token);
     if (!auth) return respond(res, 401, { error: 'invalid_token' }, { 'WWW-Authenticate': readChallenge + ', error="invalid_token"' });
+    const header=req.headers['x-zalocrm-run-grant'];
+    const restricted=auth.chatbot || header!==undefined;
+    const grant=restricted && auth.chatbot && typeof header==='string' ? await options.chatbotGrant?.(header,auth) : null;
+    if(restricted && !grant) return respond(res,403,{error:'run_grant_denied'});
     const crm = createClient(options.crmUrl, async (operation) => {
       const delegated = await options.exchange(token, operation);
       if (!delegated?.crmToken || delegated.userId !== auth.userId || delegated.orgId !== auth.orgId ||
@@ -115,7 +122,7 @@ export function createMcpHttpHandler(options: Options) {
     const audit = options.audit && ((tool: string, outcome: string) => options.audit?.({
       tool, outcome, actor: auth.actor, userId: auth.userId, orgId: auth.orgId, clientId: auth.clientId,
     }));
-    const server = createMcpServer(crm, {
+    const server = grant ? chatbotServer(grant,crm) : createMcpServer(crm, {
       scopes, toolScopes, audit, resourceMetadata,
       uploadDirectory: await privateUploadDirectory(options.uploadRoot, auth.userId),
     });

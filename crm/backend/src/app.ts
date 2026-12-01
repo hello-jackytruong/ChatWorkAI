@@ -86,6 +86,10 @@ import { integrationRoutes } from './modules/integrations/integration-routes.js'
 import { initTelegramBridge } from './modules/integrations/providers/telegram-bridge/index.js';
 // Telegram bridge routes (Zalo↔Telegram /link + provisioner) — core, stays outside _ee.
 import { telegramBridgeRoutes } from './modules/integrations/providers/telegram-bridge/telegram-bridge-routes.js';
+import { registerBotRoutes } from './modules/chatbot/routes.js';
+import { registerCatalogRoutes } from './modules/chatbot/catalog/routes.js';
+import { registerEngineRoutes } from './modules/chatbot/engine/routes.js';
+import { startBotWorker, stopBotWorker } from './modules/chatbot/worker.js';
 import { aiRoutes } from './modules/ai/ai-routes.js';
 import { chatOperationsRoutes, registerChatSocketHandlers } from './modules/chat/chat-operations-routes.js';
 import { groupRoutes } from './modules/zalo/group-routes.js';
@@ -323,6 +327,9 @@ async function bootstrap() {
   // lists/friend-invite + bull-board/stats/manual-control) → extension bundle.
   await app.register(telegramBridgeRoutes); // Telegram bridge (Zalo↔Telegram) — core
   await app.register(aiRoutes);
+  await app.register(registerCatalogRoutes);
+  await app.register(registerBotRoutes);
+  await app.register(registerEngineRoutes);
   await app.register(chatOperationsRoutes);
   await app.register(groupRoutes);
   await app.register(groupScanRoutes); // E1 Quét group (🟢 Community)
@@ -386,7 +393,7 @@ async function bootstrap() {
     startContactIntelligence();
     if (isEnabledByDefault(process.env.ZALO_LABEL_SYNC_ENABLED)) startLabelsBackgroundSync(60_000);
     // E1 Quét group (🟢 Community) — BullMQ worker xử lý group-scan job.
-    if (config.nodeEnv !== 'test') startGroupScanWorker();
+    if (config.nodeEnv !== 'test') { startGroupScanWorker(); startBotWorker(); }
     startInteractionCron(); // daily silent_30d detection (02:00 VN)
     // Phase 8 — Engagement heatmap classification (02:30 VN daily)
     const { startEngagementCron } = await import('./modules/engagement/engagement-cron.js');
@@ -477,6 +484,7 @@ async function bootstrap() {
       }, 10_000);
       force.unref();
       try {
+        await stopBotWorker();
         await stopGroupScanWorker().catch((e) => logger.warn('[shutdown] stopGroupScanWorker lỗi:', e));
         await app.close().catch((e) => logger.warn('[shutdown] app.close lỗi:', e));
         logger.info('[shutdown] đóng gọn xong.');

@@ -1,3 +1,6 @@
+import { withSendPolicy } from '../../shared/zalo-send-policy.js';
+import { BotError } from '../chatbot/policy.js';
+import { beforeManualSend } from '../chatbot/store.js';
 import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-attachment-routes.ts — Upload chat attachments (image/video) and send via Zalo.
@@ -149,6 +152,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       }
       const io = (app as any).io as Server;
 
+      const managed=await beforeManualSend(user.orgId,id,user.id);
       // Write each file to tmp + upload to MinIO in parallel
       const tmpRoot = path.join(tmpdir(), 'zalocrm-upload', randomUUID());
       await mkdir(tmpRoot, { recursive: true });
@@ -232,14 +236,15 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
               message: caption,
             });
           } catch (err) {
+            if (managed) throw err;
             logger.error('[chat-attachment] Native video send failed, trying fallback:', err);
-            sendResult = await zaloOps.sendFile(
+            sendResult = await withSendPolicy(managed,()=>zaloOps.sendFile(
               conversation.zaloAccountId,
               threadId,
               threadType as 0 | 1,
               [tmpPaths[i]],
               io,
-            );
+            ));
           }
           const zaloMsgId = String((sendResult as any)?.msgId || (sendResult as any)?.data?.msgId || '');
           const mirror = mirrors[i];
@@ -260,14 +265,14 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
         // Send files (generic) one-by-one
         for (const i of fileIndexes) {
           zaloRateLimiter.recordSend(conversation.zaloAccountId);
-          const sendResult: any = await zaloOps.sendFile(
+          const sendResult: any = await withSendPolicy(managed,()=>zaloOps.sendFile(
             conversation.zaloAccountId,
             threadId,
             threadType as 0 | 1,
             [tmpPaths[i]],
             io,
             caption,
-          );
+          ));
           const zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
           const mirror = mirrors[i];
           const f = files[i];
@@ -303,6 +308,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
 
         return { messages: created };
       } catch (err: any) {
+        if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
         logger.error('[chat-attachment] upload error:', err);
         return reply.status(500).send({ error: err?.message ?? 'attachment send failed' });
       } finally {

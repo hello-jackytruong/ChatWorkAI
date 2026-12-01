@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { useToast } from '@/composables/use-toast';
 // Open-core: extension route injection (empty in Community edition via @ee stub).
@@ -6,6 +6,11 @@ import { eeSettingsChildren, eeReportsChildren, eeTopRoutes } from '@ee/routes';
 // Edition flag (open-core): EE=true, Community=false. Dùng để chỉ đăng ký menu
 // Marketing CE khi KHÔNG phải EE (tránh đụng /marketing của EE trong eeTopRoutes).
 import { isExtension } from '@ee/edition';
+
+function chatbotPageProps(route:RouteLocationNormalized) {
+  const query=Object.fromEntries(Object.entries(route.query).filter(([, value])=>typeof value==='string'));
+  return {...query,canManage:useAuthStore().canAccess('settings','edit')};
+}
 
 const routes: RouteRecordRaw[] = [
   {
@@ -48,6 +53,21 @@ const routes: RouteRecordRaw[] = [
     name: 'Chat',
     component: () => import('@/views/ChatView.vue'),
     meta: { requiresAuth: true, resource: 'conversation' },
+  },
+  {
+    path: '/assistants',
+    component: () => import('@/views/chatbot/AssistantWorkspace.vue'),
+    meta: { requiresAuth: true },
+    redirect: () => useAuthStore().canAccess('settings','edit') ? '/assistants/profiles' : '/assistants/history',
+    children: [
+      { path: 'profiles', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Assistants', component: () => import('@/views/chatbot/Assistants.vue'), props: chatbotPageProps },
+      { path: 'skills', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
+      { path: 'documents', name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
+      { path: 'lessons', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
+      { path: 'bots', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
+      { path: 'sessions', name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
+      { path: 'history', name: 'Chatbot.History', component: () => import('@/views/chatbot/History.vue'), props: chatbotPageProps },
+    ],
   },
   {
     path: '/contacts',

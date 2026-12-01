@@ -118,6 +118,7 @@
       class="smax-msg-col"
       @send="handleSend"
       @ask-ai="generateAiSuggestion"
+      @composer-edited="invalidateAiSuggestion"
       @open-media-tab="onOpenMediaTab"
       @toggle-contact-panel="showContactPanel = !showContactPanel"
       @add-reaction="onAddReaction"
@@ -205,7 +206,7 @@ const {
   aiSuggestion, aiSuggestionLoading, aiSuggestionError,
   aiSummary, aiSummaryLoading, aiSentiment, aiSentimentLoading,
   fetchConversations, fetchAiConfig, fetchMessages, selectConversation, sendMessage, sendMessageTo,
-  generateAiSuggestion, generateAiSummary, generateAiSentiment,
+  generateAiSuggestion, invalidateAiSuggestion, generateAiSummary, generateAiSentiment,
   initSocket, destroySocket, getSocket,
   typingConvIds, realtimeOffline,
   outOfScopeCounts, clearOutOfScopeBadge,

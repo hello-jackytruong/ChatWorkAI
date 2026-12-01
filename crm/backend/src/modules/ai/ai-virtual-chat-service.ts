@@ -17,6 +17,7 @@ import type { Server } from 'socket.io';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { getAiConfig, getProviderApiKey, generateText } from './ai-service.js';
+import { DailyQuotaExceeded, meteredSales } from '../chatbot/engine/quota.js';
 import { getProviderBaseUrl } from './provider-registry.js';
 import { DEFAULT_VIRTUAL_CHAT_PROMPT } from './prompts/virtual-chat-assistant.js';
 import { safeParseEntities, type ExtractedEntities } from './schemas/extracted-entities.js';
@@ -70,18 +71,6 @@ async function runVirtualChatAiReply(
       return;
     }
 
-    // Quota check
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const usedToday = await prisma.aiSuggestion.count({
-      where: { orgId, createdAt: { gte: startOfDay } },
-    });
-    if (usedToday >= config.maxDaily) {
-      logger.warn(`[ai-virtual-chat] Quota exhausted org=${orgId} used=${usedToday}/${config.maxDaily}`);
-      io?.emit('chat:ai-quota-exhausted', { orgId, usedToday, maxDaily: config.maxDaily });
-      return;
-    }
-
     // 3. Load trigger message + check skip noise
     const triggerMsg = await prisma.message.findFirst({
       where: { id: triggerMessageId, conversationId },
@@ -109,14 +98,18 @@ async function runVirtualChatAiReply(
 
     // 5. Generate AI reply with timeout
     let raw: string;
+    let reservationId: string | undefined;
     try {
-      raw = await Promise.race([
-        generateText(config.provider, apiKey, config.model, systemPrompt, userPrompt, 800, await getProviderBaseUrl(orgId, config.provider)),
-        new Promise<string>((_, reject) =>
+      ({ result: raw, reservationId } = await Promise.race([
+        meteredSales(orgId, config.maxDaily, async () => generateText(config.provider, apiKey, config.model, systemPrompt, userPrompt, 800, await getProviderBaseUrl(orgId, config.provider))),
+        new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('AI timeout')), AI_TIMEOUT_MS),
         ),
-      ]);
+      ]));
     } catch (err) {
+      if (err instanceof DailyQuotaExceeded) {
+        io?.to(`org:${orgId}`).emit('chat:ai-quota-exhausted', { orgId, usedToday: err.usedToday, maxDaily: err.maxDaily });
+      }
       logger.warn(`[ai-virtual-chat] AI failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
@@ -159,6 +152,7 @@ async function runVirtualChatAiReply(
     // Track quota
     await prisma.aiSuggestion.create({
       data: {
+        id: reservationId,
         orgId,
         conversationId,
         messageId: aiMessage.id,

@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { catalogApp } from './chatbot-assistant-fixture.js';
+
+describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
+  'assistant catalog over authenticated HTTP and PostgreSQL',
+  () => {
+    const fixture = catalogApp();
+    it('publishes a pinned skill, preserves revisions, rejects conflicting or foreign writes', async () => {
+      const { call } = fixture;
+      const skill = await call('POST', '/skills', { name: 'HSK', instructions: 'Không tự đặt học phí.' });
+      expect(skill.statusCode).toBe(201);
+      const draft = await call('POST', '/assistants', {
+        name: 'Tư vấn',
+        provider: 'openai',
+        model: 'gpt-4.1-mini',
+        skillRevisionIds: [skill.json().revisionId],
+      });
+      expect(draft.statusCode).toBe(201);
+      const { id, revision } = draft.json();
+      const first = await call('POST', `/assistants/${id}/publish`, { expectedRevision: revision });
+      expect(first.statusCode, first.body).toBe(200);
+      const v1 = first.json();
+      const edits = await Promise.all(
+        ['A', 'B'].map((name) => call('PUT', `/assistants/${id}`, { name, expectedRevision: v1.revision })),
+      );
+      expect(edits.map((e) => e.statusCode).sort()).toEqual([200, 409]);
+      expect((await call('GET', `/assistants/${id}`, undefined, 'foreign')).statusCode).toBe(404);
+      expect((await call('GET', `/assistants/${id}/revisions/${v1.publishedRevisionId}`)).json().name).toBe(
+        'Tư vấn',
+      );
+      const { compileAssistant } = await import('../src/modules/chatbot/catalog/service.js');
+      expect((await compileAssistant(fixture.org(), id, v1.publishedRevisionId)).instructions).toContain(
+        'Không tự đặt học phí.',
+      );
+      await call('PUT', `/skills/${skill.json().id}`, {
+        expectedRevision: skill.json().revision,
+        enabled: false,
+      });
+      await expect(compileAssistant(fixture.org(), id)).rejects.toMatchObject({ statusCode: 422 });
+    });
+    it('rejects an unsupported reasoning/tool combination at publish and blocks member administration', async () => {
+      const draft = await fixture.call('POST', '/assistants', {
+        name: 'Sales',
+        provider: 'openai',
+        model: 'gpt-4.1-mini',
+        reasoning: 'high',
+      });
+      expect(draft.statusCode).toBe(201);
+      expect(
+        (
+          await fixture.call('POST', `/assistants/${draft.json().id}/publish`, {
+            expectedRevision: draft.json().revision,
+          })
+        ).statusCode,
+      ).toBe(422);
+      expect((await fixture.call('POST', '/assistants', { name: 'hidden' }, 'member')).statusCode).toBe(403);
+    });
+  },
+);
