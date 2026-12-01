@@ -105,7 +105,7 @@
 
     <!-- Template preview modal -->
     <div v-if="previewTemplate" class="modal-overlay" @click.self="previewTemplate = null">
-      <div class="modal-card">
+      <div class="modal-card crm-dialog-scroll">
         <header class="modal-header">
           <h3>📤 Gửi tin nhắn gợi ý</h3>
           <button class="modal-close" @click="previewTemplate = null">×</button>
@@ -660,7 +660,6 @@ onMounted(loadData);
   border: 1px solid var(--line, #e7eaf0);
   border-radius: var(--ui-r-modal, 14px);
   width: min(520px, calc(100vw - 24px));
-  overflow: hidden;
 }
 .modal-header {
   padding: 14px 18px;

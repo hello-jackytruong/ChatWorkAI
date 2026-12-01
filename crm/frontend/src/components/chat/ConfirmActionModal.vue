@@ -16,7 +16,7 @@
 <template>
   <Teleport to="body">
     <div v-if="open" class="cam-overlay" @click.self="onCancel">
-      <div class="cam-modal" role="dialog" aria-modal="true">
+      <div class="cam-modal crm-dialog-scroll" role="dialog" aria-modal="true">
         <!-- Head -->
         <div class="cam-head">
           <span class="cam-ic" :class="tone">

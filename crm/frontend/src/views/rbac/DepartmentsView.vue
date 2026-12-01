@@ -83,7 +83,7 @@
     <!-- Create modal -->
     <Transition name="modal-fade">
       <div v-if="showCreate" class="modal-backdrop" @click.self="showCreate = false">
-        <div class="modal-card">
+        <div class="modal-card crm-dialog-scroll">
           <header class="modal-head">
             <h3>{{ createParentId ? 'Thêm phòng ban con' : 'Thêm phòng ban gốc' }}</h3>
             <button class="modal-close" @click="showCreate = false">×</button>

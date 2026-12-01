@@ -240,15 +240,15 @@
   opacity: 1 !important;
 }
 
-.v-dialog > .v-overlay__content {
-  max-width: calc(100vw - 24px) !important;
-}
 .v-dialog > .v-overlay__content > .v-card {
   background: var(--surface, #ffffff) !important;
   color: var(--ink, #141a24) !important;
   border: 1px solid var(--line, #e7eaf0) !important;
-  border-radius: 14px !important;
   box-shadow: var(--sh-pop, 0 16px 48px rgba(20, 26, 36, 0.16)) !important;
+}
+
+.v-dialog:not(.v-dialog--fullscreen) > .v-overlay__content > .v-card {
+  border-radius: 14px !important;
 }
 
 /* ════════ Standard Page Frame Primitives (Reusable Skeleton for All CRM Views) ════════ */

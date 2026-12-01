@@ -196,7 +196,7 @@
 
       <!-- Modal ghi chú -->
       <div v-if="showNote" class="ldp-note-bg" @click.self="showNote = false">
-        <div class="ldp-note-modal">
+        <div class="ldp-note-modal crm-dialog-scroll">
           <div class="ldp-note-head">📝 Ghi chú khách hàng</div>
           <textarea v-model="noteDraft" class="ldp-note-area" rows="4" placeholder="Nhập ghi chú về khách này..."></textarea>
           <div class="ldp-note-foot">

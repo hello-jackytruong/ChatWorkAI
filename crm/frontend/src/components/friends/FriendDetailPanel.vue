@@ -247,7 +247,8 @@ function formatRelative(iso: string): string {
 .side-panel.open { transform: translateX(0); }
 
 @media (max-width: 768px) {
-  .side-panel { width: 100vw; top: 0; }
+  .panel-overlay { z-index: 100; }
+  .side-panel { width: 100vw; top: 0; z-index: 101; }
 }
 
 .panel-head {
