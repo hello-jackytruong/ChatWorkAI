@@ -231,7 +231,7 @@
 
     <!-- DELETE CONFIRM -->
     <div v-if="showDeleteDialog" class="modal-backdrop" @click.self="showDeleteDialog = false">
-      <div class="modal">
+      <div class="modal crm-dialog-scroll">
         <div class="modal-head"><h3>Xoá nick</h3></div>
         <div class="modal-body">
           <p>Xoá nick "<b>{{ deleteTarget?.displayName || deleteTarget?.zaloUid || deleteTarget?.id }}</b>" khỏi quản lý?</p>
@@ -1070,7 +1070,6 @@ onMounted(async () => {
   width: 420px;
   max-width: calc(100vw - 24px);
   box-shadow: var(--sh-pop, 0 24px 60px rgba(17, 24, 39, 0.18));
-  overflow: hidden;
 }
 .modal-qr { width: 380px }
 .modal-head {

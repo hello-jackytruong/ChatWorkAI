@@ -343,10 +343,12 @@ async function onSubmit() {
 /* Token palette giữ với mockup HTML chốt 2026-05-28 */
 .acqd-card {
   border-radius: 12px !important;
-  overflow: hidden;
+  overflow-y: auto;
   background: var(--surface, #ffffff);
   color: var(--ink, #141a24);
 }
+
+.acqd-card > * { flex-shrink: 0; }
 
 .acqd-head {
   display: flex;

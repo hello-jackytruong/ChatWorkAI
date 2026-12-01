@@ -2,11 +2,11 @@
   <v-app :theme="vuetifyThemeName">
     <OfflineIndicator />
 
-    <!-- Slim mobile app bar (HS Holding / Chatwoot unified shell) -->
+    <!-- Slim mobile app bar (DPLAX / Chatwoot unified shell) -->
     <v-app-bar density="compact" flat class="mobile-app-bar is-hs-shell">
       <div class="d-flex align-center ml-3" style="gap: 8px;">
         <div class="mobile-brand-mark">
-          <img src="/brand/hs-monogram.png" alt="CRM" class="mobile-brand-img" />
+          <img src="/brand/zalocrm-logo.png" alt="CRM" class="mobile-brand-img" />
         </div>
         <span class="mobile-brand-title">Zalo CRM</span>
       </div>
@@ -63,6 +63,13 @@ function logout() {
 </script>
 
 <style scoped>
+/* Vuetify writes inline layout z-indices. Keep navigation above page tools
+   (up to 90) and below the CRM's fixed dialog backdrops (from 100). */
+.mobile-app-bar.is-hs-shell,
+:deep(.mobile-bottom-nav) {
+  z-index: 99 !important;
+}
+
 .mobile-app-bar.is-hs-shell {
   background: var(--surface, #ffffff) !important;
   color: var(--ink, #141a24) !important;

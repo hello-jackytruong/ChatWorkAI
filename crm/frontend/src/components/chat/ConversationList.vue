@@ -293,7 +293,7 @@
     <!-- Hộp xác nhận Xóa đoạn hội thoại (UI đẹp, Enter = Xóa) -->
     <Teleport to="body">
       <div v-if="deleteDialog.show" class="del-overlay" @click.self="closeDeleteDialog">
-        <div class="del-card" role="dialog" aria-modal="true" @keydown.enter.prevent="confirmDeleteConversation" @keydown.esc="closeDeleteDialog">
+        <div class="del-card crm-dialog-scroll" role="dialog" aria-modal="true" @keydown.enter.prevent="confirmDeleteConversation" @keydown.esc="closeDeleteDialog">
           <div class="del-icon">
             <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>

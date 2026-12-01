@@ -1,6 +1,6 @@
 <template>
   <div class="cs-overlay" @click.self="$emit('cancel')">
-    <div class="cs-box">
+    <div class="cs-box crm-dialog-scroll">
       <div class="cs-ic">⚠️</div>
       <h3 class="cs-ttl">Chia sẻ ảnh từ nick Riêng tư?</h3>
       <p class="cs-msg">

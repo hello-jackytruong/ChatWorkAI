@@ -293,7 +293,7 @@ defineExpose({ phone });
 
 <style scoped>
 .cnw-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.5); display: flex; align-items: center; justify-content: center; z-index: 1000; backdrop-filter: blur(2px); padding: 16px; }
-.cnw { background: var(--surface, #fff); color: var(--ink, #141a24); border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-modal, 14px); width: 440px; max-width: 94vw; max-height: 92vh; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+.cnw { background: var(--surface, #fff); color: var(--ink, #141a24); border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-modal, 14px); width: 440px; max-width: 94vw; max-height: 100%; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
 .cnw-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 8px; }
 .cnw-head h3 { font-size: 16px; font-weight: 700; color: var(--ink, #141a24); margin: 0; }
 .cnw-x { border: none; background: none; font-size: 18px; color: var(--ink-4, #9ca3af); cursor: pointer; }
@@ -306,7 +306,8 @@ defineExpose({ phone });
 .cnw-step.active { color: var(--brand, #0f6ea3); font-weight: 600; }
 .cnw-step.done .cnw-step-n { background: var(--success, #12b76a); color: #fff; }
 
-.cnw-body { padding: 8px 20px 16px; min-height: 200px; overflow-y: auto; }
+.cnw-head, .cnw-steps, .cnw-foot { flex: none; }
+.cnw-body { padding: 8px 20px 16px; min-height: min(200px, 30dvh); overflow-y: auto; }
 .cnw-field label { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2, #374151); margin-bottom: 6px; }
 .cnw-field input { width: 100%; padding: 10px 13px; border: 1px solid var(--line, #e7eaf0); background: var(--surface, #fff); color: var(--ink, #141a24); border-radius: var(--ui-r-ctrl, 8px); font-size: 15px; outline: none; font-family: inherit; }
 .cnw-field input:focus { border-color: var(--brand, #1786be); }

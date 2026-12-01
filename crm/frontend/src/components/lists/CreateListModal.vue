@@ -703,7 +703,7 @@ watch(activeTab, (newTab, oldTab) => {
 
 /* ── Tab nav ── */
 .clm-tabnav {
-  display: flex; gap: 2px;
+  display: flex; flex-wrap: wrap; gap: 2px;
   border-bottom: 1px solid var(--line, #e7eaf0);
   margin-bottom: 16px;
 }
@@ -759,7 +759,7 @@ watch(activeTab, (newTab, oldTab) => {
 }
 
 /* ── Column mapping ── */
-.clm-map-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.clm-map-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 10px; }
 .clm-map-cell { display: flex; flex-direction: column; gap: 5px; }
 .clm-map-label {
   font-size: 11.5px; font-weight: 500; color: var(--ink-2, #475066);

@@ -2,8 +2,10 @@
   <div class="mpd-overlay" @click.self="$emit('close')">
     <div class="mpd-card">
       <header class="mpd-head">
-        <b>Chọn {{ kindLabel }} từ Kho</b>
-        <span v-if="multiple && (kind || 'image') === 'image'" class="mpd-hint-album">chọn nhiều ảnh = gửi 1 album</span>
+        <div class="mpd-heading">
+          <b>Chọn {{ kindLabel }} từ Kho</b>
+          <span v-if="multiple && (kind || 'image') === 'image'" class="mpd-hint-album">chọn nhiều ảnh = gửi 1 album</span>
+        </div>
         <input v-model="search" class="mpd-search" :placeholder="`🔍 Tìm ${kindLabel}…`" @input="debouncedApply" />
         <button class="mpd-x" @click="$emit('close')">✕</button>
       </header>
@@ -164,8 +166,9 @@ onMounted(() => { reload(); loadUploaders(); });
 <style scoped>
 .mpd-overlay { position:fixed; inset:0; z-index:3000; background:rgba(24,29,38,.45); display:flex; align-items:center; justify-content:center; }
 .mpd-card { --ink: var(--ink, #181d26); --muted: var(--ink-3, #41454d); --hairline: var(--line, #dddddd); --canvas: var(--surface, #fff); --soft: var(--surface-2, #f8fafc); --coral: var(--error, #aa2d00);
-  background:var(--canvas); border:1px solid var(--hairline); border-radius:var(--ui-r-modal, 14px); width:680px; max-width:92vw; max-height:80vh; display:flex; flex-direction:column; overflow:hidden; }
-.mpd-head { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--hairline); }
+  background:var(--canvas); border:1px solid var(--hairline); border-radius:var(--ui-r-modal, 14px); width:680px; max-width:92vw; max-height:80dvh; display:flex; flex-direction:column; overflow:hidden; }
+.mpd-head { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--hairline); }
+.mpd-heading { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .mpd-head b { color:var(--ink); }
 .mpd-hint-album { font-size:11px; color:var(--brand, #1786be); background:var(--brand-soft, #e4f1f8); border-radius:9999px; padding:2px 9px; font-weight:600; }
 .mpd-search { margin-left:auto; border:1px solid var(--hairline); border-radius:var(--ui-r-ctrl, 8px); padding:5px 10px; font-size:13px; width:160px; outline:none; background:var(--canvas); color:var(--ink); }
@@ -183,7 +186,7 @@ onMounted(() => { reload(); loadUploaders(); });
 .mpd-name { display:block; font-size:11px; padding:4px 6px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink); }
 .mpd-owner { display:block; font-size:10px; padding:0 6px 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
 .mpd-check { position:absolute; top:5px; right:5px; background:var(--brand, #1385bd); color:#fff; border-radius:50%; width:20px; height:20px; display:flex; align-items:center; justify-content:center; font-size:12px; }
-.mpd-foot { padding:12px 18px; border-top:1px solid var(--hairline); display:flex; align-items:center; gap:14px; }
+.mpd-foot { flex-wrap:wrap; padding:12px 18px; border-top:1px solid var(--hairline); display:flex; align-items:center; gap:14px; }
 .mpd-pager { display:flex; align-items:center; gap:8px; }
 .mpd-pgbtn { border:1px solid var(--hairline); background:var(--canvas); border-radius:var(--ui-r-ctrl, 8px); padding:5px 10px; font-size:12px; cursor:pointer; color:var(--ink); }
 .mpd-pgbtn:disabled { opacity:.4; cursor:default; }
@@ -191,4 +194,14 @@ onMounted(() => { reload(); loadUploaders(); });
 .mpd-count { font-size:13px; color:var(--muted); margin-left:auto; }
 .mpd-confirm { background:var(--brand, #1385bd); color:#fff; border:none; border-radius:var(--ui-r-ctrl, 8px); height:var(--ui-h-ctrl, 34px); padding:0 20px; font-size:13px; font-weight:600; cursor:pointer; }
 .mpd-confirm:disabled { opacity:.5; cursor:default; }
+@media (max-width: 520px) {
+  .mpd-heading { width:100%; }
+  .mpd-search { flex:1; min-width:0; }
+  .mpd-pager { width:100%; flex-wrap:wrap; }
+}
+@media (max-height: 480px) {
+  .mpd-card { overflow-y:auto; }
+  .mpd-card > * { flex:none; }
+  .mpd-body { overflow:visible; }
+}
 </style>

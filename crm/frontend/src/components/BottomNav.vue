@@ -43,7 +43,6 @@ function navigate(path: string) {
   bottom: 0;
   left: 0;
   right: 0;
-  z-index: 100;
   border-top: 1px solid var(--line, #e7eaf0);
   background: var(--surface, #ffffff) !important;
   color: var(--ink-2, #475066) !important;

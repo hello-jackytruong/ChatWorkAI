@@ -259,7 +259,7 @@
        tái dùng cho reset pw / bàn giao / vô hiệu. Riêng reset pw có tùy chọn gửi Zalo. -->
   <Teleport to="body">
     <div v-if="confirmModal.open" class="ce-overlay" @click.self="closeConfirm">
-      <div class="ce-modal" :class="{ 'ce-danger': confirmModal.danger }">
+      <div class="ce-modal crm-dialog-scroll" :class="{ 'ce-danger': confirmModal.danger }">
         <h3 class="ce-title">{{ confirmModal.title }}</h3>
         <p class="ce-msg">{{ confirmModal.message }}</p>
         <!-- Tùy chọn gửi mật khẩu mới qua Zalo (chỉ hiện cho reset pw) -->

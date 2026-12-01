@@ -1,6 +1,6 @@
 <template>
   <div class="modal-overlay" @click.self="$emit('close')">
-    <div class="modal">
+    <div class="modal crm-dialog-scroll">
       <div class="modal-head">
         <h3>Đổi mật khẩu</h3>
         <span class="x" @click="$emit('close')">×</span>
@@ -121,7 +121,7 @@ async function onSubmit() {
 .modal {
   background: var(--surface, #fff); border: 1px solid var(--line, transparent); border-radius: var(--ui-r-modal, 14px);
   box-shadow: var(--sh-lg, 0 12px 32px rgba(20,26,36,.24));
-  width: 440px; max-width: 92vw; overflow: hidden;
+  width: 440px; max-width: 92vw;
 }
 .modal-head {
   padding: 18px 22px; border-bottom: 1px solid var(--line-2, #eef1f6);

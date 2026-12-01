@@ -19,6 +19,14 @@ html, body {
 
 #app { height: 100%; }
 
+/* Standalone dialogs without an independently scrolling body. */
+.crm-dialog-scroll {
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
 /* ════════ HS Light & Dark themes — defaults for v-* components ════════ */
 .v-theme--hsLight .v-card,
 .v-theme--hsDark .v-card,

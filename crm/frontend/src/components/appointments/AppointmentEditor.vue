@@ -17,7 +17,7 @@
     9. Ghi chú (textarea optional)
 -->
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="inline">
     <div v-if="modelValue" class="editor-backdrop" @click.self="close">
       <div class="editor airtable-scope" @keydown.escape="close" @keydown.ctrl.enter="submit" tabindex="-1">
         <!-- ─── Header ─── -->
@@ -373,6 +373,8 @@ interface UserLite {
 
 const props = defineProps<{
   modelValue: boolean;
+  /** Render inside a caller-owned fullscreen dialog and its focus boundary. */
+  inline?: boolean;
   /** Mở ở mode edit khi truyền appointment, ngược lại = create */
   appointment?: Appointment | null;
   /** Default date khi tạo mới (vd click slot week-view) */
@@ -424,6 +426,7 @@ function computePopupPosition(
     top: `${top}px`,
     left: `${Math.max(8, left)}px`,
     width: `${popupWidth}px`,
+    maxHeight: `calc(100dvh - ${top}px - 8px)`,
   };
 }
 
@@ -1318,6 +1321,8 @@ if (typeof window !== 'undefined') {
    Modal KHÔNG bị expand khi popup mở. Popup overlay đè modal. */
 .picker-popup {
   z-index: 110; /* > modal z-index (100) */
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
   background: var(--at-canvas);
   border: 1px solid var(--at-hairline); border-radius: var(--at-r-lg);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
@@ -1608,8 +1613,8 @@ if (typeof window !== 'undefined') {
 @media (max-width: 600px) {
   .editor-backdrop { padding: 0; }
   .editor {
-    width: 100%; max-width: 100%; max-height: 100vh;
-    height: 100vh; border-radius: 0;
+    width: 100%; max-width: 100%; max-height: 100dvh;
+    height: 100dvh; border-radius: 0;
   }
   .editor-body { padding: var(--at-s-sm) var(--at-s-md); }
   .editor-foot { padding: var(--at-s-sm) var(--at-s-md); flex-direction: column-reverse; gap: var(--at-s-xs); }
@@ -1623,7 +1628,7 @@ if (typeof window !== 'undefined') {
   .picker-popup { width: 100%; }
 }
 
-/* ═══ HS Holding theme polish (anh chốt 2026-06-16) ═══════════════════════════
+/* ═══ DPLAX theme polish (anh chốt 2026-06-16) ═══════════════════════════
    Đổi accent từ --at-ink (đen trung tính) → brand teal-blue HS; hàng KH liên kết
    từ coral (đỏ) → brand-soft. --brand* là token global (hs-crm-theme.css). Đặt
    CUỐI block để thắng cascade (cùng specificity → rule sau thắng). */

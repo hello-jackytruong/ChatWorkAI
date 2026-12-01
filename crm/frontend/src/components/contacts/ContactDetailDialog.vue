@@ -684,17 +684,19 @@
     </v-card>
 
     <!-- Modal "Nhắc hẹn" — unified Editor (chốt 2026-05-21) -->
-    <AppointmentEditor
-      v-if="contact?.id"
-      v-model="showQuickAppointment"
-      :prefill-contact="{
-        id: contact.id,
-        fullName: contact.fullName || contact.crmName || null,
-        phone: contact.phone || null,
-        zaloUid: contact.zaloUid ?? null,
-        zaloUsername: contact.zaloUsername ?? null,
-      }"
-    />
+    <v-dialog v-if="contact?.id" v-model="showQuickAppointment" eager fullscreen :scrim="false" :transition="false">
+      <AppointmentEditor
+        inline
+        v-model="showQuickAppointment"
+        :prefill-contact="{
+          id: contact.id,
+          fullName: contact.fullName || contact.crmName || null,
+          phone: contact.phone || null,
+          zaloUid: contact.zaloUid ?? null,
+          zaloUsername: contact.zaloUsername ?? null,
+        }"
+      />
+    </v-dialog>
   </v-dialog>
 </template>
 

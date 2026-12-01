@@ -930,7 +930,7 @@ async function copyAttr(code: string) {
 }
 .cpd-modal {
   position: relative; width: 960px; max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 48px); background: var(--surface, #fff); color: var(--ink, #141a24); border-radius: 12px;
+  max-height: 100%; background: var(--surface, #fff); color: var(--ink, #141a24); border-radius: 12px;
   border: 1px solid var(--line, #e7eaf0);
   box-shadow: var(--sh-pop, 0 20px 60px rgba(0, 0, 0, 0.4));
   display: flex; flex-direction: column; overflow: hidden;
@@ -944,12 +944,13 @@ async function copyAttr(code: string) {
 .cpd-error { color: var(--smax-error); }
 
 /* Header */
+.cpd-head, .cpd-tabs, .cpd-foot { flex: none; }
 .cpd-head { padding: 16px 20px; border-bottom: 1px solid var(--smax-grey-200); display: flex; gap: 14px; align-items: flex-start; position: relative; }
 .cpd-av { width: 56px; height: 56px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 22px; flex-shrink: 0; overflow: hidden; }
 .cpd-av img { width: 100%; height: 100%; object-fit: cover; }
 .cpd-head-create { align-items: center; }
 .cpd-av-create { background: var(--smax-primary-soft); color: var(--smax-primary); font-size: 28px; font-weight: 400; }
-.cpd-head-main { flex: 1; min-width: 0; }
+.cpd-head-main { overflow-wrap: anywhere; flex: 1; min-width: 0; }
 .cpd-name { font-size: 19px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .gtag { font-size: 12px; border-radius: 8px; padding: 1px 7px; font-weight: 600; }
 .gtag.male { background: rgba(30, 136, 229, 0.13); color: #1565c0; }
@@ -961,7 +962,7 @@ async function copyAttr(code: string) {
 .cpd-scorebig .n { font-size: 26px; font-weight: 800; line-height: 1; }
 .cpd-scorebig .n.sc-hi { color: #1b8a3f; } .cpd-scorebig .n.sc-mid { color: #ef6c00; } .cpd-scorebig .n.sc-lo { color: #c62828; }
 .cpd-scorebig .l { font-size: 10px; color: var(--smax-grey-400); text-transform: uppercase; }
-.cpd-x { position: absolute; top: 14px; right: 16px; border: none; background: none; font-size: 20px; color: var(--smax-grey-400); cursor: pointer; }
+.cpd-x { flex: none; border: none; background: none; font-size: 20px; color: var(--smax-grey-400); cursor: pointer; }
 .cpd-x:hover { color: var(--smax-text); }
 
 .zpill { display: inline-flex; align-items: center; gap: 3px; padding: 2px 9px; border-radius: 10px; font-size: 11px; font-weight: 600; }
@@ -979,7 +980,7 @@ async function copyAttr(code: string) {
 .cpd-tab.active { color: var(--smax-primary); border-bottom-color: var(--smax-primary); font-weight: 700; background: var(--surface, #fff); }
 .cpd-tab .badge { font-size: 10px; background: var(--smax-grey-200); border-radius: 7px; padding: 0 6px; margin-left: 4px; }
 
-.cpd-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
+.cpd-body { padding: 18px 20px; min-height: 0; overflow-y: auto; flex: 1 1 auto; }
 .cpd-pane { animation: fade 0.12s ease; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 .cpd-empty { color: var(--smax-grey-400); font-size: 12.5px; padding: 16px 0; text-align: center; }
@@ -1041,8 +1042,8 @@ async function copyAttr(code: string) {
 .bd-t i { display: block; height: 100%; border-radius: 3px; transition: width .3s; }
 
 /* ════ P4: Bảng biến cá nhân hóa (Nhãn | {code} | giá trị thật) ════ */
-.attr-tablewrap { border: 1px solid var(--line, #e7eaf0); border-radius: var(--r-md, 10px); overflow: hidden; background: var(--surface, #fff); }
-.attr-tbhead { display: flex; align-items: center; gap: 10px; background: var(--surface-2, #f7f9fc); border-bottom: 1px solid var(--line, #e7eaf0); padding-right: 12px; }
+.attr-tablewrap { border: 1px solid var(--line, #e7eaf0); border-radius: var(--r-md, 10px); overflow-x: auto; background: var(--surface, #fff); }
+.attr-tbhead { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: var(--surface-2, #f7f9fc); border-bottom: 1px solid var(--line, #e7eaf0); padding-right: 12px; }
 .attr-tbhead .attr-h { flex: 1; border-bottom: 0; background: none; }
 .attr-h .hh { font-family: var(--mono, 'Roboto Mono', monospace); font-size: 10.5px; background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #0b5880); padding: 0 5px; border-radius: 4px; }
 .attr-nicksel { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3, #6b7488); font-weight: 600; white-space: nowrap; }
@@ -1117,5 +1118,9 @@ async function copyAttr(code: string) {
   .cpd-body { padding: 14px; }
   .attr-grid { grid-template-columns: 1fr; }
   .cpd-foot { padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; }
+}
+@media (max-height: 480px) {
+  .cpd-modal { overflow-y: auto; }
+  .cpd-body { flex: none; overflow: visible; }
 }
 </style>

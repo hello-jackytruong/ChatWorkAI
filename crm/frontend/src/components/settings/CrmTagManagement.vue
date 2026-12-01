@@ -167,7 +167,7 @@
     <!-- Create dialog -->
     <Teleport to="body">
       <div v-if="createDialog" class="dialog-backdrop" @click.self="createDialog = false">
-        <div class="dialog">
+        <div class="dialog crm-dialog-scroll">
           <h3>+ Thêm tag CRM mới</h3>
           <div class="dialog-form">
             <label>Tên *</label>
@@ -204,7 +204,7 @@
     <!-- Delete confirm -->
     <Teleport to="body">
       <div v-if="deleteTarget" class="dialog-backdrop" @click.self="deleteTarget = null">
-        <div class="dialog">
+        <div class="dialog crm-dialog-scroll">
           <h3>Xoá tag "{{ deleteTarget.name }}"?</h3>
           <p class="warn-text">Tag này đang gắn cho <strong>{{ deleteTarget.usageCount }}</strong> KH.</p>
           <label class="check-row">
@@ -222,7 +222,7 @@
     <!-- Bulk delete confirm -->
     <Teleport to="body">
       <div v-if="showBulkDelete" class="dialog-backdrop" @click.self="showBulkDelete = false">
-        <div class="dialog">
+        <div class="dialog crm-dialog-scroll">
           <h3>Xoá {{ selected.size }} tag đã chọn?</h3>
           <label class="check-row">
             <input type="checkbox" v-model="removeFromContacts" />

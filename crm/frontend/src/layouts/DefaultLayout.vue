@@ -1,6 +1,6 @@
 <template>
   <v-app :theme="vuetifyThemeName" class="smax-app">
-    <!-- ════════ TOP NAV — HS Holding teal-navy shell (redesign 2026-06-05, đảo lock Variant A) ════════ -->
+    <!-- ════════ TOP NAV — DPLAX teal-navy shell (redesign 2026-06-05, đảo lock Variant A) ════════ -->
     <!-- Gradient teal-navy + monogram HS + wordmark · 7 tab + Báo cáo + Cài đặt · MDI line icon · active HS -->
     <header class="smax-topnav">
       <!-- Brand — logo + tên lấy theo hồ sơ tổ chức (đồng bộ /login, /setup-password) -->
@@ -264,9 +264,9 @@ function dismissInternalContactBanner() {
 }
 
 // Brand lockup trên menu — logo + tên tổ chức (đồng bộ /login, /setup-password).
-const DEFAULT_LOGO = '/brand/hs-monogram.png';
+const DEFAULT_LOGO = '/brand/zalocrm-logo.png';
 const brandLogo = ref(DEFAULT_LOGO);
-const brandName = ref('HS Holding');
+const brandName = ref('DPLAX');
 function onLogoError() {
   if (brandLogo.value !== DEFAULT_LOGO) brandLogo.value = DEFAULT_LOGO;
 }
@@ -278,7 +278,7 @@ onMounted(() => {
     .then((b) => {
       if (!b) return;
       brandLogo.value = b.logoUrl || DEFAULT_LOGO;
-      brandName.value = b.name || 'HS Holding';
+      brandName.value = b.name || 'DPLAX';
     })
     .catch(() => {});
 });
@@ -402,7 +402,7 @@ function logout() {
 }
 .ic-banner-dismiss:hover { color: #78350F; }
 
-/* Clean Chatwoot-aligned light top bar with HS Holding identity */
+/* Clean Chatwoot-aligned light top bar with DPLAX identity */
 .smax-topnav {
   background: var(--surface, #ffffff);
   color: var(--ink, #141a24);

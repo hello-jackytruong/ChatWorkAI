@@ -18,8 +18,7 @@
  */
 
 .airtable-scope {
-  /* HS re-skin 2026-06-05 — map --at-* (Airtable palette cũ) sang token HS
-     Holding (--brand/--ink/--surface…). Giữ NGUYÊN tên biến → 12 view trong
+  /* HS re-skin 2026-06-05 — map --at-* (Airtable palette cũ) sang token DPLAX (--brand/--ink/--surface…). Giữ NGUYÊN tên biến → 12 view trong
      cụm Marketing tự đổi giao diện, không phải sửa template. Spacing + radius
      giữ nguyên (đã hợp HD-first). */
   /* Colors */
@@ -86,7 +85,7 @@
 .at-body-md    { font-size: 14px; font-weight: 400; line-height: 1.25; letter-spacing: 0; color: var(--at-body); }
 .at-caption    { font-size: 14px; font-weight: 500; line-height: 1.35; letter-spacing: 0.16px; color: var(--at-muted); }
 
-/* ── Buttons (unified HS Holding + Chatwoot control scale) ──────────────── */
+/* ── Buttons (unified DPLAX + Chatwoot control scale) ──────────────── */
 .at-btn {
   display: inline-flex;
   align-items: center;
@@ -407,7 +406,7 @@
   color: var(--at-ink);
   margin-top: 4px;
   line-height: 1;
-  /* 2026-06-06 — số liệu KPI dùng mono (Roboto Mono) khớp HS Holding. */
+  /* 2026-06-06 — số liệu KPI dùng mono (Roboto Mono) khớp DPLAX. */
   font-family: var(--mono, "Roboto Mono", ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
 }
