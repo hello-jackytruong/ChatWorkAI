@@ -249,6 +249,14 @@ docker exec zalo-crm-db psql -U crmuser -d zalocrm -tAc "SELECT count(*) FROM us
 
 **B8 — Siết bảo mật SAU vài ngày (không gấp):** `.env` `CSP_MODE=enforce` sau khi `report-only` sạch;
 `SOCKET_REQUIRE_ACCESS_TYP=true` sau ~7 ngày → mỗi lần đổi chỉ cần `docker compose up -d app`.
+Font giao diện được phục vụ cùng origin. CSP cho phép Cloudflare Web Analytics chèn tự động
+script beacon và gửi số liệu về `/cdn-cgi/rum` trên cùng domain.
+
+Trên bản Community, màn Chat ẩn mẫu tin nhắn và theo dõi bằng Automation vì các API này thuộc bản Extension.
+Sau nâng cấp, kiểm tra tab Network → WS khi mở Chat: một kết nối Socket.IO đang mở trong mỗi tab có màn dùng realtime.
+Thử mất mạng rồi nối lại trong khi hội thoại đang mở. Chat tải bù qua API theo từng trang tới phần lịch sử đã có,
+đồng thời tiếp tục nhận sự kiện mới. Test QR riêng bằng cách mở hộp quét mã rồi ngắt và nối mạng.
+Triển khai frontend và backend cùng bản để frontend nhận xác nhận đã vào room QR và con trỏ tải bù tin nhắn.
 
 ### Đổi `S3_PUBLIC_URL` trên hệ đang chạy (2 việc hay quên)
 ```bash

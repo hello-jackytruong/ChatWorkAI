@@ -10,11 +10,9 @@
  * Privacy gate: nếu Zalo trả `show_online_status: false`, `showStatus = false` →
  * UI ẩn indicator hoàn toàn (KHÔNG hiển thị "Không rõ").
  */
-import { ref, computed, watch, onUnmounted } from 'vue';
-import { type Socket } from 'socket.io-client';
-import { createAppSocket } from '@/api/socket';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { subscribeAppSocket, type AppSocketSubscription } from '@/api/socket';
 import { api } from '@/api/index';
-import { useAuthStore } from '@/stores/auth';
 
 interface PresenceState {
   /** Unix ms từ Zalo lastOnline. null = privacy off OR fetch failed */
@@ -24,37 +22,6 @@ interface PresenceState {
   fetchedAt: number;
 }
 
-// Singleton socket — share với các composable khác (use-friend-socket pattern)
-let socket: Socket | null = null;
-let joinedOrgId: string | null = null;
-const subscribers = new Map<string, (event: { accountId: string; onlines: string[]; at: number }) => void>();
-
-function ensureSocket(): Socket {
-  if (!socket) {
-    socket = createAppSocket();
-    socket.on('connect', () => {
-      const auth = useAuthStore();
-      const orgId = auth.user?.orgId;
-      if (orgId) {
-        socket!.emit('org:join', { orgId });
-        joinedOrgId = orgId;
-      }
-    });
-    socket.on('friend:presence', (event: { accountId: string; onlines: string[]; at: number }) => {
-      for (const cb of subscribers.values()) cb(event);
-    });
-  }
-  if (socket.connected && !joinedOrgId) {
-    const auth = useAuthStore();
-    const orgId = auth.user?.orgId;
-    if (orgId) {
-      socket.emit('org:join', { orgId });
-      joinedOrgId = orgId;
-    }
-  }
-  return socket;
-}
-
 export function useZaloPresence(
   accountId: () => string | null | undefined,
   friendUid: () => string | null | undefined,
@@ -62,18 +29,22 @@ export function useZaloPresence(
   const state = ref<PresenceState | null>(null);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  let requestVersion = 0;
 
   async function fetchPresence() {
     const acc = accountId();
     const uid = friendUid();
+    const version = ++requestVersion;
     if (!acc || !uid) {
       state.value = null;
+      loading.value = false;
       return;
     }
     loading.value = true;
     error.value = null;
     try {
       const { data } = await api.get(`/zalo-accounts/${acc}/profile/last-online/${uid}`);
+      if (version !== requestVersion) return;
       state.value = {
         lastOnline: data.lastOnline,
         showStatus: data.showStatus,
@@ -81,38 +52,39 @@ export function useZaloPresence(
         fetchedAt: data.fetchedAt,
       };
     } catch (err: any) {
+      if (version !== requestVersion) return;
       error.value = err?.response?.data?.error || 'fetch_failed';
       state.value = null;
     } finally {
-      loading.value = false;
+      if (version === requestVersion) loading.value = false;
     }
   }
 
   // Re-fetch on accountId/friendUid change
-  watch([accountId, friendUid], fetchPresence, { immediate: true });
+  watch([accountId, friendUid], () => {
+    state.value = null;
+    void fetchPresence();
+  }, { immediate: true });
 
-  // Subscribe socket — when bulk presence event arrives, check if our friendUid is online
-  ensureSocket();
-  const subKey = `presence-${Math.random().toString(36).slice(2)}`;
-  subscribers.set(subKey, (event) => {
-    const acc = accountId();
-    const uid = friendUid();
-    if (!acc || !uid) return;
-    if (event.accountId !== acc) return;
-    if (event.onlines.includes(uid)) {
-      // Friend is online RIGHT NOW — update state without re-fetch
+  let subscription: AppSocketSubscription | undefined;
+  onMounted(() => {
+    subscription = subscribeAppSocket({ onReconnect: () => { void fetchPresence(); } });
+    subscription.on('friend:presence', (event: { accountId: string; onlines: string[]; at: number }) => {
+      const acc = accountId();
+      const uid = friendUid();
+      if (!acc || !uid || event.accountId !== acc || !event.onlines.includes(uid)) return;
+      requestVersion++;
+      loading.value = false;
+      error.value = null;
       state.value = {
         lastOnline: event.at,
         showStatus: true,
         isOnline: true,
         fetchedAt: event.at,
       };
-    }
+    });
   });
-
-  onUnmounted(() => {
-    subscribers.delete(subKey);
-  });
+  onUnmounted(() => subscription?.release());
 
   /** Computed label: "Vừa online", "Online Xp/h/d trước", "Đã ẩn", null */
   const label = computed<string | null>(() => {

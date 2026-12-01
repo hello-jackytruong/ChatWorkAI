@@ -95,3 +95,48 @@ describe('POST /api/v1/conversations/:id/messages', () => {
     }));
   });
 });
+
+
+describe('GET /api/v1/conversations/:id/messages recovery cursor', () => {
+  it('continues before the oldest returned message using a stable order', async () => {
+    const page = [
+      { id: 'newer', senderType: 'self', sentAt: new Date('2026-12-01T00:00:02Z') },
+      { id: 'older', senderType: 'self', sentAt: new Date('2026-12-01T00:00:01Z') },
+    ];
+    prismaMock.message.findFirst.mockResolvedValueOnce({ id: 'anchor' });
+    prismaMock.message.findMany.mockResolvedValueOnce(page);
+    const app = buildApp();
+    try {
+      const result = await app.inject({
+        url: '/api/v1/conversations/conv-1/messages?beforeMessageId=anchor&limit=2',
+      });
+      expect(result.statusCode).toBe(200);
+      expect(prismaMock.message.findFirst).toHaveBeenCalledWith({
+        where: { id: 'anchor', conversationId: 'conv-1' },
+        select: { id: true },
+      });
+      expect(prismaMock.message.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { conversationId: 'conv-1' },
+        cursor: { id: 'anchor' }, skip: 1, take: 2,
+        orderBy: expect.arrayContaining([{ id: 'desc' }]),
+      }));
+      expect(result.json().messages.map((message: { id: string }) => message.id)).toEqual(['older', 'newer']);
+      expect(result.json().nextBeforeMessageId).toBe('older');
+      expect(prismaMock.message.count).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects a cursor outside the requested conversation before listing messages', async () => {
+    prismaMock.message.findFirst.mockResolvedValueOnce(null);
+    const app = buildApp();
+    try {
+      const result = await app.inject({ url: '/api/v1/conversations/conv-1/messages?beforeMessageId=unknown' });
+      expect(result.statusCode).toBe(404);
+      expect(prismaMock.message.findMany).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+});

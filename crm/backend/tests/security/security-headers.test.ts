@@ -25,6 +25,12 @@ describe('security-headers', () => {
     const app = await buildApp();
     const res = await app.inject({ method: 'GET', url: '/ping' });
     expect(res.headers['content-security-policy-report-only']).toContain("script-src 'self'");
+    const csp = res.headers['content-security-policy-report-only'] as string;
+    expect(csp.split('; ')).toContain("script-src 'self'");
+    expect(csp.split('; ')).toContain(
+      "script-src-elem 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/",
+    );
+    expect(csp.split('; ')).toContain("font-src 'self' data:");
     expect(res.headers['content-security-policy']).toBeUndefined();
     await app.close();
   });

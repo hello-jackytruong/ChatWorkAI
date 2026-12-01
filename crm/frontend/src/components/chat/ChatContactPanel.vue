@@ -499,7 +499,7 @@
     </div>
 
     <!-- ════════ TAB FOLLOW-UP — Luồng Mục Tiêu M9 wire 2026-06-02 ════════ -->
-    <div v-if="mainTab === 'followup'" class="main-tab-body main-tab-body--no-padding">
+    <div v-if="isExtension && mainTab === 'followup'" class="main-tab-body main-tab-body--no-padding">
       <AutomationCardList
         v-if="contact?.id"
         ref="automationCardListRef"
@@ -563,6 +563,7 @@
       </button>
       <button
         class="bottom-tab"
+        v-if="isExtension"
         :class="{ active: mainTab === 'followup' }"
         role="tab"
         :aria-selected="mainTab === 'followup'"
@@ -577,6 +578,7 @@
 </template>
 
 <script setup lang="ts">
+import { isExtension } from '@ee/edition';
 import { ref, reactive, computed, watch, onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import type { Contact } from '@/composables/use-contacts';
@@ -693,7 +695,9 @@ const mainTab = ref<'profile' | 'media' | 'ai' | 'followup'>('profile');
 const activeTab = ref<'profile' | 'crm' | 'activity' | 'score'>('profile');
 
 // Cho phép cha (ChatView) mở tab Media từ nút "Chèn từ kho" ở composer cột 3.
-function setMainTab(t: 'profile' | 'media' | 'ai' | 'followup') { mainTab.value = t; }
+function setMainTab(t: 'profile' | 'media' | 'ai' | 'followup') {
+  if (t !== 'followup' || isExtension) mainTab.value = t;
+}
 defineExpose({ setMainTab });
 
 // ════════════════════════════════════════════════════════════════════════

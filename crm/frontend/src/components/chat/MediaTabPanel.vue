@@ -452,7 +452,7 @@ onMounted(async () => {
   display: flex; flex-direction: column; min-height: 0; height: 100%;
   --at-action: #1786be; --at-action-soft: #e4f1f8; --at-ink: #141a24;
   --at-body: #475066; --at-hint: #8b93a7; --at-hairline: #e7eaf0;
-  --at-canvas: #fff; --at-surface-soft: #f1f4f9; --mono: "Roboto Mono", monospace;
+  --at-canvas: #fff; --at-surface-soft: #f1f4f9; --mono: "Roboto Mono Variable", monospace;
 }
 
 /* sub-tabs (kiểu .at-roletab) */

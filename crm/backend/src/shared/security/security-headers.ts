@@ -2,7 +2,7 @@
  * security-headers.ts — Phase 3 (Bảo mật xác thực 2026-06-08)
  *
  * Đặt security headers cho mọi response (onSend hook):
- *   - Content-Security-Policy: script-src 'self' (diệt XSS tại gốc — 5A).
+ *   - Content-Security-Policy: scripts cùng origin và Cloudflare Web Analytics beacon.
  *     style-src 'unsafe-inline' tạm cho Vuetify (siết sau). Mặc định REPORT-ONLY
  *     (config.cspMode) -> browser log vi phạm nhưng KHÔNG chặn, rollout an toàn.
  *   - HSTS (chỉ prod/HTTPS), X-Content-Type-Options, X-Frame-Options,
@@ -31,10 +31,11 @@ function wsOriginFromAppUrl(): string {
 }
 
 // Build 1 lần lúc khởi động (APP_URL cố định trong vòng đời process).
-// script-src 'self' là điểm mấu chốt chống XSS.
+// Cloudflare automatic injection uses both the unversioned and versioned beacon paths.
 const CSP_DIRECTIVES = [
   "default-src 'self'",
   "script-src 'self'",
+  "script-src-elem 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/",
   "style-src 'self' 'unsafe-inline'", // Vuetify inject runtime style — siết bằng nonce/hash sau
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",

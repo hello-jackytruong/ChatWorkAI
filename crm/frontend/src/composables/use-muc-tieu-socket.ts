@@ -11,12 +11,10 @@
  * FE consume: MucTieuDetailView.vue gọi useMucTieuSocket(handler), filter
  * payload.triggerId === currentTriggerId trong handler để bỏ qua mục tiêu khác.
  *
- * Share underlying socket với use-friend-socket.ts qua socket.io-client default singleton.
+ * Shares the application socket with the other realtime consumers.
  */
-import { type Socket } from 'socket.io-client';
-import { createAppSocket } from '@/api/socket';
+import { subscribeAppSocket, type AppSocketSubscription } from '@/api/socket';
 import { onMounted, onUnmounted } from 'vue';
-import { useAuthStore } from '@/stores/auth';
 
 export interface FriendInviteClaimedPayload {
   entryId: string;
@@ -29,32 +27,6 @@ export interface FriendInviteClaimedPayload {
   rowIndex: number;
 }
 
-let socket: Socket | null = null;
-let joinedOrgId: string | null = null;
-
-function ensureSocket(): Socket {
-  if (!socket) {
-    socket = createAppSocket();
-    socket.on('connect', () => {
-      const auth = useAuthStore();
-      const orgId = auth.user?.orgId;
-      if (orgId) {
-        socket!.emit('org:join', { orgId });
-        joinedOrgId = orgId;
-      }
-    });
-  }
-  if (socket.connected && !joinedOrgId) {
-    const auth = useAuthStore();
-    const orgId = auth.user?.orgId;
-    if (orgId) {
-      socket.emit('org:join', { orgId });
-      joinedOrgId = orgId;
-    }
-  }
-  return socket;
-}
-
 export function useMucTieuSocket(handler: (payload: FriendInviteClaimedPayload) => void): void {
   const wrappedHandler = (payload: FriendInviteClaimedPayload) => {
     try {
@@ -64,14 +36,10 @@ export function useMucTieuSocket(handler: (payload: FriendInviteClaimedPayload) 
     }
   };
 
+  let subscription: AppSocketSubscription | undefined;
   onMounted(() => {
-    const s = ensureSocket();
-    s.on('friend-invite:claimed', wrappedHandler);
+    subscription = subscribeAppSocket();
+    subscription.on('friend-invite:claimed', wrappedHandler);
   });
-
-  onUnmounted(() => {
-    if (socket) {
-      socket.off('friend-invite:claimed', wrappedHandler);
-    }
-  });
+  onUnmounted(() => subscription?.release());
 }

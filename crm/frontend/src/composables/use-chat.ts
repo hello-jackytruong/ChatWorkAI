@@ -1,7 +1,8 @@
 import { ref, computed } from 'vue';
-import { api } from '@/api/index';
-import { Socket } from 'socket.io-client';
-import { createAppSocket } from '@/api/socket';
+import { isAxiosError } from 'axios';
+import { api, getAuthSessionVersion } from '@/api/index';
+import { subscribeAppSocket, type AppSocketSubscription } from '@/api/socket';
+import { reconcileMessages, recoverMessagePages } from './chat-message-recovery';
 import type { Contact } from '@/composables/use-contacts';
 import { useAuthStore } from '@/stores/auth';
 import { applyPendingTags, registerPendingTags } from '@/composables/use-pending-mutations';
@@ -48,6 +49,7 @@ interface ConversationMessage {
   id?: string;
   zaloMsgId?: string | null;
   editedAt?: string | null;
+  redacted?: boolean;
 }
 
 export interface ReplyMessageRef {
@@ -224,6 +226,7 @@ function compareMessages(a: Message, b: Message): number {
 
 // In-memory cache per-conv messages — quay lại conv cũ render ngay, fetch fresh background.
 const messagesCache = new Map<string, Message[]>();
+let cachedSession = -1;
 
 // M-tier tab-switch fix (2026-05-21) — per-filter-key conversation list cache.
 // Stale-while-revalidate: chuyển tab → paint từ cache NGAY (0ms lag), bg fetch update.
@@ -301,6 +304,12 @@ function mergeConvListPreserveDetail(
 export function useChat() {
   const authStore = useAuthStore();
   const privacyStore = usePrivacyStore();
+  const session = getAuthSessionVersion();
+  if (session !== cachedSession) {
+    cachedSession = session;
+    messagesCache.clear();
+    conversationsCache.clear();
+  }
   function currentUserIdForPrivacy(): string | null { return authStore.user?.id ?? null; }
   function privacyUnlockedRef(): boolean { return !!privacyStore.isUnlocked; }
   const conversations = ref<Conversation[]>([]);
@@ -338,8 +347,16 @@ export function useChat() {
   const aiSentimentLoading = ref(false);
   const aiUsage = ref({ usedToday: 0, maxDaily: 500, remaining: 500, enabled: true });
   const aiConfig = ref<AiConfig>({ provider: 'anthropic', model: 'claude-sonnet-4-6', maxDaily: 500, enabled: true });
-  let socket: Socket | null = null;
+  let socket: AppSocketSubscription | null = null;
   let convSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let conversationsRequest = 0;
+  let conversationLiveVersion = 0;
+  let paintedConversationKey: string | undefined;
+  let messageRequest: AbortController | undefined;
+  let messageBaseline: Map<string, Message> | undefined;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryGeneration = 0;
+  const receivedMessageIds = new Set<string>();
   // work-scope 2026-06-15 — badge "N tin nick khác": đếm tin OUT-OF-SCOPE per nick.
   // CHỈ đếm nick CÓ QUYỀN (server đã lọc nên accountId tới đây luôn trong quyền). Reset
   // khi đổi scope sang nick đó (T7). Bounded bởi số nick (≤50).
@@ -386,6 +403,7 @@ export function useChat() {
   const extraFilters = ref<Record<string, string>>({});
 
   async function fetchConversations(opts?: { bypassCache?: boolean }) {
+    const request = ++conversationsRequest;
     const params = {
       limit: 100,
       search: searchQuery.value,
@@ -416,6 +434,7 @@ export function useChat() {
     if (cached) {
       logCacheEvent('hit', cacheKey);
       conversations.value = mergeConvListPreserveDetail(conversations.value, cached.data, preserveIds);
+      paintedConversationKey = cacheKey;
     } else {
       if (!opts?.bypassCache) logCacheEvent('miss', cacheKey);
       // Spinner chỉ hiện khi state thực sự rỗng (first load). bypassCache khi
@@ -423,8 +442,16 @@ export function useChat() {
       if (conversations.value.length === 0) loadingConvs.value = true;
     }
 
+    const liveVersion = conversationLiveVersion;
     try {
       const res = await api.get('/conversations', { params });
+      if (request !== conversationsRequest || session !== getAuthSessionVersion()) return false;
+      if (paintedConversationKey === cacheKey && liveVersion !== conversationLiveVersion) {
+        // A recent socket patch is already on screen. Let the usual debounced
+        // reconcile read it again instead of painting a potentially older snapshot.
+        scheduleConvSync();
+        return true;
+      }
       // Apply pending optimistic mutations (tag assigns chưa được BE confirm) trước khi
       // replace state — tránh fetchConversations chạy giữa lúc BE đang sync wipe UI optimistic.
       const fresh = applyPendingTags(res.data.conversations as Conversation[]);
@@ -434,10 +461,13 @@ export function useChat() {
       // Merge để giữ detail fields (Contact full ~50 field từ /conversations/:id)
       // không bị wipe bởi narrow list response (14 field).
       conversations.value = mergeConvListPreserveDetail(conversations.value, fresh, preserveIds);
+      paintedConversationKey = cacheKey;
+      return true;
     } catch (err) {
       console.error('Failed to fetch conversations:', err);
+      return false;
     } finally {
-      loadingConvs.value = false;
+      if (request === conversationsRequest) loadingConvs.value = false;
     }
   }
 
@@ -512,61 +542,59 @@ export function useChat() {
     return selectedConvId.value === id && messagesConvId.value === id;
   }
 
-  async function fetchMessages(convId: string) {
-    // Switch conv → wholesale reset messages.value để không mix tin từ conv cũ.
-    // Nếu cùng conv (refresh) → giữ messages hiện tại cho merge logic phía dưới.
-    if (messagesConvId.value !== convId) {
-      messages.value = [];
+  async function fetchMessages(convId: string, opts?: { background?: boolean }) {
+    if (selectedConvId.value !== convId || session !== getAuthSessionVersion()) return false;
+    const inheritLoading = loadingMsgs.value;
+    messageRequest?.abort();
+    const request = new AbortController();
+    messageRequest = request;
+    const sameThread = messagesConvId.value === convId;
+    const cached = messagesCache.get(convId);
+
+    if (!sameThread) {
+      messages.value = cached ? [...cached] : [];
       messagesConvId.value = convId;
     }
-    // Cache-then-refresh: nếu đã từng load conv này, set list ngay từ cache để
-    // user thấy giao diện tin nhắn lập tức; rồi fetch fresh in background.
-    // 2026-06-12: guard theo messagesConvId (vừa set ở trên) — nếu trong lúc await ngầm
-    // conv đã đổi (re-entrant fast switch) thì KHÔNG paint cache của conv cũ vào thread.
-    const cached = messagesCache.get(convId);
-    if (cached) {
-      if (messagesConvId.value === convId) {
-        messages.value = cached;
+    loadingMsgs.value = inheritLoading || (!opts?.background && !sameThread && !cached);
+    const beforeRequest = new Map(messages.value.map(message => [message.id, { ...message }]));
+    messageBaseline = beforeRequest;
+    // Even an empty loaded thread has a recovery baseline: all newer pages may
+    // have arrived during the outage. An uninitialized thread still loads page 1.
+    const knownIds = cached ? new Set(cached.map(message => message.id)) : undefined;
+
+    let readingFirstPage = true;
+    try {
+      const history = await recoverMessagePages(async (beforeMessageId) => {
+        readingFirstPage = !beforeMessageId;
+        const res = await api.get('/conversations/' + convId + '/messages', {
+          params: { limit: 100, beforeMessageId },
+          signal: request.signal,
+        });
+        return {
+          messages: (res.data.messages as RawMessage[]).map(normalizeMessage),
+          nextBeforeMessageId: res.data.nextBeforeMessageId,
+        };
+      }, knownIds, request.signal);
+      if (request.signal.aborted || !isConvCurrent(convId) || session !== getAuthSessionVersion()) return false;
+      messages.value = reconcileMessages(history, messages.value, beforeRequest).sort(compareMessages);
+      messagesCache.set(convId, [...messages.value]);
+      return true;
+    } catch (err) {
+      if (request.signal.aborted) return false;
+      if (isAxiosError(err) && isConvCurrent(convId)
+        && (err.response?.status === 403 || (readingFirstPage && err.response?.status === 404))) {
+        messages.value = [];
+        messagesCache.delete(convId);
+        return true;
+      }
+      console.error('Failed to fetch messages:', err);
+      return false;
+    } finally {
+      if (messageRequest === request) {
+        messageRequest = undefined;
+        messageBaseline = undefined;
         loadingMsgs.value = false;
       }
-    } else {
-      loadingMsgs.value = true;
-    }
-    try {
-      const res = await api.get(`/conversations/${convId}/messages`, {
-        params: { limit: 100 },
-      });
-      const list = (res.data.messages as RawMessage[]).map(normalizeMessage);
-      // Merge thay vì wholesale replace: giữ msgs đã insert qua socket trong lúc HTTP
-      // bay (BE replication lag có thể chưa thấy msg socket vừa nhận). CHỈ merge khi
-      // messagesConvId.value === convId — đảm bảo socket items thuộc conv hiện tại,
-      // không phải tin từ conv khác bị tích luỹ.
-      if (isConvCurrent(convId)) {
-        const beIds = new Set(list.map(m => m.id));
-        const socketOnly = messages.value.filter(m => !beIds.has(m.id));
-        if (socketOnly.length === 0) {
-          messages.value = list;
-        } else {
-          const merged = [...list, ...socketOnly];
-          merged.sort(compareMessages);
-          messages.value = merged;
-        }
-      }
-      // 2026-06-12 (P0 fix bleed-over) — CHỈ ghi cache khi conv VẪN là conv hiện tại.
-      // Trước đây dòng này chạy vô điều kiện: response conv A đến muộn (sau khi user đã
-      // sang B) ghi mảng của B (đang ở messages.value) vào cache key A → mở lại A hiện
-      // tin B. + lưu SHALLOW COPY [...messages.value] thay vì reference sống: tách CẤU
-      // TRÚC mảng (socket insertMessageSorted splice/push trên messages.value KHÔNG còn
-      // đụng mảng đã cache) nhưng GIỮ CHUNG object tin nhắn — nên handler zalo:message-status
-      // (cập nhật deliveredAt/seenAt in-place trên object) vẫn phản ánh đúng vào cache.
-      // KHÔNG deep-clone: sẽ cắt object chung → vỡ dấu "đã nhận/đã xem" + tốn bộ nhớ ×100×50.
-      if (isConvCurrent(convId)) {
-        messagesCache.set(convId, [...messages.value]);
-      }
-    } catch (err) {
-      console.error('Failed to fetch messages:', err);
-    } finally {
-      if (selectedConvId.value === convId) loadingMsgs.value = false;
     }
   }
 
@@ -652,6 +680,13 @@ export function useChat() {
 
   async function selectConversation(convId: string) {
     selectedConvId.value = convId;
+    messageRequest?.abort();
+    if (messagesConvId.value !== convId) {
+      const cached = messagesCache.get(convId);
+      messages.value = cached ? [...cached] : [];
+      messagesConvId.value = convId;
+      loadingMsgs.value = !cached;
+    }
     clearAiState();
     // Nếu conv không có trong list (filter loại ra HOẶC vừa tạo mới qua
     // ensure-conversation từ dialog) → refresh list để MessageThread render được.
@@ -663,7 +698,9 @@ export function useChat() {
     // detail (cột 3/4 header) + mark-read chạy SONG SONG (Promise.all) thay vì 2 round-trip
     // nối tiếp. fetchMessages gate việc paint thread; detail + mark-read KHÔNG cần cho
     // bong bóng tin nên không nên xếp hàng sau nhau. Tiết kiệm ~1 round-trip mỗi lần mở conv.
+    if (selectedConvId.value !== convId) return;
     await fetchMessages(convId);
+    if (selectedConvId.value !== convId) return;
     const detailTask = (async () => {
       try {
         const convDetail = await api.get(`/conversations/${convId}`);
@@ -790,9 +827,48 @@ export function useChat() {
     registerPendingTags(conv.id, conv.friendship.crmTagsPerNick);
   }
 
-  function initSocket() {
+  function getLiveMessage(event: { conversationId?: string; messageId?: string; zaloMsgId?: string }) {
+    if (event.conversationId && !isConvCurrent(event.conversationId)) return undefined;
+    return messages.value.find(message =>
+      message.id === event.messageId
+        || (event.conversationId && event.zaloMsgId && message.zaloMsgId === event.zaloMsgId),
+    );
+  }
+
+  function stopSocketRecovery() {
+    recoveryGeneration++;
+    clearTimeout(recoveryTimer);
+  }
+
+  function reconcileAfterReconnect(onReconnect?: () => void) {
+    stopSocketRecovery();
+    const generation = recoveryGeneration;
+    if (convSyncTimer) clearTimeout(convSyncTimer);
+    convSyncTimer = null;
+    let refreshList = true;
+    let refreshThread = true;
+    async function reconcile(attempt: number) {
+      if (generation !== recoveryGeneration || !socket?.socket.connected) return;
+      const conversation = selectedConvId.value;
+      const [listOk, threadOk] = await Promise.all([
+        !refreshList || fetchConversations({ bypassCache: true }),
+        !refreshThread || !conversation || fetchMessages(conversation, { background: true }),
+      ]);
+      if (generation !== recoveryGeneration) return;
+      refreshList = !listOk;
+      refreshThread = !threadOk && conversation === selectedConvId.value;
+      if ((refreshList || refreshThread) && attempt < 3) {
+        recoveryTimer = setTimeout(() => { void reconcile(attempt + 1); }, 1000 * 2 ** attempt);
+      }
+    }
+    onReconnect?.();
+    recoveryTimer = setTimeout(() => { void reconcile(0); }, 250);
+  }
+
+  function initSocket(onReconnect?: () => void) {
+    if (socket) return;
     window.addEventListener('friend-crm-tags-changed', onFriendCrmTagsChanged);
-    socket = createAppSocket({
+    socket = subscribeAppSocket({
       // Badge "mất kết nối realtime" — cập nhật cờ cho header chat đọc.
       onStatusChange: (status) => {
         const connected = status === 'connected';
@@ -800,19 +876,22 @@ export function useChat() {
         if (connected) {
           if (offlineGraceTimer) { clearTimeout(offlineGraceTimer); offlineGraceTimer = null; }
           realtimeOffline.value = false;
-        } else if (!offlineGraceTimer) {
-          offlineGraceTimer = setTimeout(() => { realtimeOffline.value = true; offlineGraceTimer = null; }, 4000);
+        } else {
+          stopSocketRecovery();
+          for (const timer of typingTimers.values()) window.clearTimeout(timer);
+          typingTimers.clear();
+          typingConvIds.value = new Map();
+          if (!offlineGraceTimer) {
+            offlineGraceTimer = setTimeout(() => { realtimeOffline.value = true; offlineGraceTimer = null; }, 4000);
+          }
         }
       },
-      // Reconnect sau 1 khoảng chết → kéo lại tin cột 2 đã lỡ (socket không backfill).
-      // bypassCache đảm bảo lấy fresh, không apply cache cũ trước lúc chết.
-      onReconnect: () => {
-        void fetchConversations({ bypassCache: true });
+      // Restore the list and active thread after the shared connection comes back.
+      onInitialConnect: () => {
+        if (conversationsRequest > 0 || selectedConvId.value) reconcileAfterReconnect();
       },
+      onReconnect: () => reconcileAfterReconnect(onReconnect),
     });
-    // FIX 2 — wake reconnect khi quay lại tab / có mạng lại.
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('online', onOnline);
 
     socket.on('chat:message', (data: { message: Message; conversationId: string; accountId?: string; _privacyMeta?: { privacyMode?: string; ownerUserId?: string | null } }) => {
       // PRIVACY 2026-06-11 — Server GIỜ redact server-side trước khi emit (emit-chat.ts):
@@ -846,13 +925,32 @@ export function useChat() {
 
       // (a) THREAD ĐANG MỞ: LUÔN nhận tin (kể cả nick ngoài scope — vd vừa nav sang chưa
       // reload). KHÔNG bị guard chặn → không mất tin (fix bug v1.2).
-      if (cls.insertThread) {
-        if (!messages.value.find(m => m.id === data.message.id)) {
-          // INSERT theo sortedBy sentAt thay vì push cuối array. Lý do: socket có
-          // thể giao messages KHÔNG theo chronological order (vd old_messages backfill
-          // delivers reverse, hoặc 2 msg cùng giây tới khác thứ tự server vs client).
-          insertMessageSorted(normalizeMessage(data.message as RawMessage));
+      if (cls.insertThread && messagesConvId.value === data.conversationId) {
+        const existing = messages.value.findIndex(message => message.id === data.message.id);
+        if (existing === -1) {
+          const incoming = normalizeMessage(data.message as RawMessage);
+          messageBaseline?.set(incoming.id, { ...incoming });
+          insertMessageSorted(incoming);
+        } else if (messages.value[existing].redacted && !data.message.redacted) {
+          // An unlocked owner receives the authorized copy after the org's redacted copy.
+          messages.value.splice(existing, 1, normalizeMessage(data.message as RawMessage));
         }
+      }
+
+      if (receivedMessageIds.has(data.message.id)) {
+        if (!data.message.redacted && cls.updateColumn2) {
+          const index = conversations.value.findIndex(conv => conv.id === data.conversationId);
+          const conv = conversations.value[index];
+          if (conv?.messages?.[0]?.id === data.message.id && conv.messages[0].redacted) {
+            conversations.value.splice(index, 1, { ...conv, messages: [data.message] });
+          }
+        }
+        return;
+      }
+      receivedMessageIds.add(data.message.id);
+      if (receivedMessageIds.size > 2048) {
+        const oldest = receivedMessageIds.values().next().value;
+        if (oldest !== undefined) receivedMessageIds.delete(oldest);
       }
 
       // (b) OUT-OF-SCOPE (và không phải thread đang mở) → CHỈ đếm badge "N tin nick khác",
@@ -869,6 +967,7 @@ export function useChat() {
         return;
       }
 
+      conversationLiveVersion++;
       // Optimistic update conversation list — tránh fetch full HTTP mỗi message
       // (cũ: fetchConversations() per event → 143 rows re-render → lag rõ).
       const idx = conversations.value.findIndex(c => c.id === data.conversationId);
@@ -926,8 +1025,9 @@ export function useChat() {
     });
 
     socket.on('chat:deleted', (data: { messageId?: string; zaloMsgId?: string; conversationId?: string }) => {
+      conversationLiveVersion++;
       // Cột 3: update message bubble trong thread đang mở
-      const msg = messages.value.find(m => m.id === data.messageId || m.zaloMsgId === data.zaloMsgId);
+      const msg = getLiveMessage(data);
       if (msg) msg.isDeleted = true;
       // Cột 2: update preview tin cuối trong conv list — match theo id/zaloMsgId.
       // 2026-06-12 — thay conv bằng OBJECT MỚI (không mutate in-place preview) cùng lý do
@@ -941,7 +1041,7 @@ export function useChat() {
         const conv = conversations.value[i];
         if (data.conversationId && conv.id !== data.conversationId) continue;
         const preview = conv.messages?.[0];
-        if (preview && (preview.id === data.messageId || preview.zaloMsgId === data.zaloMsgId)) {
+        if (preview && (preview.id === data.messageId || (data.zaloMsgId && preview.zaloMsgId === data.zaloMsgId))) {
           conversations.value.splice(i, 1, {
             ...conv,
             messages: [{ ...preview, isDeleted: true }, ...(conv.messages || []).slice(1)],
@@ -952,11 +1052,12 @@ export function useChat() {
     });
 
     socket.on('chat:message-edited', (data: { messageId?: string; zaloMsgId?: string; conversationId?: string; content: string; originalContent?: string | null; editedAt?: string }) => {
+      conversationLiveVersion++;
       // Cột 3: cập nhật content + edit audit fields
-      const msg = messages.value.find(m => m.id === data.messageId || m.zaloMsgId === data.zaloMsgId);
-      if (msg) {
-        msg.content = data.content;
-        if (data.originalContent !== undefined) msg.originalContent = data.originalContent;
+      const msg = getLiveMessage(data);
+      if (msg && (!data.editedAt || !msg.editedAt || Date.parse(data.editedAt) >= Date.parse(msg.editedAt))) {
+        if (!msg.redacted) msg.content = data.content;
+        if (!msg.redacted && data.originalContent !== undefined) msg.originalContent = data.originalContent;
         if (data.editedAt) msg.editedAt = data.editedAt;
       }
       // Cột 2: preview tin cuối cũng đổi content + flag editedAt.
@@ -968,8 +1069,9 @@ export function useChat() {
         const conv = conversations.value[i];
         if (data.conversationId && conv.id !== data.conversationId) continue;
         const preview = conv.messages?.[0];
-        if (preview && (preview.id === data.messageId || preview.zaloMsgId === data.zaloMsgId)) {
-          const newPreview = { ...preview, content: data.content };
+        if (preview && (preview.id === data.messageId || (data.zaloMsgId && preview.zaloMsgId === data.zaloMsgId))) {
+          if (data.editedAt && preview.editedAt && Date.parse(data.editedAt) < Date.parse(preview.editedAt)) continue;
+          const newPreview = { ...preview, content: preview.redacted ? preview.content : data.content };
           if (data.editedAt) newPreview.editedAt = data.editedAt;
           conversations.value.splice(i, 1, {
             ...conv,
@@ -980,8 +1082,8 @@ export function useChat() {
       }
     });
 
-    socket.on('chat:reactions', (data: { messageId?: string; msgId?: string; zaloMsgId?: string; reactions: { userId: string; userName: string; avatar?: string | null; source?: string | null; reaction: string; action: 'add' | 'remove'; totalCount?: number }[] }) => {
-      const msg = messages.value.find(m => m.id === data.messageId || m.id === data.msgId || m.zaloMsgId === data.zaloMsgId);
+    socket.on('chat:reactions', (data: { conversationId?: string; messageId?: string; msgId?: string; zaloMsgId?: string; reactions: { userId: string; userName: string; avatar?: string | null; source?: string | null; reaction: string; action: 'add' | 'remove'; totalCount?: number }[] }) => {
+      const msg = getLiveMessage({ ...data, messageId: data.messageId ?? data.msgId });
       if (!msg) return;
       // Merge với reactions hiện có thay vì replace — tránh mất emoji của user khác
       const counts = new Map<string, number>();
@@ -1037,6 +1139,8 @@ export function useChat() {
       msg.reactionDetails = details;
     });
 
+    socket.on('friend:updated', () => { conversationLiveVersion++; });
+
     // Pin/unpin: bypass cache vì pin state đã đổi server-side, cache cũ sẽ flicker
     // (pinned conv tụt xuống vị trí cũ rồi nhảy lại top khi fresh response về).
     socket.on('chat:pinned', () => {
@@ -1051,6 +1155,7 @@ export function useChat() {
     // group_event 'update_avatar'/'update' hoặc cron 6h refresh. Patch conversation
     // IN-PLACE (không refetch cả list) → avatar/tên mới hiện ngay, không cần F5.
     socket.on('chat:group-info-updated', (data: { conversationId: string; groupName?: string; groupAvatarUrl?: string; groupMembersCount?: number }) => {
+      conversationLiveVersion++;
       const conv = conversations.value.find(c => c.id === data.conversationId);
       if (!conv) return;
       if (data.groupName != null) conv.groupName = data.groupName;
@@ -1122,16 +1227,6 @@ export function useChat() {
     });
   }
 
-  // FIX socket-chết v2 (FIX 2) — treo qua đêm xong mở lại tab / có mạng lại là realtime
-  // SỐNG NGAY, không cần F5. Nếu socket đang chết thì ép connect lại (socket-io đọc token
-  // tươi qua callback auth; heal-auth trong socket.ts lo refresh nếu token hết hạn).
-  function wakeReconnect() {
-    if (document.hidden) return;
-    if (socket && !socket.connected) socket.connect();
-  }
-  function onVisible() { wakeReconnect(); }
-  function onOnline() { wakeReconnect(); }
-
   // Fix 2026-06-16 (anh báo avatar/tên KH lệch SDK): khi dialog xem info Zalo lấy được
   // avatar/tên mới từ SDK, patch tại chỗ conversation đang xem → header chat + dòng trong
   // ConversationList cập nhật NGAY (cùng object reference với conversations.value, không
@@ -1165,9 +1260,19 @@ export function useChat() {
 
   function destroySocket() {
     window.removeEventListener('friend-crm-tags-changed', onFriendCrmTagsChanged);
-    document.removeEventListener('visibilitychange', onVisible);
-    window.removeEventListener('online', onOnline);
-    socket?.disconnect();
+    if (offlineGraceTimer) clearTimeout(offlineGraceTimer);
+    if (convSyncTimer) clearTimeout(convSyncTimer);
+    offlineGraceTimer = null;
+    convSyncTimer = null;
+    stopSocketRecovery();
+    messageRequest?.abort();
+    conversationsRequest++;
+    receivedMessageIds.clear();
+    for (const timer of typingTimers.values()) window.clearTimeout(timer);
+    typingTimers.clear();
+    socketConnected.value = false;
+    realtimeOffline.value = false;
+    socket?.release();
     socket = null;
   }
 

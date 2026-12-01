@@ -5,8 +5,7 @@
  */
 import { ref, onMounted, onUnmounted } from 'vue';
 import { api } from '@/api/index';
-import { Socket } from 'socket.io-client';
-import { createAppSocket } from '@/api/socket';
+import { subscribeAppSocket, type AppSocketSubscription } from '@/api/socket';
 
 export interface ZaloAccount {
   id: string;
@@ -46,7 +45,9 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
   // fix ②: nick quét trúng zaloUid đã tồn tại → BE emit 'zalo:duplicate' + dọn record rác.
   const duplicateInfo = ref<{ owner: string | null; message: string } | null>(null);
 
-  let socket: Socket | null = null;
+  let socket: AppSocketSubscription | null = null;
+  let qrRequest = 0;
+  let qrStarted = false;
 
   function statusColor(status: string) {
     switch (status) {
@@ -70,6 +71,7 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
     try {
       const res = await api.get('/zalo-accounts');
       accounts.value = res.data;
+      return accounts.value;
     } catch (err) {
       console.error('Failed to fetch accounts:', err);
     } finally {
@@ -115,9 +117,12 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
     // FIX #B (2026-06-16): currentLoginAccountId là biến ĐƠN. Nếu đang chờ QR nick CŨ mà mở
     // login nick MỚI, phải UNSUBSCRIBE room nick cũ TRƯỚC khi đổi — nếu không room cũ rò
     // (socket vẫn nhận event nick cũ) + sau này cancelQR sẽ unsubscribe nhầm nick mới.
+    setupSocket();
+    const request = ++qrRequest;
+    qrStarted = false;
     const prevId = currentLoginAccountId.value;
     if (prevId && prevId !== accountId) {
-      socket?.emit('zalo:unsubscribe', { accountId: prevId });
+      socket?.socket.emit('zalo:unsubscribe', { accountId: prevId });
     }
     currentLoginAccountId.value = accountId;
     qrImage.value = '';
@@ -126,11 +131,16 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
     qrError.value = '';
     qrSessionDead.value = false; // FIX #2: reset cờ phiên-chết mỗi lần login fresh
     showQRDialog.value = true;
-    socket?.emit('zalo:subscribe', { accountId });
     try {
+      const joined = await socket?.socket.timeout(8000).emitWithAck('zalo:subscribe', { accountId });
+      if (request !== qrRequest) return;
+      if (!joined?.ok) throw new Error('QR socket room unavailable');
+      qrStarted = true;
       await api.post(`/zalo-accounts/${accountId}/login`, {});
     } catch (err: any) {
-      qrError.value = err.response?.data?.error || 'Không thể bắt đầu đăng nhập';
+      if (request === qrRequest) {
+        qrError.value = err.response?.data?.error || 'Không thể bắt đầu đăng nhập. Vui lòng thử lại.';
+      }
     }
   }
 
@@ -172,9 +182,11 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
   }
 
   function cancelQR() {
+    qrRequest++;
+    qrStarted = false;
     showQRDialog.value = false;
     if (currentLoginAccountId.value) {
-      socket?.emit('zalo:unsubscribe', { accountId: currentLoginAccountId.value });
+      socket?.socket.emit('zalo:unsubscribe', { accountId: currentLoginAccountId.value });
       // code-review #3 (P3): clear để onReconnect KHÔNG re-subscribe room nick đã đóng (rò room
       // mỗi lần refresh token). Phiên login kết thúc → không còn nick nào "đang chờ QR".
       currentLoginAccountId.value = '';
@@ -182,15 +194,19 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
   }
 
   function setupSocket() {
-    // FIX #4 (2026-06-16): socket reconnect (transport drop / token 15' refresh) đổi socket.id
-    // → MẤT room account: đã join → mọi event zalo:qr/scanned/qr-expired (emit .to(account:))
-    // bị rớt → QR "đứng hình", sale quét không lên. onReconnect: re-emit zalo:subscribe cho nick
-    // đang login để join lại room. (use-chat đã dùng onReconnect bù tin; account-login trước bỏ sót.)
-    socket = createAppSocket({
+    if (socket) return;
+    socket = subscribeAppSocket({
       onReconnect: () => {
-        if (currentLoginAccountId.value) {
-          socket?.emit('zalo:subscribe', { accountId: currentLoginAccountId.value });
+        if (qrStarted && currentLoginAccountId.value && showQRDialog.value) {
+          socket?.socket.emit('zalo:subscribe', { accountId: currentLoginAccountId.value, resumeQr: true });
         }
+        const request = qrRequest;
+        void fetchAccounts().then(freshAccounts => {
+          if (request !== qrRequest || !showQRDialog.value) return;
+          const active = freshAccounts?.find(account => account.id === currentLoginAccountId.value);
+          if (active?.status === 'connected' && active.liveStatus === 'connected') cancelQR();
+        });
+        opts?.onStatusChange?.();
       },
     });
 
@@ -263,7 +279,9 @@ export function useZaloAccounts(opts?: { onStatusChange?: () => void }) {
   onMounted(() => window.addEventListener('zalo-access-changed', onAccessChanged));
 
   onUnmounted(() => {
-    socket?.disconnect();
+    cancelQR();
+    socket?.release();
+    socket = null;
     window.removeEventListener('zalo-access-changed', onAccessChanged);
   });
 

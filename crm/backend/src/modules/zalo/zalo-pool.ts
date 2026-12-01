@@ -7,7 +7,7 @@
  * declarations don't expose named exports in ESM mode.
  */
 import { createRequire } from 'module';
-import type { Server } from 'socket.io';
+import type { Server, Socket } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
@@ -39,7 +39,14 @@ interface ZaloCredentials {
   userAgent: string;
 }
 
+type QrState = {
+  event: 'zalo:qr' | 'zalo:scanned' | 'zalo:qr-expired' | 'zalo:qr-session-dead';
+  data: { accountId: string; qrImage?: string; displayName?: string; avatar?: string };
+  expiresAt: number;
+};
+
 interface ZaloInstance {
+  qrState?: QrState;
   zalo: any;
   api: any;
   status: 'connected' | 'disconnected' | 'qr_pending' | 'connecting';
@@ -157,6 +164,15 @@ class ZaloAccountPool {
     stopMessageSync(accountId);
   }
 
+  resumeQr(accountId: string, socket: Pick<Socket, 'emit'>): void {
+    const instance = this.instances.get(accountId);
+    const snapshot = instance?.qrState;
+    if (snapshot && snapshot.expiresAt > Date.now()
+      && (instance.status === 'qr_pending' || snapshot.event === 'zalo:qr-session-dead')) {
+      socket.emit(snapshot.event, snapshot.data);
+    }
+  }
+
   // Initiate QR-based login; emits QR events to frontend via Socket.IO
   async loginQR(accountId: string, proxyUrl?: string | null): Promise<void> {
     // Fix lifecycle 2026-06-10: nick kẹt qr_pending/connecting do logout bên ngoài hoặc
@@ -201,6 +217,19 @@ class ZaloAccountPool {
     // callback của phiên CŨ vẫn sống tới khi QR cũ expire → nếu nó emit sẽ trộn QR/ghi đè state
     // của phiên mới. Chỉ xử lý event nếu epoch callback CÒN khớp instance hiện tại.
     const isCurrentEpoch = () => this.instances.get(accountId)?.epoch === epoch;
+    let qrReplayTimer: ReturnType<typeof setTimeout> | undefined;
+    const publishQr = (event: QrState['event'], fields?: Omit<QrState['data'], 'accountId'>) => {
+      const instance = this.instances.get(accountId);
+      if (instance?.epoch !== epoch) return;
+      const data = { accountId, ...fields };
+      const snapshot = { event, data, expiresAt: Date.now() + 60_000 };
+      instance.qrState = snapshot;
+      clearTimeout(qrReplayTimer);
+      qrReplayTimer = setTimeout(() => {
+        if (instance.qrState === snapshot) instance.qrState = undefined;
+      }, 60_000).unref();
+      this.io?.to(`account:${accountId}`).emit(event, data);
+    };
 
     try {
       const api: any = await withProxy(proxyUrl, () => zalo.loginQR({}, (event: any) => {
@@ -208,24 +237,23 @@ class ZaloAccountPool {
         switch (event.type) {
           case 0: // QRCodeGenerated
             logger.info(`[zalo:${accountId}] loginQR — QR code generated, emitting to socket room`);
-            this.io?.to(`account:${accountId}`).emit('zalo:qr', { accountId, qrImage: event.data.image });
+            publishQr('zalo:qr', { qrImage: event.data.image });
             break;
           case 1: // QRCodeExpired
             qrExpiredCount++;
             if (qrExpiredCount >= MAX_QR_RETRY) {
               // Hết lượt tự sinh lại → dừng phiên, báo FE cần quét lại thủ công (fresh).
               logger.info(`[zalo:${accountId}] loginQR — QR hết hạn ${qrExpiredCount} lần, DỪNG retry (cần quét lại)`);
-              this.io?.to(`account:${accountId}`).emit('zalo:qr-session-dead', { accountId });
+              publishQr('zalo:qr-session-dead');
               // KHÔNG gọi retry → phiên loginQR này kết thúc. teardown để giải phóng.
               this.teardownExisting(accountId);
               return;
             }
-            this.io?.to(`account:${accountId}`).emit('zalo:qr-expired', { accountId });
+            publishQr('zalo:qr-expired');
             event.actions?.retry();
             break;
           case 2: // QRCodeScanned
-            this.io?.to(`account:${accountId}`).emit('zalo:scanned', {
-              accountId,
+            publishQr('zalo:scanned', {
               displayName: event.data.display_name,
               avatar: event.data.avatar,
             });
@@ -253,6 +281,7 @@ class ZaloAccountPool {
       const instance = this.instances.get(accountId)!;
       instance.api = api;
       instance.status = 'connected';
+      instance.qrState = undefined;
       instance.lastActivity = new Date();
 
       const ownId = await api.getOwnId();
@@ -318,7 +347,11 @@ class ZaloAccountPool {
       this.autoSyncOnConnect(accountId);
     } catch (err) {
       const instance = this.instances.get(accountId);
-      if (instance) instance.status = 'disconnected';
+      if (instance?.epoch === epoch) {
+        instance.status = 'disconnected';
+        if (instance.qrState?.event !== 'zalo:qr-session-dead') instance.qrState = undefined;
+      }
+      if (!isCurrentEpoch()) return;
       void this.emitAccountEventToOrg(accountId, 'zalo:error', { accountId, error: String(err) });
       throw err;
     }

@@ -1,123 +1,170 @@
-/**
- * socket.ts — Socket.IO client factory (Phase 1b auth 2026-06-07).
- *
- * Mọi composable tạo socket QUA đây để JWT được gắn vào handshake một chỗ
- * duy nhất (DRY). Token đọc động qua callback → khi reconnect lấy token mới
- * (quan trọng cho access token ngắn hạn + refresh rotation ở Phase 2).
- *
- * Backend (socket-auth.ts) verify token này và auto-join org room từ token,
- * nên FE KHÔNG cần emit('org:join') nữa.
- *
- * ── FIX socket-chết-treo-lâu v2 (2026-06-15) ──────────────────────────────
- * Bệnh: access token sống 15'. BE socket-auth.ts đặt expiryTimer → socket.disconnect(true)
- * đúng lúc token hết hạn → client nhận reason='io server disconnect' → socket-io CHẾT HẲN
- * MỘT LẦN, KHÔNG tự reconnect (theo spec socket.io-client). Trước đây KHÔNG composable nào
- * có handler disconnect/connect_error → cột 2 chat đứng im chờ vô hạn, tin mới không hiện.
- *
- * Cách chữa (đặt 1 chỗ ở ĐÂY → cả 5 socket: use-chat, use-friend, use-muc-tieu,
- * use-zalo-presence, use-zalo-accounts tự thừa hưởng):
- *   - disconnect('io server disconnect') = nhánh CHÍNH → ensureFreshToken() rồi socket.connect()
- *     (đọc lại token tươi qua callback auth bên dưới).
- *   - connect_error auth-class = nhánh PHỤ (reconnect-attempt fail vì token) → cùng xử lý qua bộ
- *     đếm retry chống hammer.
- *   - ensureFreshToken là single-flight CHUNG (api/index.ts) → chống nhiều socket refresh song song
- *     bị BE tưởng trộm token → thu hồi họ token → đá user ra login.
- *   - Giới hạn retry: nếu refresh-ok mà connect cứ fail (BE socket trục trặc / lệch giờ) thì dừng
- *     sau N lần, để badge "mất kết nối" hiện, KHÔNG đập /auth/refresh vô hạn.
- *   - onStatusChange callback → composable cập nhật badge realtime.
- */
 import { io, type Socket } from 'socket.io-client';
-import { ensureFreshToken, clearAuthAndRedirect } from '@/api/index';
+import { ensureFreshToken, clearAuthAndRedirect, isRejectedRefresh } from '@/api/index';
 
-export type SocketStatus = 'connected' | 'disconnected' | 'reconnecting';
+type SocketStatus = 'connected' | 'disconnected' | 'reconnecting';
 
-export interface CreateSocketOpts {
-  /** Báo trạng thái cho UI (badge "mất kết nối"). */
+interface SocketConsumer {
   onStatusChange?: (status: SocketStatus) => void;
-  /** Gọi 1 lần khi reconnect THÀNH CÔNG sau 1 khoảng chết — dùng refetch bù tin lỡ. */
-  onReconnect?: (downMs: number) => void;
+  onReconnect?: () => void;
+  onInitialConnect?: () => void;
 }
 
-// Chống hammer: tối đa N lần refresh-rồi-reconnect trong 1 cửa sổ trước khi bỏ cuộc.
-const MAX_AUTH_RETRIES = 5;
-const RETRY_WINDOW_MS = 60_000;
-// Chỉ refetch bù tin nếu socket đã chết lâu hơn ngưỡng này (chống flapping).
-const REFETCH_MIN_DOWN_MS = 3_000;
+export interface AppSocketSubscription {
+  on: (event: string, listener: (...args: any[]) => void) => void;
+  socket: Socket;
+  release: () => void;
+}
 
-const AUTH_ERR_RE = /unauthorized|token_expired|legacy_token_rejected|invalid|jwt|auth/i;
+const AUTH_ERROR = /unauthorized|token_expired|legacy_token_rejected|invalid|jwt|auth/i;
+let connection: ReturnType<typeof createConnection> | undefined;
 
-export function createAppSocket(opts?: CreateSocketOpts): Socket {
+function notify(event: string, listener: () => void) {
+  try {
+    listener();
+  } catch (error) {
+    console.error(`[socket] Listener failed for ${event}`, error instanceof Error ? error.name : '');
+  }
+}
+
+function createConnection() {
   const socket = io({
+    autoConnect: false,
     transports: ['websocket', 'polling'],
+    tryAllTransports: true,
     auth: (cb: (data: { token: string }) => void) =>
       cb({ token: localStorage.getItem('token') ?? '' }),
   });
-
-  // ── State cho recovery, đóng kín trong closure mỗi socket ──
+  const consumers = new Set<SocketConsumer>();
+  let closed = false;
+  let wasConnected = false;
+  let healing = false;
   let authRetries = 0;
-  let retryWindowStart = 0;
-  let disconnectedAt = 0;
-  let healing = false; // chống re-entrancy: 1 lần heal đang chạy thì không khởi thêm
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let status: SocketStatus = 'disconnected';
 
-  function noteRetry(): boolean {
-    const now = Date.now();
-    if (now - retryWindowStart > RETRY_WINDOW_MS) {
-      retryWindowStart = now;
-      authRetries = 0;
+  function updateStatus(next: SocketStatus) {
+    status = next;
+    for (const consumer of consumers) {
+      notify('status', () => consumer.onStatusChange?.(next));
     }
-    authRetries += 1;
-    return authRetries <= MAX_AUTH_RETRIES;
   }
 
-  // Heal: refresh token (single-flight chung) rồi connect lại. KHÔNG log err object
-  // (chứa handshake.auth.token). Vượt ngưỡng retry → để badge hiện, socket-io tự backoff.
   async function healAuth() {
-    if (healing) return;
-    if (!noteRetry()) {
-      opts?.onStatusChange?.('disconnected'); // hết lượt → đứng yên, badge hiện
-      return;
-    }
+    if (healing || closed || authRetries >= 5 || !localStorage.getItem('token')) return;
     healing = true;
-    opts?.onStatusChange?.('reconnecting');
+    authRetries++;
+    updateStatus('reconnecting');
     try {
       await ensureFreshToken();
-      if (!socket.active) socket.connect(); // guard !active chống đua với auto-reconnect của socket-io
-    } catch {
-      // refresh thất bại hẳn (RT hết hạn/bị thu hồi) → logout sạch (đã có ở interceptor HTTP).
-      clearAuthAndRedirect();
+      if (!closed && !socket.active && localStorage.getItem('token')) socket.connect();
+    } catch (err) {
+      if (closed) return;
+      if (isRejectedRefresh(err)) {
+        clearAuthAndRedirect();
+        return;
+      }
+      updateStatus('disconnected');
+      if (authRetries < 5) recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined;
+        void healAuth();
+      }, 1000 * 2 ** (authRetries - 1));
     } finally {
       healing = false;
     }
   }
 
-  socket.on('connect', () => {
+  function wake() {
+    if (document.hidden || socket.connected || socket.active || healing || closed) return;
+    if (!localStorage.getItem('token')) return;
+    clearTimeout(recoveryTimer);
     authRetries = 0;
-    opts?.onStatusChange?.('connected');
-    if (disconnectedAt > 0) {
-      const downMs = Date.now() - disconnectedAt;
-      disconnectedAt = 0;
-      if (downMs >= REFETCH_MIN_DOWN_MS) opts?.onReconnect?.(downMs); // bù tin lỡ trong lúc chết
+    socket.connect();
+  }
+
+  socket.on('connect', () => {
+    clearTimeout(recoveryTimer);
+    authRetries = 0;
+    const reconnecting = wasConnected;
+    wasConnected = true;
+    updateStatus('connected');
+    for (const consumer of consumers) {
+      if (reconnecting) notify('reconnect', () => consumer.onReconnect?.());
+      else notify('connect', () => consumer.onInitialConnect?.());
     }
   });
-
-  socket.on('disconnect', (reason: string) => {
-    if (disconnectedAt === 0) disconnectedAt = Date.now();
-    opts?.onStatusChange?.('disconnected');
-    // NHÁNH CHÍNH: server chủ động đá (token 15' hết hạn) → socket-io KHÔNG tự reconnect
-    // → phải tự refresh + connect lại. Các reason khác (transport close, ping timeout...)
-    // socket-io tự reconnect, KHÔNG can thiệp (tránh đua double-connect).
-    if (reason === 'io server disconnect') {
-      void healAuth();
-    }
+  socket.on('disconnect', (reason) => {
+    updateStatus('disconnected');
+    if (reason === 'io server disconnect') void healAuth();
   });
-
-  socket.on('connect_error', (err: Error) => {
-    // NHÁNH PHỤ: reconnect-attempt thất bại vì token (chỉ match err.message — KHÔNG log err).
-    if (AUTH_ERR_RE.test(err?.message ?? '')) {
-      void healAuth();
-    }
-    // err mạng thuần → socket-io tự backoff, không làm gì.
+  socket.on('connect_error', (error) => {
+    if (AUTH_ERROR.test(error.message)) void healAuth();
   });
+  function logOutOtherTab(event: StorageEvent) {
+    if ((event.key === 'token' || event.key === null) && !localStorage.getItem('token')) {
+      clearAuthAndRedirect();
+    }
+  }
 
-  return socket;
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('online', wake);
+  window.addEventListener('storage', logOutOtherTab);
+
+  return {
+    socket,
+    consumers,
+    get status() { return status; },
+    close() {
+      closed = true;
+      clearTimeout(recoveryTimer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('storage', logOutOtherTab);
+      updateStatus('disconnected');
+      consumers.clear();
+      socket.removeAllListeners();
+      socket.disconnect();
+      socket.sendBuffer.length = 0;
+    },
+  };
+}
+
+/** Each consumer owns its listeners. The tab shares one transport and one auth recovery. */
+export function subscribeAppSocket(options: SocketConsumer = {}): AppSocketSubscription {
+  const isNew = !connection;
+  const shared = connection ??= createConnection();
+  const { socket, consumers } = shared;
+  const consumer = { ...options };
+  const cleanups: Array<() => void> = [];
+  let released = false;
+  consumers.add(consumer);
+  notify('status', () => options.onStatusChange?.(shared.status));
+  if (isNew && localStorage.getItem('token')) socket.connect();
+
+  return {
+    socket,
+    on(event, listener) {
+      if (released || connection !== shared) return;
+      const handler = (...args: any[]) => notify(event, () => listener(...args));
+      socket.on(event, handler);
+      cleanups.push(() => socket.off(event, handler));
+    },
+    release() {
+      if (released) return;
+      released = true;
+      for (const cleanup of cleanups) cleanup();
+      consumers.delete(consumer);
+      if (consumers.size === 0) {
+        // Route changes can unmount one consumer and mount another in the same render.
+        queueMicrotask(() => {
+          if (connection === shared && consumers.size === 0) closeAppSocket();
+        });
+      }
+    },
+  };
+}
+
+export function closeAppSocket() {
+  const shared = connection;
+  connection = undefined;
+  shared?.close();
 }

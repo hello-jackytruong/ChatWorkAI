@@ -3,6 +3,8 @@ import { createPinia } from 'pinia';
 import App from './App.vue';
 import { router } from './router/index';
 import { vuetify } from './plugins/vuetify';
+import '@fontsource-variable/plus-jakarta-sans';
+import '@fontsource-variable/roboto-mono';
 import './assets/tokens.css';
 import './assets/main.css';
 import './assets/rbac-page.css';

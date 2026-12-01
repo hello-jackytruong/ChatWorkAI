@@ -159,7 +159,7 @@ describe('POST /api/v1/conversations/:id/typing', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true });
     expect(zaloOpsMock.sendTypingEvent).toHaveBeenCalledWith('za-1', 'ext-1', 0);
-    expect(eventBufferMock.recordTyping).toHaveBeenCalled();
+    expect(eventBufferMock.recordTyping).toHaveBeenCalledWith('conv-1', 'user-1', expect.any(String), 'org-1');
   });
 
   it('returns 404 when conversation not found', async () => {
@@ -207,6 +207,7 @@ describe('POST /api/v1/conversations/:id/messages/:msgId/edit', () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/messages/msg-1/edit', payload: { content: 'hello edited' } });
     expect(res.statusCode).toBe(200);
     expect(zaloOpsMock.editMessage).not.toHaveBeenCalled();
+    expect(app.io.to).toHaveBeenCalledWith('org:org-1');
     expect(prismaMock.message.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ content: 'hello edited' }) }));
   });
 

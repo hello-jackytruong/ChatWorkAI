@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import { api } from '@/api/index';
+import { api, resetAuthSession } from '@/api/index';
 import { refreshOrgTimezone } from '@/composables/use-org-timezone';
 
 interface User {
@@ -66,6 +66,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Phase 2 token hardening 2026-06-08 — lưu access + refresh token.
   function persistTokens(accessToken: string, refreshToken?: string) {
+    resetAuthSession();
     token.value = accessToken;
     localStorage.setItem('token', accessToken);
     if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
@@ -135,6 +136,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null;
     localStorage.removeItem('token');
     localStorage.removeItem('refreshToken');
+    resetAuthSession();
   }
 
   async function init() {

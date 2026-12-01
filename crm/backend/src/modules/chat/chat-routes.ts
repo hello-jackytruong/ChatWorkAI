@@ -1263,7 +1263,8 @@ export async function chatRoutes(app: FastifyInstance) {
   }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
-    const { page = '1', limit = '50' } = request.query as QueryParams;
+    const { page = '1', limit = '50', beforeMessageId } = request.query as QueryParams;
+    const pageSize = parseInt(limit);
 
     const conversation = await prisma.conversation.findFirst({
       where: { id, orgId: user.orgId },
@@ -1276,6 +1277,17 @@ export async function chatRoutes(app: FastifyInstance) {
     });
     if (!conversation) return reply.status(404).send({ error: 'Conversation not found' });
 
+    if (beforeMessageId !== undefined && (typeof beforeMessageId !== 'string' || !beforeMessageId.trim())) {
+      return reply.status(400).send({ error: 'Invalid message cursor' });
+    }
+    if (beforeMessageId) {
+      const anchor = await prisma.message.findFirst({
+        where: { id: beforeMessageId, conversationId: id },
+        select: { id: true },
+      });
+      if (!anchor) return reply.status(404).send({ error: 'Message cursor not found' });
+    }
+
     // Phase Riêng Tư 2026-05-22: redact content nếu conv main-nick + viewer không own + chưa unlock
     const { buildPrivacyContext, redactMessage } = await import('../privacy/redact.js');
     const privacyCtx = await buildPrivacyContext(request);
@@ -1285,9 +1297,9 @@ export async function chatRoutes(app: FastifyInstance) {
         where: { conversationId: id },
         // Primary sort by Zalo Snowflake (zaloMsgIdNum) — match Zalo Web order.
         // sentAt fallback chỉ kick in cho row chưa có zaloMsgIdNum (CRM in-flight).
-        orderBy: [{ zaloMsgIdNum: { sort: 'desc', nulls: 'last' } }, { sentAt: 'desc' }],
-        skip: (parseInt(page) - 1) * parseInt(limit),
-        take: parseInt(limit),
+        orderBy: [{ zaloMsgIdNum: { sort: 'desc', nulls: 'last' } }, { sentAt: 'desc' }, { id: 'desc' }],
+        ...(beforeMessageId ? { cursor: { id: beforeMessageId }, skip: 1 } : { skip: (parseInt(page) - 1) * pageSize }),
+        take: pageSize,
         select: {
           id: true,
           zaloMsgId: true,
@@ -1329,7 +1341,7 @@ export async function chatRoutes(app: FastifyInstance) {
           mentions: true,
         },
       }),
-      prisma.message.count({ where: { conversationId: id } }),
+      beforeMessageId ? undefined : prisma.message.count({ where: { conversationId: id } }),
     ]);
 
     const ordered = messages.reverse();
@@ -1483,7 +1495,13 @@ export async function chatRoutes(app: FastifyInstance) {
         senderResolved: isRedacted ? null : resolveSender(m),
       };
     });
-    return { messages: redacted, total, page: parseInt(page), limit: parseInt(limit) };
+    return {
+      messages: redacted,
+      total,
+      page: parseInt(page),
+      limit: pageSize,
+      nextBeforeMessageId: redacted.length === pageSize ? redacted[0]?.id ?? null : null,
+    };
   });
 
   // ── Send message ─────────────────────────────────────────────────────────

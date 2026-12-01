@@ -138,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import { isExtension } from '@ee/edition';
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '@/api/index';
@@ -251,6 +252,7 @@ function onShowAllOutOfScope() {
 // hiện chuông sau tên. Fetch 1 lần lúc mount; cập nhật ngay khi toggle follow ở menu.
 const followingPairs = ref<Set<string>>(new Set());
 async function fetchFollowingPairs() {
+  if (!isExtension) return;
   try {
     const res = await api.get<{ pairs: Array<{ contactId: string; nickId: string; externalThreadId?: string | null }> }>(
       '/automation/care-sessions/listening-pairs',
@@ -646,9 +648,12 @@ function onLabelsSynced() {
   }
 }
 
+let chatMounted = false;
 onMounted(async () => {
+  chatMounted = true;
   if (!isMobile.value) {
     await fetchZaloAccounts();
+    if (!chatMounted) return;
     // 2026-06-09 — khôi phục Phạm vi xem đã lưu (validate quyền nick) TRƯỚC khi fetch
     // conversations, để lần đầu load đúng scope đã chọn thay vì ALL rồi mới đổi.
     restoreScope();
@@ -657,14 +662,16 @@ onMounted(async () => {
     void fetchPriorityUnread(); // badge đậm tab Ưu tiên — load NGAY lúc mount (không debounce)
     void fetchFollowingPairs(); // theo dõi — Set để cột 2 hiện chuông (anh chốt 2026-06-15)
     fetchAiConfig();
-    initSocket();
+    initSocket(() => {
+      refreshPriorityUnread();
+      void fetchFollowingPairs();
+    });
     registerSocketListeners(getSocket());
     // 2026-06-06 (Anh chốt): listen 'friend:updated' để sync realtime giai đoạn KH
     // cross-device. BE emit patch.statusId cho mọi friend của contact khi đổi trạng thái.
     // Cập nhật conversations[].contact.statusId → cột 3 (DealStageSelector watch) + cột 4 đổi ngay.
     const _socket = getSocket();
     if (_socket) {
-      _socket.emit('org:join', { orgId: authStore.user?.orgId });
       _socket.on('friend:updated', (p: {
         contactId?: string;
         zaloUidInNick?: string;
@@ -708,11 +715,10 @@ onMounted(async () => {
   }
 });
 onUnmounted(() => {
-  if (!isMobile.value) {
-    destroySocket();
-    window.removeEventListener('zalo-labels-synced', onLabelsSynced);
-    window.removeEventListener('chat:inbound-message', refreshPriorityUnread);
-  }
+  chatMounted = false;
+  destroySocket();
+  window.removeEventListener('zalo-labels-synced', onLabelsSynced);
+  window.removeEventListener('chat:inbound-message', refreshPriorityUnread);
 });
 
 // Đổi trạng thái ở cột 4 (panel) → cập nhật selectedConv.contact.statusId → cột 3 sync (cùng tab).

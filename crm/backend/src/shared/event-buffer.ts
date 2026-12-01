@@ -12,6 +12,7 @@ interface TypingEntry {
   userId: string;
   userName: string;
   expiresAt: number;
+  orgId: string;
 }
 
 const FLUSH_INTERVAL_MS = 1_000;
@@ -67,8 +68,8 @@ function stop(): void {
   logger.info('[event-buffer] Stopped');
 }
 
-async function recordTyping(conversationId: string, userId: string, userName: string): Promise<void> {
-  const entry: TypingEntry = { userId, userName, expiresAt: Date.now() + TYPING_TTL_MS };
+async function recordTyping(conversationId: string, userId: string, userName: string, orgId: string): Promise<void> {
+  const entry: TypingEntry = { userId, userName, orgId, expiresAt: Date.now() + TYPING_TTL_MS };
 
   if (redis) {
     try {
@@ -140,10 +141,11 @@ async function flush(): Promise<void> {
 function flushMemory(): void {
   const now = Date.now();
   for (const [conversationId, typers] of memTyping) {
+    const orgId = typers.values().next().value?.orgId;
     for (const [uid, entry] of typers) {
       if (entry.expiresAt <= now) typers.delete(uid);
     }
-    ioRef!.emit('chat:typing', {
+    if (orgId) ioRef!.to(`org:${orgId}`).emit('chat:typing', {
       conversationId,
       typers: Array.from(typers.values()).map(t => ({ userId: t.userId, userName: t.userName })),
     });
@@ -176,18 +178,20 @@ async function flushRedis(): Promise<void> {
       const conversationId = key.replace('eb:typing:', '');
       const entries = await redis.hgetall(key);
       const active: Array<{ userId: string; userName: string }> = [];
+      let orgId: string | undefined;
 
       for (const [uid, raw] of Object.entries(entries)) {
         const entry = JSON.parse(raw as string) as TypingEntry;
-        if (entry.expiresAt <= now) {
+        orgId ??= entry.orgId;
+        if (!entry.orgId || entry.expiresAt <= now) {
           await redis.hdel(key, uid);
         } else {
           active.push({ userId: entry.userId, userName: entry.userName });
         }
       }
 
-      if (active.length > 0 || Object.keys(entries).length > 0) {
-        ioRef!.emit('chat:typing', { conversationId, typers: active });
+      if (orgId) {
+        ioRef!.to(`org:${orgId}`).emit('chat:typing', { conversationId, typers: active });
       }
     }
 

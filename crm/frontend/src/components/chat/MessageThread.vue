@@ -573,7 +573,7 @@
           >
             <CalendarClockIcon :size="18" :stroke-width="1.5" />
           </button>
-          <button class="icon-tool" title="Template tin nhắn (gõ /)" @click="openTemplatePopup">
+          <button v-if="isExtension" class="icon-tool" title="Template tin nhắn (gõ /)" @click="openTemplatePopup">
             <ZapIcon :size="18" :stroke-width="1.5" />
           </button>
           <!-- M14 (2026-06-02) — Chèn Khối "Gửi tin nhắn" từ Automation Blocks vào composer.
@@ -616,6 +616,7 @@
 
           <div ref="editorWrapRef" class="editor-wrap" :class="{ 'editor-locked': !privacyVisibility.canSendInConv(conversation) || isArchivedNick }">
             <QuickTemplatePopup
+              v-if="isExtension"
               ref="templatePopupRef"
               :visible="showTemplatePopup"
               :query="templateQuery"
@@ -892,6 +893,7 @@
 </template>
 
 <script setup lang="ts">
+import { isExtension } from '@ee/edition';
 import { ref, watch, nextTick, computed, onMounted, onBeforeUnmount } from 'vue';
 import type { Conversation, Message } from '@/composables/use-chat';
 import { formatInOrgTz, weekdayInOrgTz, getOrgParts } from '@/composables/use-org-timezone';
@@ -2221,7 +2223,9 @@ const inputPlaceholder = computed(() => {
   }
   // Bỏ "Đang nhắn từ nick" vì đã có avatar nick bên trái input — gọn hơn.
   // Hint phím tắt giữ ngắn gọn.
-  return 'Gõ tin nhắn… ("/" template, "@" mention, "#" tag)';
+  return isExtension
+    ? 'Gõ tin nhắn… ("/" template, "@" mention, "#" tag)'
+    : 'Gõ tin nhắn… ("@" mention, "#" tag)';
 });
 
 /* Mission Fix 2 (2026-05-30) — header picker giai đoạn KH (ContactDealStageSelector)
@@ -2675,7 +2679,7 @@ async function loadTemplates() {
     templates.value = res.data.templates;
   } catch { /* non-critical */ }
 }
-onMounted(() => { loadTemplates(); });
+onMounted(() => { if (isExtension) void loadTemplates(); });
 
 // Listener cho tab CRM (cột 4) — widget "AI Next Action" → emit insert-suggestion
 // qua window event để giảm prop drilling. Cùng pattern với 'zalo-labels-synced'.
@@ -2713,6 +2717,7 @@ const slashTriggerPos = ref(-1);
 
 function onTypingEvent() {
   emit('typing');
+  if (!isExtension) return;
   const value = inputText.value;
   // Trigger "/" chỉ ở ĐẦU dòng hoặc sau khoảng trắng (KHÔNG anywhere) — tránh phá "50tr/m2", URL.
   if (value === '/' || /(^|\s)\/$/.test(value)) {
@@ -2912,10 +2917,12 @@ function scrollToBottom(immediate = false) {
   }
 }
 
-// Khi messages thêm (tin mới đến) → scroll mượt
-watch(() => props.messages.length, async () => {
+// Follow new messages only while the reader is at the end of the thread.
+watch(() => props.messages.length, async (_, previousLength) => {
+  const el = messagesContainer.value;
+  if (previousLength > 0 && el && el.scrollHeight - el.scrollTop - el.clientHeight > 120) return;
   await nextTick();
-  scrollToBottom();
+  scrollToBottom(previousLength > 0);
 });
 
 // Khi đổi sang conv khác → reset scroll xuống đáy ngay + retry sau khi messages

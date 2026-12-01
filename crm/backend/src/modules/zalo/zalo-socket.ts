@@ -14,6 +14,8 @@ import { logger } from '../../shared/utils/logger.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { getSocketAuth } from '../../shared/realtime/socket-auth.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
+import { canManageAccount } from './zalo-scope.js';
+import { zaloPool } from './zalo-pool.js';
 
 export function registerZaloSocketHandlers(io: Server): void {
   io.on('connection', (socket: Socket) => {
@@ -24,38 +26,55 @@ export function registerZaloSocketHandlers(io: Server): void {
     });
 
     // Subscribe QR/status của một Zalo account — chỉ cho account cùng org.
-    socket.on('zalo:subscribe', async (data: { accountId: string }) => {
-      if (!data?.accountId) return;
+    const pendingSubscriptions = new Map<string, symbol>();
+    socket.on('zalo:subscribe', async (
+      data: { accountId: string; resumeQr?: boolean },
+      acknowledge?: (result: { ok: boolean }) => void,
+    ) => {
+      const reply = (ok: boolean) => {
+        if (typeof acknowledge === 'function') acknowledge({ ok });
+      };
       const ctx = getSocketAuth(socket);
-      if (!ctx) return; // chưa auth → bỏ qua (io.use lẽ ra đã chặn)
+      if (!data?.accountId || !ctx) {
+        reply(false);
+        return;
+      }
+      const accountId = data.accountId;
+      const pending = Symbol();
+      pendingSubscriptions.set(accountId, pending);
       try {
-        // Bọc withTenant: socket chạy ngoài request context — cần scope tenant
-        // tường minh để qua tenant-guard khi bật enforce (Phase 1a).
         const account = await withTenant(ctx.orgId, () =>
           prisma.zaloAccount.findUnique({
-            where: { id: data.accountId },
-            select: { orgId: true },
+            where: { id: accountId },
+            select: { orgId: true, ownerUserId: true },
           }),
         );
-        // IDOR guard: account không tồn tại hoặc khác org → từ chối join.
         if (!account || account.orgId !== ctx.orgId) {
-          logger.warn(
-            `[zalo-socket] từ chối subscribe account ${data.accountId} — không thuộc org ${ctx.orgId}`,
-          );
+          logger.warn(`[zalo-socket] từ chối subscribe account ${accountId} — không thuộc org ${ctx.orgId}`);
+          reply(false);
           return;
         }
-        socket.join(`account:${data.accountId}`);
-        logger.debug(`Socket ${socket.id} joined account:${data.accountId}`);
+        if (!canManageAccount(account.ownerUserId, ctx.userId, ctx.role)
+          || !socket.connected || pendingSubscriptions.get(accountId) !== pending) {
+          reply(false);
+          return;
+        }
+        await socket.join(`account:${accountId}`);
+        reply(true);
+        if (data.resumeQr) zaloPool.resumeQr(accountId, socket);
+        logger.debug(`Socket ${socket.id} joined account:${accountId}`);
       } catch (err) {
+        reply(false);
         logger.error('[zalo-socket] zalo:subscribe error:', err);
+      } finally {
+        if (pendingSubscriptions.get(accountId) === pending) pendingSubscriptions.delete(accountId);
       }
     });
 
-    // Unsubscribe — leave room luôn an toàn (không lộ dữ liệu).
     socket.on('zalo:unsubscribe', (data: { accountId: string }) => {
       if (!data?.accountId) return;
+      pendingSubscriptions.delete(data.accountId);
       socket.leave(`account:${data.accountId}`);
-      logger.debug(`Socket ${socket.id} left account:${data.accountId}`);
     });
   });
 }

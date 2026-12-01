@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import type { Socket } from 'socket.io-client';
+import type { AppSocketSubscription } from '@/api/socket';
 import { api } from '@/api/index';
 import type { Message } from '@/composables/use-chat';
 
@@ -92,9 +92,10 @@ export function useChatOperations() {
   function setEditing(msg: Message) { editingMessage.value = msg; replyingTo.value = null; }
   function clearEditing() { editingMessage.value = null; }
 
-  function registerSocketListeners(socket: Socket | null) {
+  function registerSocketListeners(socket: AppSocketSubscription | null) {
     if (!socket) return;
 
+    socket.on('disconnect', () => { typingUsers.value = new Map(); });
     socket.on(
       'chat:typing',
       (data: { conversationId: string; typers: { userId: string; userName: string }[] }) => {
@@ -108,12 +109,6 @@ export function useChatOperations() {
       },
     );
 
-    socket.on(
-      'chat:message-edited',
-      (_data: { conversationId: string; msgId: string; content: string }) => {
-        // Caller handles update via fetchMessages or direct mutation
-      },
-    );
   }
 
   return {

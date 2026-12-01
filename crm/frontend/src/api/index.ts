@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { router } from '@/router/index';
 import { useToast } from '@/composables/use-toast';
+import { closeAppSocket } from '@/api/socket';
+
+const requestSessions = new WeakMap<object, number>();
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -9,6 +12,7 @@ const api = axios.create({
 
 // JWT interceptor
 api.interceptors.request.use((config) => {
+  requestSessions.set(config, authSession);
   const token = localStorage.getItem('token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -44,10 +48,31 @@ const TOAST_5XX_THROTTLE_MS = 4000;
 // Tự động xoay refresh token rồi retry request, SINGLE-FLIGHT: nhiều request 401
 // đồng thời chỉ gọi /auth/refresh một lần, cùng chờ một promise.
 let refreshPromise: Promise<string> | null = null;
+let authSession = 0;
+let ownedRefreshLock: string | undefined;
+
+function releaseRefreshLock() {
+  if (ownedRefreshLock && localStorage.getItem(REFRESH_LOCK_KEY) === ownedRefreshLock) {
+    localStorage.removeItem(REFRESH_LOCK_KEY);
+  }
+  ownedRefreshLock = undefined;
+}
+
+export function getAuthSessionVersion() {
+  return authSession;
+}
+
+export function resetAuthSession() {
+  authSession++;
+  refreshPromise = null;
+  releaseRefreshLock();
+  closeAppSocket();
+}
 
 export function clearAuthAndRedirect() {
   localStorage.removeItem('token');
   localStorage.removeItem('refreshToken');
+  resetAuthSession();
   const current = router.currentRoute.value;
   // Trang public (vd /appointments/action mở từ link Zalo khi chưa login) KHÔNG ép về /login.
   // Dùng window.location.pathname làm nguồn xác thực: lúc boot, layout 'default' (có
@@ -61,18 +86,24 @@ export function clearAuthAndRedirect() {
   }
 }
 
-async function runRefresh(): Promise<string> {
+async function runRefresh(session: number): Promise<string> {
   const rt = localStorage.getItem('refreshToken');
   if (!rt) throw new Error('no refresh token');
   // axios "trần" (không qua interceptor) tránh đệ quy refresh.
-  const res = await axios.post('/api/v1/auth/refresh', { refreshToken: rt });
+  const isCurrent = () => session === authSession && localStorage.getItem('refreshToken') === rt;
+  const res = await axios.post('/api/v1/auth/refresh', { refreshToken: rt }, { timeout: api.defaults.timeout })
+    .catch((error: unknown) => {
+      if (!isCurrent()) throw new Error('auth session changed');
+      throw error;
+    });
+  if (!isCurrent()) throw new Error('auth session changed');
   localStorage.setItem('token', res.data.token);
   localStorage.setItem('refreshToken', res.data.refreshToken);
   return res.data.token as string;
 }
 
 // FIX socket-chết v2 2026-06-15 — single-flight refresh DÙNG CHUNG cho cả HTTP
-// interceptor LẪN 5 socket realtime. BẮT BUỘC chỉ 1 refreshPromise duy nhất:
+// interceptor và socket realtime. BẮT BUỘC chỉ 1 refreshPromise duy nhất:
 // nếu mỗi socket tự gọi /auth/refresh riêng với cùng refresh token cũ, backend
 // (refresh-token rotation) tưởng TRỘM token → thu hồi cả họ token → ĐÁ user ra
 // login đột ngột. Đây là điểm bảo mật /security-review chặn lại.
@@ -101,6 +132,7 @@ function peerRefreshInFlight(): boolean {
  */
 export async function ensureFreshToken(): Promise<string> {
   if (refreshPromise) return refreshPromise;
+  const session = authSession;
   refreshPromise = (async () => {
     // Tab khác đang refresh → chờ nó ghi token mới vào localStorage thay vì tự refresh
     // song song (tránh replay RT cũ → revokeFamily). Poll ngắn token đổi.
@@ -108,21 +140,28 @@ export async function ensureFreshToken(): Promise<string> {
       const before = localStorage.getItem('token');
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 150));
+        if (session !== authSession) throw new Error('auth session changed');
         const now = localStorage.getItem('token');
         if (now && now !== before) return now; // tab kia đã refresh xong
         if (!peerRefreshInFlight()) break;      // lock nhả mà token không đổi → tự refresh
       }
     }
-    localStorage.setItem(REFRESH_LOCK_KEY, String(Date.now()));
+    ownedRefreshLock = String(Date.now());
+    localStorage.setItem(REFRESH_LOCK_KEY, ownedRefreshLock);
     try {
-      return await runRefresh();
+      return await runRefresh(session);
     } finally {
-      localStorage.removeItem(REFRESH_LOCK_KEY);
+      if (session === authSession) releaseRefreshLock();
     }
   })().finally(() => {
-    refreshPromise = null;
+    if (session === authSession) refreshPromise = null;
   });
   return refreshPromise;
+}
+
+export function isRejectedRefresh(err: unknown): boolean {
+  const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+  return !localStorage.getItem('refreshToken') || status === 400 || status === 401 || status === 403;
 }
 
 function isAuthEndpoint(url: string): boolean {
@@ -136,6 +175,10 @@ api.interceptors.response.use(
     const status = error.response?.status;
     const original = error.config ?? {};
     const url = original.url ?? '';
+    const requestSession = requestSessions.get(original);
+    if (status === 401 && requestSession !== undefined && requestSession !== authSession) {
+      return Promise.reject(error);
+    }
 
     // 401 + có refresh token + chưa retry + không phải auth endpoint -> thử xoay.
     if (
@@ -145,15 +188,17 @@ api.interceptors.response.use(
       localStorage.getItem('refreshToken')
     ) {
       original._retry = true;
+      const session = authSession;
       try {
         // FIX socket-chết v2 — đi qua ensureFreshToken (single-flight CHUNG với socket),
         // không tự quản refreshPromise riêng nữa. Tránh HTTP + socket refresh song song.
         const newToken = await ensureFreshToken();
+        if (session !== authSession) return Promise.reject(error);
         original.headers = original.headers ?? {};
         original.headers.Authorization = `Bearer ${newToken}`;
         return api(original); // retry request gốc với token mới
-      } catch {
-        clearAuthAndRedirect();
+      } catch (refreshError) {
+        if (session === authSession && isRejectedRefresh(refreshError)) clearAuthAndRedirect();
         return Promise.reject(error);
       }
     }

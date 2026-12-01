@@ -3,8 +3,7 @@
    Bộ token + component dùng để code lại TOÀN BỘ giao diện HS Holding CRM.
    ────────────────────────────────────────────────────────────────────────
    CÁCH DÙNG (Vue 3 + Vuetify, nhánh private-hs):
-   1. Import font brand ở index.html / main.ts:
-      @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto+Mono:wght@400;500;600&display=swap');
+   1. Import font brand ở main.ts.
    2. import '@/assets/hs-crm-theme.css'  (sau vuetify, trước component styles)
    3. Icon: bộ line-icon (Lucide / MDI *-outline) — KHÔNG emoji trên nav.
    4. Vuetify token map: xem file hs-vuetify-theme.ts kèm theo.
@@ -84,8 +83,8 @@
   --sh-pop: 0 16px 48px rgba(20,26,36,.16);
 
   /* Type — brand font (matches private-hs main.css import) */
-  --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --mono: "Roboto Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: "Roboto Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* HS Holding teal-navy nav gradient */
   --nav-grad-a: #0e445a;

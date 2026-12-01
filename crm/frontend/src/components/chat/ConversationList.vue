@@ -237,7 +237,7 @@
       :active-tab="activeTabKey || activeTab"
       :is-following="contextMenu.isFollowing"
       :follow-busy="contextMenu.followBusy"
-      :can-follow="!!(contextMenu.contactId && contextMenu.nickId)"
+      :can-follow="isExtension && !!(contextMenu.contactId && contextMenu.nickId)"
       @move-other="moveConversation(contextMenu.convId, 'other')"
       @move-main="moveConversation(contextMenu.convId, 'main')"
       @toggle-follow="toggleFollowFromMenu"
@@ -299,6 +299,7 @@
 </template>
 
 <script setup lang="ts">
+import { isExtension } from '@ee/edition';
 import { ref, reactive, watch, onMounted, computed, nextTick } from 'vue';
 import type { Conversation, AiSentiment } from '@/composables/use-chat';
 import { api } from '@/api/index';
@@ -705,7 +706,7 @@ async function moveConversation(convId: string, targetTab: string) {
 // ── Theo dõi (reuse care-session manual listen — KHÔNG tạo logic mới) ─────────
 // Endpoint + payload giống AutomationCardList.vue (contactId + nickId).
 async function fetchListenStatusForMenu() {
-  if (!contextMenu.contactId || !contextMenu.nickId) {
+  if (!isExtension || !contextMenu.contactId || !contextMenu.nickId) {
     contextMenu.isFollowing = false;
     return;
   }
@@ -721,7 +722,7 @@ async function fetchListenStatusForMenu() {
 }
 
 async function toggleFollowFromMenu() {
-  if (contextMenu.followBusy || !contextMenu.contactId || !contextMenu.nickId) return;
+  if (!isExtension || contextMenu.followBusy || !contextMenu.contactId || !contextMenu.nickId) return;
   contextMenu.followBusy = true;
   try {
     if (contextMenu.isFollowing) {
