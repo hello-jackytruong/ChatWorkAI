@@ -14,14 +14,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
+  tests:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.publish.outputs.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,6 +49,30 @@ jobs:
           npm --prefix mcp test
           npm --prefix mcp run check
           shellcheck scripts/deployment/*.sh
+
+  build_smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: source
+        name: Locate CRM source
+        run: |
+          if [[ -f crm/docker/compose.production.yml ]]; then
+            echo "path=crm" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=." >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - id: tag
         run: echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}/zalocrm:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
@@ -90,7 +109,7 @@ jobs:
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
-    needs: verify
+    needs: [tests, build_smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: production
@@ -110,7 +129,7 @@ jobs:
           PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
           CRM_PROD_ENV_FILE: ${{ secrets.CRM_PROD_ENV_FILE }}
           GHCR_TOKEN: ${{ github.token }}
-          CRM_IMAGE: ${{ needs.verify.outputs.image }}
+          CRM_IMAGE: ${{ needs.build_smoke.outputs.image }}
         run: |
           set -euo pipefail
           umask 077

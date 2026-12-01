@@ -86,9 +86,12 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 
 ### Mỗi lần merge hoặc push vào crm
 
-Workflow chạy các bài kiểm tra backend dành cho cấu hình và MCP, toàn bộ test frontend và MCP, build production image, rồi thử cài mới trên PostgreSQL/Redis riêng. Bộ test backend tổng hiện còn các ca phụ thuộc module Enterprise hoặc mock cũ và cần được xử lý trước khi dùng làm điều kiện deploy.
+Workflow chạy song song hai job:
 
-Workflow đẩy image đã thử sang GHCR, chuyển thông tin release qua SSH và kéo đúng image theo digest. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
+- `tests` kiểm tra backend dành cho cấu hình và MCP, chạy toàn bộ test frontend và MCP, kiểm tra kiểu dữ liệu MCP và chạy ShellCheck. Bộ test backend tổng hiện còn các ca phụ thuộc module Enterprise hoặc mock cũ và cần được xử lý trước khi dùng làm điều kiện deploy.
+- `build_smoke` build production image và thử cài mới trên PostgreSQL/Redis riêng. Khi push vào `crm`, job đẩy image đã thử sang GHCR.
+
+Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_smoke` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
 
 Trước khi migrate, pipeline tạo và kiểm tra backup PostgreSQL. Sau khi bật bản mới, nó xác minh HTTPS, UI và health của đúng release, cùng OAuth discovery và yêu cầu xác thực nếu MCP bật. Nếu activation thất bại, pipeline thử khôi phục image và env trước. Migration đã áp dụng cần tương thích với bản trước để app có thể chạy lại trên schema mới. Thay đổi domain, cổng hoặc thông tin DB yêu cầu cutover riêng. Lần đầu deploy và các lần cập nhật sau dùng cùng workflow.
 
