@@ -35,6 +35,14 @@ const STAGGER_MS = 300;
 // Vượt trần → bỏ phần dư (log lại), tick sau (6h) sẽ tiếp tục.
 const MAX_GROUPS_PER_TICK = 800;
 
+// Resume after the last account/group when a tick exhausts its budget.
+let lastAccount = '';
+const lastGroup = new Map<string, string>();
+function rotateAfter<T extends { id: string }>(rows: T[], id?: string) {
+  const index = rows.findIndex(row => row.id === id) + 1;
+  return [...rows.slice(index), ...rows.slice(0, index)];
+}
+
 let cronRunning = false;
 let cronTask: ReturnType<typeof cron.schedule> | null = null;
 
@@ -77,7 +85,7 @@ async function runCronCycle(): Promise<void> {
   // Cross-org sweep mọi nick connected → runSystemQuery. Per-account bọc withTenant.
   const accounts = await runSystemQuery(() =>
     prisma.zaloAccount.findMany({
-      where: { status: 'connected' },
+      where: { status: 'connected' }, orderBy: { id: 'asc' },
       select: { id: true, orgId: true, displayName: true },
     }),
   );
@@ -94,11 +102,12 @@ async function runCronCycle(): Promise<void> {
   let totalErrors = 0;
   let totalSkipped = 0;
 
-  for (const acc of accounts) {
+  for (const acc of rotateAfter(accounts, lastAccount)) {
     if (totalGroups >= MAX_GROUPS_PER_TICK) {
       totalSkipped++; // còn nick chưa xử lý → đếm để log
       continue;
     }
+    lastAccount = acc.id;
     try {
       const stat = await refreshAccountGroups(acc.id, acc.orgId, MAX_GROUPS_PER_TICK - totalGroups);
       totalGroups += stat.processed;
@@ -132,7 +141,9 @@ async function refreshAccountGroups(
   const groups = await withTenant(orgId, () =>
     prisma.conversation.findMany({
       where: { zaloAccountId: accountId, threadType: 'group', externalThreadId: { not: null } },
+      orderBy: { id: 'asc' },
       select: {
+        lastMessageAt: true,
         id: true,
         externalThreadId: true,
         groupName: true,
@@ -142,16 +153,17 @@ async function refreshAccountGroups(
     }),
   );
 
-  for (const g of groups) {
+  for (const g of rotateAfter(groups, lastGroup.get(accountId))) {
     if (stat.processed >= budget) {
       stat.skipped++;
       continue;
     }
     stat.processed++;
+    lastGroup.set(accountId, g.id);
     const groupId = g.externalThreadId!;
     try {
       // Core dùng chung với path tức thì (group-info-refresh): getGroupInfo + mirror + diff.
-      const updates = await buildGroupUpdates(orgId, accountId, groupId, g);
+      const updates = await buildGroupUpdates(orgId, accountId, groupId, g, true);
       if (updates) {
         await withTenant(orgId, () =>
           prisma.conversation.update({ where: { id: g.id }, data: updates }),

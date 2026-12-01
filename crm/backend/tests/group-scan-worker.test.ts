@@ -19,7 +19,13 @@ const prismaMock = {
     findUnique: vi.fn(),
     update: vi.fn().mockResolvedValue({}),
   },
+  groupRoster: {
+    findFirst: vi.fn().mockResolvedValue(null), createMany: vi.fn(), findFirstOrThrow: vi.fn().mockResolvedValue({ status: 'stale', revision: 0 }),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
   groupMember: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn(),
     upsert: vi.fn().mockResolvedValue({}),
   },
   friend: {
@@ -27,8 +33,8 @@ const prismaMock = {
   },
 };
 
-vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }));
-vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: zaloOpsMock }));
+vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock, tenantTransaction: (fn: Function) => fn(prismaMock) }));
+vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: zaloOpsMock, ZaloOpError: class extends Error {} }));
 vi.mock('../src/shared/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -298,4 +304,22 @@ describe('processGroupScan — missing scan', () => {
     await processGroupScan('nope');
     expect(prismaMock.groupScan.update).not.toHaveBeenCalled();
   });
+});
+
+it('counts unique UIDs before deciding a roster is complete', async () => {
+  prismaMock.groupScan.findUnique.mockResolvedValueOnce(scanRecord());
+  zaloOpsMock.getGroupInfo.mockResolvedValueOnce(groupInfo('gA', {
+    memberIds: ['111'], memVerList: ['111_2'], totalMember: 2,
+  }));
+  await processGroupScan('scan-1');
+  expect(lastScanUpdate().state).toBe('partial');
+});
+
+it('keeps a cached name when a profile lookup returns no result', async () => {
+  prismaMock.groupScan.findUnique.mockResolvedValueOnce(scanRecord());
+  zaloOpsMock.getGroupInfo.mockResolvedValueOnce(groupInfo('gA', {
+    memberIds: ['111'], currentMems: [],
+  }));
+  await processGroupScan('scan-1');
+  expect(prismaMock.groupMember.upsert.mock.calls[0][0].update.displayName).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-attachment-routes.ts — Upload chat attachments (image/video) and send via Zalo.
  * Accepts multipart form with 1+ files + optional caption.
@@ -142,18 +143,9 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
         if (!supported || !Array.isArray(rawMentions) || rawMentions.length === 0 || rawMentions.length > 50) {
           return reply.status(400).send({ error: 'Caption mentions require a single JPEG, PNG or WebP group image' });
         }
-        let previousEnd = 0;
-        mentions = [];
-        for (const value of rawMentions) {
-          const { uid, pos, len } = value ?? {};
-          if (typeof uid !== 'string' || !/^\d{1,30}$/.test(uid)
-            || !Number.isInteger(pos) || pos < previousEnd || !Number.isInteger(len) || len < 2
-            || pos + len > caption.length || caption[pos] !== '@') {
-            return reply.status(400).send({ error: 'Invalid caption mention' });
-          }
-          mentions.push({ uid, pos, len });
-          previousEnd = pos + len;
-        }
+        const validated = await validateGroupMentions(user.orgId, conversation, caption, rawMentions);
+        if ('status' in validated) return reply.status(validated.status).send({ error: validated.error, code: validated.code });
+        mentions = validated.spans;
       }
       const io = (app as any).io as Server;
 
@@ -207,7 +199,8 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
               repliedByUserId: user.id,
               zaloMsgId,
               contentType: 'image',
-              content: JSON.stringify({ href: mirror.url, thumb: mirror.url, size: mirror.size }),
+              content: JSON.stringify({ href: mirror.url, thumb: mirror.url, size: mirror.size, ...(caption && { caption }) }),
+              mentions: storedMentions(mentions),
               metadata: { sender: { kind: 'user_crm', name: userFullName } },
               sentVia: 'user',
             });

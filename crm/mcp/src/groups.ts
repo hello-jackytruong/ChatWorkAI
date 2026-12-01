@@ -7,7 +7,7 @@ const accountPath = (accountId: string) => '/zalo-accounts/' + segment(accountId
 const groupPath = (accountId: string, groupId: string) => accountPath(accountId) + '/groups/' + segment(groupId);
 const account = { accountId: id.describe('CRM Zalo account ID') };
 const group = { ...account, groupId: id.describe('Zalo group ID') };
-const member = id.describe('Zalo UID visible to the selected nick');
+const member = id.refine(uid => uid !== '-1').describe('Zalo UID visible to the selected nick');
 const members = z.array(member).min(1).max(100);
 
 export function registerGroupTools(server: McpServer, crm: CrmClient) {

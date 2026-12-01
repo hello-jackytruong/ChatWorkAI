@@ -15,10 +15,12 @@ const zaloOpsMock = mockZaloOps();
 const enqueueGroupScanMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock('../src/shared/database/prisma-client.js', () => ({
+  tenantTransaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma),
   prisma: {
     zaloAccount: { findFirst: vi.fn() },
     zaloAccountAccess: { findFirst: vi.fn() },
     groupScan: { create: vi.fn(), findFirst: vi.fn() },
+    groupRoster: { findMany: vi.fn().mockResolvedValue([]) },
     groupMember: { findMany: vi.fn(), count: vi.fn() },
   },
 }));
@@ -198,6 +200,19 @@ describe('GET /api/v1/zalo-accounts/:accountId/group-scans/:scanId/members', () 
     const body = JSON.parse(res.body);
     expect(body.members).toHaveLength(1);
     expect(body.members.every((m: any) => m.isFriend === true)).toBe(true);
+  });
+
+  it('excludes hidden groups and departed members from both the page and its total', async () => {
+    vi.mocked(prisma.groupScan.findFirst).mockResolvedValueOnce({ groupIds: ['A', 'B'] } as any);
+    vi.mocked(prisma.groupRoster.findMany).mockResolvedValueOnce([{ groupId: 'B' }] as any);
+    const response = await buildApp().inject({ method: 'GET', url: `${BASE}/scan-1/members` });
+    expect(response.statusCode).toBe(200);
+    expect(prisma.groupRoster.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId: 'org-1', zaloAccountId: 'za-1', groupId: { in: ['A', 'B'] }, status: { in: ['hidden', 'revoked'] } },
+    }));
+    const where = { orgId: 'org-1', zaloAccountId: 'za-1', groupId: { in: ['A'] }, leftAt: null };
+    expect(prisma.groupMember.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(prisma.groupMember.count).toHaveBeenCalledWith({ where });
   });
 
   it('no isFriend filter → where has no isFriend constraint', async () => {

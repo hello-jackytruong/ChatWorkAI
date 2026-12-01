@@ -9,13 +9,22 @@ import { mockUser, mockZaloOps } from './test-helpers.js';
 // ── Hoisted mock state ─────────────────────────────────────────────────────────
 const zaloOpsMock = mockZaloOps();
 
-vi.mock('../src/shared/database/prisma-client.js', () => ({
-  prisma: {
-    zaloAccount: { findFirst: vi.fn() },
-    zaloAccountAccess: { findFirst: vi.fn() },
-    groupPoll: { create: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+const rows: Record<string, unknown>[] = [];
+const db = {
+  zaloAccount: { findFirst: vi.fn() },
+  zaloAccountAccess: { findFirst: vi.fn() },
+  groupPoll: { create: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+  groupRoster: {
+    findFirst: vi.fn().mockResolvedValue(null), createMany: vi.fn(), findFirstOrThrow: vi.fn().mockResolvedValue({ status: 'complete', revision: 0 }),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
-}));
+  groupMember: {
+    upsert: vi.fn(async ({ create }) => { rows.push(create); }),
+    updateMany: vi.fn(), findMany: vi.fn(async () => rows),
+  },
+  friend: { findMany: vi.fn().mockResolvedValue([]) },
+};
+vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: db, tenantTransaction: (fn: Function) => fn(db) }));
 vi.mock('../src/shared/zalo-operations.js', () => ({
   zaloOps: zaloOpsMock,
   ZaloOpError: class extends Error {
@@ -49,7 +58,7 @@ function buildApp(): FastifyInstance {
   return app;
 }
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); rows.length = 0; });
 
 // ── GET all groups ─────────────────────────────────────────────────────────────
 describe('GET /api/v1/zalo-accounts/:accountId/groups', () => {

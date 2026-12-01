@@ -1,3 +1,4 @@
+import { scheduledGroupInfo, ROSTER_TTL, type GroupInfoResult } from './group-roster.js';
 /**
  * group-info-refresh.ts — Core refresh thông tin 1 nhóm Zalo (dùng chung).
  *
@@ -18,6 +19,7 @@ import { mirrorRemoteMediaUrl, isMirrorableUrl } from '../chat/message-handler.j
 
 /** Giá trị group hiện tại trong DB để diff. */
 export interface GroupConvFields {
+  lastMessageAt?: Date | null;
   groupName: string | null;
   groupAvatarUrl: string | null;
   groupMembersCount: number | null;
@@ -33,10 +35,11 @@ export async function buildGroupUpdates(
   accountId: string,
   groupId: string,
   existing: GroupConvFields,
+  scheduled = false,
 ): Promise<GroupUpdates | null> {
-  const raw: any = await zaloOps.getGroupInfo(accountId, groupId);
-  // getGroupInfo → { gridInfoMap: { [groupId]: { name, avt, fullAvt, totalMember } } }
-  const info = raw?.gridInfoMap?.[groupId] ?? Object.values(raw?.gridInfoMap || {})[0];
+  const info = scheduled
+    ? await scheduledGroupInfo(orgId, accountId, groupId, !!existing.lastMessageAt && +existing.lastMessageAt >= Date.now() - ROSTER_TTL)
+    : (await zaloOps.getGroupInfo(accountId, groupId) as GroupInfoResult).gridInfoMap?.[groupId];
   if (!info) return null;
 
   const newName: string | undefined = info.name || undefined;

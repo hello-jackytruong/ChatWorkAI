@@ -136,6 +136,8 @@ Tool mở chat trả `conversationId` và `created` để biết hội thoại v
 
 Gọi `search_stickers` với `{"keyword":"cảm ơn","limit":5}`. Chọn một kết quả, truyền `stickerId`, `cateId` và `type` cùng `conversationId` vào `send_sticker`. Tìm sticker cần ít nhất một nick Zalo đang kết nối mà tài khoản CRM được phép truy cập.
 
+Dùng `list_group_members` để tìm UID theo đúng nick và nhóm. Trường `status` cho biết danh sách đã đủ, còn thiếu, đang tải hoặc đã cũ. Khi cần gọi cả nhóm, gửi nội dung có `@All` cùng mention `{"uid":"-1","text":"@All"}`. Zalo quyết định quyền gửi.
+
 Gửi tin có mention bằng `send_message` với tham số ví dụ sau. `occurrence` bắt đầu từ 1 khi một chuỗi xuất hiện nhiều lần. Gửi caption có mention qua `send_attachments` với một ảnh JPEG, PNG hoặc WebP cho nhóm.
 
 ```json

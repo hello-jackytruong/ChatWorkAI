@@ -1,3 +1,7 @@
+import { groupInfoCache } from './group-info-cache.js';
+import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
+import { applyRosterEvent, markRostersForReconnect } from './group-roster.js';
+import { memberChange } from './group-membership-event.js';
 /**
  * zalo-listener-factory.ts — sets up zca-js listener events for one Zalo account.
  * Handles message routing, user-info caching, group detection, and undo events.
@@ -389,16 +393,17 @@ export interface ListenerContext {
 export function attachZaloListener(ctx: ListenerContext): void {
   const { accountId, api, io, userInfoCache, onDisconnected } = ctx;
   const listener = api.listener;
+  const groupHeaders = groupInfoCache(id => resolveGroupInfo(api, id));
 
   // PRIVACY 2026-06-11: orgId của nick (cache 1 lần) để scope MỌI socket event theo
   // room org → chặn rò cross-tenant. Account thuộc đúng 1 org nên cache an toàn.
   let cachedOrgId: string | null = null;
   async function resolveOrgId(): Promise<string | null> {
     if (cachedOrgId) return cachedOrgId;
-    const acc = await prisma.zaloAccount.findUnique({
+    const acc = await runSystemQuery(() => prisma.zaloAccount.findUnique({
       where: { id: accountId },
       select: { orgId: true },
-    });
+    }));
     cachedOrgId = acc?.orgId ?? null;
     return cachedOrgId;
   }
@@ -411,6 +416,8 @@ export function attachZaloListener(ctx: ListenerContext): void {
   }
 
   listener.on('connected', () => {
+    void resolveOrgId().then(async orgId => { if (orgId) await markRostersForReconnect(orgId, accountId); })
+      .catch(err => logger.warn('[group-roster] reconnect refresh failed', err));
     logger.info(`[zalo:${accountId}] Listener connected`);
   });
 
@@ -669,7 +676,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
       let groupAvatarUrl: string | undefined;
       let groupMembersCount: number | undefined;
       if (isGroup && message.threadId) {
-        const groupInfo = await resolveGroupInfo(api, message.threadId);
+        const groupInfo = await groupHeaders.read(message.threadId);
         groupName = groupInfo.name || undefined;
         groupAvatarUrl = groupInfo.avatar || undefined;
         groupMembersCount = groupInfo.membersCount ?? undefined;
@@ -895,7 +902,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
         let groupAvatarUrl: string | undefined;
         let groupMembersCount: number | undefined;
         if (threadType === 'group' && resolvedThreadId) {
-          const groupInfo = await resolveGroupInfo(api, resolvedThreadId);
+          const groupInfo = await groupHeaders.read(resolvedThreadId);
           groupName = groupInfo.name || undefined;
           groupAvatarUrl = groupInfo.avatar || undefined;
           groupMembersCount = groupInfo.membersCount ?? undefined;
@@ -959,24 +966,18 @@ export function attachZaloListener(ctx: ListenerContext): void {
 
   // Group system events: member join/leave/kick, name change, etc.
   listener.on('group_event', (event: any) => {
-    const eventType = event?.type ?? 'unknown';
-    logger.info(`[zalo:${accountId}] Group event: type=${eventType}`, {
-      groupId: event?.groupId,
-      actorId: event?.actorId,
-      members: event?.members,
-    });
-    // PATH TỨC THÌ — avatar/tên/cấu hình nhóm đổi → refresh NGAY nhóm đó (mirror avatar mới
-    // + emit live cho client đang mở), bỏ độ trễ ≤6h của cron. update_avatar=đổi ảnh,
-    // update/update_setting=đổi tên/cấu hình. Cron 6h vẫn là lưới an toàn cho lúc offline.
-    if ((eventType === 'update_avatar' || eventType === 'update' || eventType === 'update_setting') && event?.groupId) {
-      void (async () => {
-        const orgId = await resolveOrgId();
-        if (!orgId) return;
-        await refreshGroupInfoNow(accountId, orgId, String(event.groupId), io).catch((err) =>
-          logger.warn(`[zalo:${accountId}] group_event refresh failed:`, err),
-        );
-      })();
-    }
+    const groupId = event?.threadId || event?.data?.groupId;
+    if (!groupId) return;
+    groupHeaders.invalidate(groupId);
+    void (async () => {
+      const orgId = await resolveOrgId();
+      if (!orgId) return;
+      const change = memberChange(event, api.getOwnId());
+      if (change) await applyRosterEvent(orgId, accountId, groupId, change.action, change.members, change.eventAt);
+      if (['update_avatar', 'update', 'update_setting'].includes(event.type)) {
+        await refreshGroupInfoNow(accountId, orgId, groupId, io);
+      }
+    })().catch(err => logger.warn('[group-roster] group event refresh failed', err));
     // Future: store as system message in the group conversation
   });
 

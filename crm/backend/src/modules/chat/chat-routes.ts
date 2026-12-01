@@ -1,3 +1,4 @@
+import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-routes.ts — REST API for conversations and messages.
  * All routes require JWT auth and are scoped to the user's org.
@@ -1536,6 +1537,8 @@ export async function chatRoutes(app: FastifyInstance) {
     });
     if (!conversation) return reply.status(404).send({ error: 'Conversation not found' });
 
+    if (conversation.isVirtual && mentions?.length) return reply.status(400).send({ error: 'Mentions require a Zalo group' });
+
     // T7 (YC2 2026-06-20): CHẶN GỬI qua nick ĐÃ XÓA (archivedAt) — kể cả hội thoại ảo. Đặt
     // TRƯỚC isVirtual + TRƯỚC mọi nhánh tạo Message. Sau T5/T6 hội thoại nick xóa hiện lại
     // (đọc-only) → guard này chặn sale gửi nhầm. Nick chưa-kết-nối (status) để nhánh gửi thật lo.
@@ -1684,6 +1687,9 @@ export async function chatRoutes(app: FastifyInstance) {
         }
       }
 
+      const validated = await validateGroupMentions(user.orgId, conversation, content, mentions);
+      if ('status' in validated) return reply.status(validated.status).send({ error: validated.error, code: validated.code });
+      const persistedMentions = storedMentions(validated.spans);
       zaloRateLimiter.recordSend(conversation.zaloAccountId);
       // 2026-05-21 RTF: nếu có styles từ FE rich-text-editor → pass vào zca-js MessageContent.
       // zca-js sendMessage signature: { msg, styles?, quote?, ... } → Zalo server encode + broadcast format.
@@ -1693,9 +1699,7 @@ export async function chatRoutes(app: FastifyInstance) {
       }
       // @tag thành viên nhóm (group): zca-js nhận mentions [{uid,pos,len}] để Zalo
       // render mention thật (highlight + thông báo cho người được tag).
-      if (Array.isArray(mentions) && mentions.length > 0 && threadType === 1) {
-        sendPayload.mentions = mentions;
-      }
+      if (validated.spans) sendPayload.mentions = validated.spans;
       if (quote) sendPayload.quote = quote;
       // 2026-06-24 (anh chốt): Zalo TỪ CHỐI gửi (vd KH chặn tin người lạ, 119, 127...) →
       // KHÔNG fail cứng 422/toast nữa. Thay vào đó LƯU tin dạng "gửi thất bại" + lý do để
@@ -1734,7 +1738,7 @@ export async function chatRoutes(app: FastifyInstance) {
       // sau dedup sẽ update content theo Zalo echo (cùng shape) → vẫn đẹp.
       const hasStyles = Array.isArray(styles) && styles.length > 0;
       const persistedContent = hasStyles
-        ? JSON.stringify({ title: content, action: 'rtf', params: JSON.stringify({ styles }) })
+        ? JSON.stringify({ title: content, action: 'rtf', params: JSON.stringify({ styles, mentions: persistedMentions }) })
         : content;
       const persistedContentType = hasStyles ? 'rich' : 'text';
 
@@ -1744,6 +1748,7 @@ export async function chatRoutes(app: FastifyInstance) {
       // optimistic, KHÔNG cần đợi reload page.
       // Include repliedBy relation trong response → defense in depth nếu
       // FE đọc theo repliedBy.fullName.
+      const sender = { kind: 'user_crm', name: await getUserFullName(user.id) };
       let message;
       try {
         message = await prisma.message.create({
@@ -1758,13 +1763,14 @@ export async function chatRoutes(app: FastifyInstance) {
             content: persistedContent,
             contentType: persistedContentType,
             quote: quote ?? undefined,
+            mentions: persistedMentions,
             sentAt: new Date(),
             repliedByUserId: user.id,
             sentVia: 'user',
             // 2026-06-15 IDEMPOTENCY: lưu echoId để dedup retry lần sau (null nếu app cũ).
             clientEchoId: echoId,
             metadata: {
-              sender: { kind: 'user_crm', name: await getUserFullName(user.id) },
+              sender,
               // 2026-06-24 — tin gửi THẤT BẠI (Zalo từ chối): lưu theo schema Bug B 2026-06-22
               // (message-bubble đọc metadata.sendStatus + failReason) → hiện "Gửi thất bại: <lý do>".
               ...(sendFail
@@ -1791,7 +1797,16 @@ export async function chatRoutes(app: FastifyInstance) {
             };
           }
         }
-        throw createErr;
+        if (!persistedMentions?.length || !zaloMsgId || (createErr as { code?: string }).code !== 'P2002') throw createErr;
+        // The SDK listener can persist the self echo before sendMessage resolves.
+        const echo = await prisma.message.findUnique({ where: { conversationId_zaloMsgId: { conversationId: id, zaloMsgId } } });
+        if (echo?.senderType !== 'self') throw createErr;
+        message = await prisma.message.update({
+          where: { id: echo.id }, data: { content: persistedContent, contentType: persistedContentType,
+            mentions: persistedMentions, quote: quote ?? undefined, clientEchoId: echoId,
+            sentVia: 'user', repliedByUserId: user.id, metadata: { sender } },
+          include: { repliedBy: { select: { id: true, fullName: true, email: true } } },
+        });
       }
 
       await prisma.conversation.update({

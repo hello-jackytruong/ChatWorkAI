@@ -78,9 +78,17 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
       '/api/v1/zalo-accounts/a/groups': { group: { groupId: 'g', errorMembers: ['v'] } },
       '/api/v1/zalo-accounts/a/groups/g/ensure-conversation': { conversationId: 'c' },
     };
-    if (req.method === 'POST' && req.url.endsWith('/messages') && JSON.parse(requests.at(-1).body).echoId === 'failed') {
-      res.end(JSON.stringify({ metadata: { sendStatus: 'failed' } }));
-      return;
+    if (req.method === 'POST' && req.url.endsWith('/messages')) {
+      const message = JSON.parse(requests.at(-1).body);
+      if (message.echoId === 'failed') {
+        res.end(JSON.stringify({ metadata: { sendStatus: 'failed' } }));
+        return;
+      }
+      if (message.mentions?.some(({ uid }) => uid === '456')) {
+        res.statusCode = 503;
+        res.end(JSON.stringify({ code: 'ROSTER_UNAVAILABLE', error: 'Group membership could not be verified' }));
+        return;
+      }
     }
     res.end(JSON.stringify(fixtures[req.url] ?? { ok: true }));
   });
@@ -251,19 +259,30 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   const empty = await call('list_conversation_messages', { conversationId: 'empty', detail: 'summary' });
   assert.deepEqual(empty.structuredContent, { messages: [], total: 0, page: 1, limit: 20, detail: 'summary' });
   assert.equal((await call('list_conversation_messages', { conversationId: 'denied', detail: 'summary' })).isError, true);
-  const result = await call('send_message', { conversationId: 'c', content: '😀 @Lan @Lan', echoId: 'id2', mentions: [{ uid: '123', text: '@Lan', occurrence: 2 }] });
-  assert.equal(result.isError, undefined, JSON.stringify(result));
-  assert.deepEqual(JSON.parse(requests.at(-1).body).mentions, [{ uid: '123', pos: 8, len: 4 }]);
-  const caption = await call('send_attachments', {
-    conversationId: 'c', caption: '@Lan', files: ['sample.png'], mentions: [{ uid: '123', text: '@Lan' }],
+  const sentAt = requests.length;
+  const result = await call('send_message', {
+    conversationId: 'c', content: '😀 @Lan @Lan @All', replyMessageId: 'm2', echoId: 'id2',
+    mentions: [{ uid: '123', text: '@Lan', occurrence: 2 }, { uid: '-1', text: '@All' }],
   });
-  assert.equal(caption.isError, undefined);
-  assert.match(requests.at(-1).body, /"uid":"123","pos":0,"len":4/);
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  const body = JSON.parse(requests.at(-1).body);
+  assert.deepEqual(body.mentions, [{ uid: '123', pos: 8, len: 4 }, { uid: '-1', pos: 13, len: 4 }]);
+  assert.equal(body.replyMessageId, 'm2');
+  const caption = await call('send_attachments', {
+    conversationId: 'c', caption: '😀 @Lan @All', files: ['sample.png'],
+    mentions: [{ uid: '123', text: '@Lan' }, { uid: '-1', text: '@All' }],
+  });
+  assert.equal(caption.isError, undefined, JSON.stringify(caption));
+  assert.match(requests.at(-1).body, /"uid":"123","pos":3,"len":4/);
+  assert.match(requests.at(-1).body, /"uid":"-1","pos":8,"len":4/);
+  assert.ok(requests.slice(sentAt).every(({ url }) => !url.endsWith('/members')));
   assert.equal((await call('send_message', { conversationId: 'c', content: 'test', echoId: 'failed' })).isError, true);
-  assert.equal((await call('send_message', {
+  const unknown = await call('send_message', {
     conversationId: 'c', content: '@Lan', echoId: 'invalid', mentions: [{ uid: '456', text: '@Lan' }],
-  })).isError, true);
-  assert.equal(requests.at(-1).method, 'GET');
+  });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /HTTP 503.*ROSTER_UNAVAILABLE/);
+  assert.equal(requests.at(-1).method, 'POST');
   assert.equal((await call('list_conversation_messages', { conversationId: 'denied' })).isError, true);
   const count = requests.length;
   assert.equal((await call('list_conversation_messages', { conversationId: '..' })).isError, true);
@@ -272,5 +291,15 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   assert.equal((await call('open_direct_conversation', { friendId: 'f', accountId: 'a', zaloUid: '123' })).isError, true);
   assert.equal((await call('create_appointment', { contactId: 'k', appointmentDate: 'tomorrow' })).isError, true);
   assert.equal((await call('update_group_settings', { accountId: 'a', groupId: 'g', settings: { joinAppr: true } })).isError, true);
+  for (const invalidMentions of [
+    [{ uid: '-2', text: '@Lan' }],
+    [{ uid: '123', text: '@Lan', occurrence: 2 }],
+    [{ uid: '123', text: '@Lan' }, { uid: '456', text: '@Lan' }],
+  ]) {
+    assert.equal((await call('send_message', {
+      conversationId: 'c', content: '@Lan', echoId: 'bad-span', mentions: invalidMentions,
+    })).isError, true);
+  }
+  assert.equal((await call('remove_group_members', { accountId: 'a', groupId: 'g', userIds: ['-1'] })).isError, true);
   assert.equal(requests.length, count);
 });

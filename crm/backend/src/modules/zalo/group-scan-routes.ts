@@ -11,7 +11,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { resolveAccount, checkAccess, handleError } from './zalo-route-helpers.js';
 import { enqueueGroupScan } from './group-scan-queue.js';
 
@@ -128,25 +128,23 @@ export async function groupScanRoutes(app: FastifyInstance) {
       const pageNum = Math.max(1, parseInt(page ?? '1', 10) || 1);
       const limitNum = Math.min(200, Math.max(1, parseInt(limit ?? '50', 10) || 50));
 
-      const where: {
-        zaloAccountId: string;
-        groupId: { in: string[] };
-        isFriend?: boolean;
-      } = { zaloAccountId: accountId, groupId: { in: groupIds } };
-      if (isFriend === 'true') where.isFriend = true;
-      else if (isFriend === 'false') where.isFriend = false;
-
-      const [members, total] = await Promise.all([
-        prisma.groupMember.findMany({
-          where,
-          orderBy: { lastSeenAt: 'desc' },
-          skip: (pageNum - 1) * limitNum,
-          take: limitNum,
-        }),
-        prisma.groupMember.count({ where }),
-      ]);
-
-      return { members, total, page: pageNum, limit: limitNum };
+      const orgId = request.user!.orgId;
+      return await tenantTransaction(async tx => {
+        const hidden = await tx.groupRoster.findMany({
+          where: { orgId, zaloAccountId: accountId, groupId: { in: groupIds }, status: { in: ['hidden', 'revoked'] } },
+          select: { groupId: true },
+        });
+        const excluded = new Set(hidden.map(row => row.groupId));
+        const where = {
+          orgId, zaloAccountId: accountId, groupId: { in: groupIds.filter(id => !excluded.has(id)) },
+          leftAt: null, isFriend: isFriend === 'true' ? true : isFriend === 'false' ? false : undefined,
+        };
+        const members = await tx.groupMember.findMany({
+          where, orderBy: { lastSeenAt: 'desc' }, skip: (pageNum - 1) * limitNum, take: limitNum,
+        });
+        const total = await tx.groupMember.count({ where });
+        return { members, total, page: pageNum, limit: limitNum };
+      }, { isolationLevel: 'RepeatableRead' });
     } catch (err) {
       return handleError(reply, err, 'getGroupScanMembers');
     }

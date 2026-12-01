@@ -550,6 +550,12 @@
           @cancel="onCancelReplyEdit"
         />
 
+        <button
+          v-if="conversation.threadType === 'group' && !editingMessage && replyingTo?.senderUid && replyingTo.senderType !== 'self'"
+          type="button" class="text-primary"
+          @click="editorRef?.insertMention(replyingTo.senderUid, replyingTo.senderName || replyingTo.senderUid)"
+        >Tag người gửi</button>
+
         <!-- Compact toolbar — Lucide icons (anh chốt 2026-05-22 — bộ icon đồng bộ line 1.5px) -->
         <div class="input-toolbar-top">
           <!-- Group 1: Media -->
@@ -652,7 +658,6 @@
               :is-group="conversation.threadType === 'group'"
               :account-id="conversation.zaloAccount?.id ?? null"
               :group-id="conversation.externalThreadId ?? null"
-              :members="chatMembers"
               class="input-editor"
               @submit="handleSend"
               @typing="onTypingEvent"
@@ -1234,24 +1239,6 @@ const editorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
 const editorWrapRef = ref<HTMLElement | null>(null); // anchor cho QuickTemplatePopup (Teleport ra body)
 const templatePopupRef = ref<InstanceType<typeof QuickTemplatePopup> | null>(null);
 const currentTypers = computed(() => props.typingUsers || []);
-
-// @mention: danh sách thành viên để tag = người ĐÃ GỬI tin trong hội thoại (uid +
-// tên + avatar). Nguồn này tin cậy (data đã load), KHÔNG phụ thuộc API group-members
-// live (hay 404). Dedup theo uid, bỏ tin của mình (self).
-const chatMembers = computed(() => {
-  const map = new Map<string, { uid: string; name: string; avatar: string | null }>();
-  for (const m of props.messages || []) {
-    const uid = (m as any).senderUid as string | undefined;
-    if (!uid || m.senderType === 'self' || map.has(uid)) continue;
-    const r = (m as any).senderResolved;
-    map.set(uid, {
-      uid,
-      name: r?.senderDisplayName || (m as any).senderName || 'Thành viên',
-      avatar: r?.senderAvatarUrl || groupAvatarStore.get(uid) || null,
-    });
-  }
-  return [...map.values()];
-});
 
 // 2026-05-22 anh chốt Zalo native UX: chỉ tin OUTGOING CUỐI CÙNG mới hiện
 // receipt indicator (delivered/seen). Tin cuối đã seen → ngầm hiểu tin trên cũng seen

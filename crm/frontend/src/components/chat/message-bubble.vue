@@ -568,7 +568,8 @@ function applyMentionsFormat(
     }
     // Mention chunk
     const chunk = raw.substring(m.pos, m.pos + m.len);
-    out += `<span class="mention" data-uid="${m.uid}">${escapeHtml(chunk)}</span>`;
+    const userAttr = /^\d+$/.test(m.uid) ? ` data-uid="${m.uid}"` : '';
+    out += `<span class="mention"${userAttr}>${escapeHtml(chunk)}</span>`;
     cursor = m.pos + m.len;
   }
   // Plain text còn lại
@@ -683,7 +684,8 @@ const messageCaption = computed<string>(() => {
   if (!['image', 'video', 'sticker', 'gif', 'file'].includes(ct)) return '';
   const p = safeParse(props.message.content);
   if (!p) return '';
-  const candidates = [p.title, p.caption, p.description, p.text];
+  if (typeof p.caption === 'string' && p.caption.trim()) return p.caption;
+  const candidates = [p.title, p.description, p.text];
   for (const c of candidates) {
     if (typeof c !== 'string') continue;
     const t = c.trim();
@@ -694,12 +696,13 @@ const messageCaption = computed<string>(() => {
     if (/\.(jpe?g|png|webp|gif|mp4|mov|avi|mkv|webm|pdf|doc|docx|xls|xlsx|zip|rar)$/i.test(t)) continue;
     // Loại bỏ path bắt đầu bằng /
     if (t.startsWith('/')) continue;
-    return t;
+    return c;
   }
   return '';
 });
 
-const formattedCaption = computed(() => highlightText(messageCaption.value));
+const formattedCaption = computed(() => props.message.mentions?.length
+  ? applyMentionsFormat(messageCaption.value, props.message.mentions) : highlightText(messageCaption.value));
 
 // Bug B 2026-06-22: tin gửi thất bại (metadata.sendStatus='failed') → hiện lý do.
 const sendFailReason = computed<string | null>(() => {

@@ -21,6 +21,10 @@ Hệ thống quản lý tập trung nhiều tài khoản Zalo cá nhân trên 1 
 > 📖 Hướng dẫn cài đặt & triển khai đầy đủ: [docs/HUONG-DAN-TRIEN-KHAI-PRODUCTION-COMMUNITY.md](docs/HUONG-DAN-TRIEN-KHAI-PRODUCTION-COMMUNITY.md).
 > 📣 Changelog đầy đủ (mọi phiên bản): [CHANGELOG.md](CHANGELOG.md).
 
+## Tag thành viên nhóm Zalo
+
+Trong hội thoại nhóm, gõ `@` và chọn thành viên theo tên hoặc UID. CRM lưu danh sách theo nick đang gửi và nhóm, kể cả người chưa nhắn. Khi danh sách chưa đầy đủ, ô chọn cho phép thử lại. Khi trả lời có trích dẫn, chọn **Tag người gửi** để thêm mention của người đó. Chọn **@All · Tất cả thành viên** để gọi cả nhóm khi Zalo cho phép. Gõ chữ `@All` đơn thuần sẽ gửi văn bản.
+
 ## Tính năng
 
 ### Mới trong v3.4

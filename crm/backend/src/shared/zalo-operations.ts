@@ -250,6 +250,9 @@ async function exec<T>(opts: ExecOptions, fn: (api: any) => Promise<T>): Promise
   } else {
     logger.error(`[zalo-ops:${accountId}] ${operation} failed:`, lastError);
   }
+  if (operation === 'getGroupInfo' && (lastError?.statusCode === 403 || lastError?.status === 403 || lastError?.code === 403)) {
+    throw new ZaloOpError('Không có quyền xem nhóm.', 'API_ERROR', 403);
+  }
   const zaloCode = lastError?.code; // ZaloApiError exposes .code = Zalo error_code (e.g., 113, 222)
   const msg = lastError?.message || String(lastError);
 
@@ -543,7 +546,7 @@ async function getAllGroups(accountId: string) {
 // KHÔNG phải groupId. Lấy uid từ getGroupInfo().memVerList trước khi gọi.
 async function getGroupMembersInfo(accountId: string, memberIds: string | string[]) {
   return exec({ accountId, category: 'group_read', operation: 'getGroupMembersInfo' },
-    (api) => api.getGroupMembersInfo(memberIds as unknown as string));
+    (api) => api.getGroupMembersInfo(memberIds));
 }
 
 async function getGroupBlockedMembers(accountId: string, groupId: string) {
