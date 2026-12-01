@@ -1,6 +1,6 @@
 /* ════════════════════════════════════════════════════════════════════════
-   HS HOLDING CRM — THEME / DESIGN SYSTEM  (export 2026-06-04)
-   Bộ token + component dùng để code lại TOÀN BỘ giao diện HS Holding CRM.
+   DPLAX CRM — THEME / DESIGN SYSTEM  (export 2026-06-04)
+   Bộ token + component dùng để code lại TOÀN BỘ giao diện DPLAX CRM.
    ────────────────────────────────────────────────────────────────────────
    CÁCH DÙNG (Vue 3 + Vuetify, nhánh private-hs):
    1. Import font brand ở main.ts.
@@ -24,7 +24,7 @@
 
 /* ---------- 1. Tokens ---------- */
 :root {
-  /* Brand — HS Holding (metallic sky-blue on teal-navy) */
+  /* Brand — DPLAX (metallic sky-blue on teal-navy) */
   --brand:        #1786be;   /* primary action */
   --brand-600:    #0f6fa0;   /* hover */
   --brand-700:    #0b5880;   /* active / deep */
@@ -86,7 +86,7 @@
   --font: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --mono: "Roboto Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
-  /* HS Holding teal-navy nav gradient */
+  /* DPLAX teal-navy nav gradient */
   --nav-grad-a: #0e445a;
   --nav-grad-b: #06222f;
   --nav-accent: #5bb8e5;

@@ -57,8 +57,8 @@ describe('GET /api/v1/public/org-branding (public)', () => {
 
   it('trả đúng 5 trường allowlist, không lộ trường khác', async () => {
     prismaMock.organization.findFirst.mockResolvedValue({
-      name: 'HS Holding', logoUrl: '/brand/hs.png',
-      slogan: 'Bền vững', copyright: '© 2026 HS', emailDomain: 'hs.com',
+      name: 'DPLAX', logoUrl: '/brand/custom.png',
+      slogan: 'Bền vững', copyright: '© 2026 DPLAX', emailDomain: 'example.com',
     });
     const res = await buildApp().inject({ method: 'GET', url: PUB });
     expect(res.statusCode).toBe(200);
@@ -75,7 +75,7 @@ describe('GET /api/v1/public/org-branding (public)', () => {
 
   it('chạy KHÔNG cần auth header', async () => {
     prismaMock.organization.findFirst.mockResolvedValue({
-      name: 'HS', logoUrl: null, slogan: null, copyright: null, emailDomain: null,
+      name: 'DPLAX', logoUrl: null, slogan: null, copyright: null, emailDomain: null,
     });
     const res = await buildApp().inject({ method: 'GET', url: PUB }); // không Authorization
     expect(res.statusCode).toBe(200);
@@ -86,7 +86,8 @@ describe('GET /api/v1/public/org-branding (public)', () => {
     const res = await buildApp().inject({ method: 'GET', url: PUB });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.name).toBe('HS Holding');
+    expect(body.name).toBe('DPLAX');
+    expect(body.copyright).toBe(`© ${new Date().getFullYear()} DPLAX`);
     expect(body.logoUrl).toBeNull();
     expect(body.emailDomain).toBeNull();
   });
@@ -107,7 +108,7 @@ describe('GET /api/v1/public/org-branding (public)', () => {
     prismaMock.organization.findFirst.mockRejectedValue(new Error('db down'));
     const res = await buildApp().inject({ method: 'GET', url: PUB });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body).name).toBe('HS Holding');
+    expect(JSON.parse(res.body).name).toBe('DPLAX');
   });
 
   it('set Cache-Control 60s', async () => {
@@ -118,7 +119,7 @@ describe('GET /api/v1/public/org-branding (public)', () => {
 
   it('cache RAM — gọi 2 lần chỉ query DB 1 lần (chống DB amplifier #8)', async () => {
     prismaMock.organization.findFirst.mockResolvedValue({
-      name: 'HS', logoUrl: null, slogan: null, copyright: null, emailDomain: null,
+      name: 'DPLAX', logoUrl: null, slogan: null, copyright: null, emailDomain: null,
     });
     const app = buildApp();
     await app.inject({ method: 'GET', url: PUB });
@@ -133,17 +134,17 @@ describe('PUT /api/v1/organization (branding)', () => {
 
   it('lưu 4 trường branding', async () => {
     prismaMock.organization.update.mockResolvedValue({
-      id: 'org-1', name: 'HS', timezone: '+07:00',
-      logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'hs.com',
+      id: 'org-1', name: 'DPLAX', timezone: '+07:00',
+      logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'example.com',
     });
     const res = await buildApp().inject({
       method: 'PUT', url: PUT,
-      payload: { logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'HS.com' },
+      payload: { logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'EXAMPLE.com' },
     });
     expect(res.statusCode).toBe(200);
     const data = prismaMock.organization.update.mock.calls[0][0].data;
     expect(data).toMatchObject({
-      logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'hs.com', // lowercased
+      logoUrl: '/brand/x.png', slogan: 'S', copyright: 'C', emailDomain: 'example.com', // lowercased
     });
   });
 
@@ -194,7 +195,7 @@ describe('PUT /api/v1/organization (branding)', () => {
 
   it('validation — logoUrl http://localhost (kho media nội bộ) → OK', async () => {
     prismaMock.organization.update.mockResolvedValue({
-      id: 'org-1', name: 'HS', timezone: '+07:00',
+      id: 'org-1', name: 'DPLAX', timezone: '+07:00',
       logoUrl: 'http://localhost:9100/zalocrm-attachments/media/x.webp',
       slogan: null, copyright: null, emailDomain: null,
     });
@@ -209,7 +210,7 @@ describe('PUT /api/v1/organization (branding)', () => {
 
   it('chuỗi rỗng → xóa (null)', async () => {
     prismaMock.organization.update.mockResolvedValue({
-      id: 'org-1', name: 'HS', timezone: '+07:00',
+      id: 'org-1', name: 'DPLAX', timezone: '+07:00',
       logoUrl: null, slogan: null, copyright: null, emailDomain: null,
     });
     const res = await buildApp().inject({

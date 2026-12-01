@@ -2,7 +2,7 @@
   <v-app :theme="vuetifyThemeName">
     <OfflineIndicator />
 
-    <!-- Slim mobile app bar (HS Holding / Chatwoot unified shell) -->
+    <!-- Slim mobile app bar (DPLAX / Chatwoot unified shell) -->
     <v-app-bar density="compact" flat class="mobile-app-bar is-hs-shell">
       <div class="d-flex align-center ml-3" style="gap: 8px;">
         <div class="mobile-brand-mark">

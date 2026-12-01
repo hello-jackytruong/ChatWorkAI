@@ -114,7 +114,7 @@ function buildPromptMessage(a: ApptForZalo, reminderNo: number, link: string): s
     '',
     'Lịch hẹn đã diễn ra chưa? Bấm để cập nhật (Hoàn thành / Huỷ):',
     link,
-    '🔒 Link nội bộ HS — an toàn 100%.',
+    '🔒 Link nội bộ DPLAX — an toàn 100%.',
   );
   return lines.join('\n');
 }

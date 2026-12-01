@@ -1,5 +1,5 @@
 <template>
-  <!-- 2026-06-09 (anh chốt): login 2 cột — banner thương hiệu HS Holding trái + form phải.
+  <!-- 2026-06-09 (anh chốt): login 2 cột — banner thương hiệu DPLAX trái + form phải.
        Bỏ container 450px cũ, để LoginView tự dựng 2 cột full màn. -->
   <v-app :theme="vuetifyThemeName" class="auth-shell">
     <v-main class="d-flex align-center justify-center" style="min-height: 100vh;">
@@ -15,7 +15,7 @@ const { vuetifyThemeName } = useAppTheme();
 </script>
 
 <style scoped>
-/* Nền tổng teal-navy nhạt — đồng bộ thương hiệu HS Holding */
+/* Nền tổng teal-navy nhạt — đồng bộ thương hiệu DPLAX */
 .auth-shell {
   background: linear-gradient(135deg, #e8eef1 0%, #d3dde2 100%);
 }

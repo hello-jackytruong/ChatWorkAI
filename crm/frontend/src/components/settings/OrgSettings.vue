@@ -74,7 +74,7 @@
             <v-text-field
               v-model="logoUrl"
               label="Logo (đường dẫn ảnh)"
-              placeholder="/brand/hs-monogram.png hoặc https://..."
+              placeholder="/brand/zalocrm-logo.png hoặc https://..."
               :disabled="!authStore.isOwner || saving"
               variant="outlined"
               density="compact"
@@ -105,7 +105,7 @@
           <v-text-field
             v-model="copyright"
             label="Copyright"
-            placeholder="© 2026 HS Holding"
+            placeholder="© 2026 DPLAX"
             :disabled="!authStore.isOwner || saving"
             variant="outlined"
             class="mb-3"
@@ -131,7 +131,7 @@
       <div class="text-subtitle-2 mb-2">Xem trước trang đăng nhập</div>
       <LoginPreview inert
         :logo-url="logoUrl"
-        :name="orgName || 'HS Holding'"
+        :name="orgName || 'DPLAX'"
         :slogan="slogan"
         :copyright="copyright"
         :email-placeholder="previewEmailPlaceholder"
@@ -336,7 +336,7 @@ watch(logoUrl, () => { logoBroken.value = false; });
 // Placeholder email cho preview — khớp logic LoginView (#3: kèm SĐT mẫu).
 const previewEmailPlaceholder = computed(() => {
   const d = emailDomain.value.trim();
-  return d ? `user@${d} hoặc ${SAMPLE_PHONE}` : `admin@hs.com hoặc ${SAMPLE_PHONE}`;
+  return d ? `user@${d} hoặc ${SAMPLE_PHONE}` : `user@example.com hoặc ${SAMPLE_PHONE}`;
 });
 
 async function fetchOrg() {

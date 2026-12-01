@@ -1,4 +1,4 @@
-/* Standardized UI/UX tokens & primitives (Chatwoot-inspired, HS Holding palette).
+/* Standardized UI/UX tokens & primitives (Chatwoot-inspired, DPLAX palette).
    Used initially by Chat, Contacts, and OrgProfile to establish an app-wide standard. */
 .crm-pilot {
   --pilot-accent: var(--brand, #1786be);

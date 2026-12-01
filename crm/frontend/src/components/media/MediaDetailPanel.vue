@@ -69,7 +69,7 @@
 
       <!-- Watermark (chỉ ảnh) — hiện luôn. -->
       <div v-if="asset.kind === 'image'" class="fld">
-        <label>Đóng dấu logo HS (Watermark)</label>
+        <label>Đóng dấu logo ZaloCRM (Watermark)</label>
         <label class="wm-toggle">
           <input type="checkbox" :checked="wmEnabled" :disabled="wmLoading" @change="onToggleWatermark" />
           <span>{{ wmEnabled ? 'Đang BẬT — gửi kèm logo' : 'Đang TẮT — gửi ảnh gốc' }}</span>
@@ -302,7 +302,7 @@ async function regenWatermark() {
       watermarkEnabled: true, watermarkPosition: wmPosition.value,
       watermarkOpacity: wmOpacity.value, watermarkUrl: res.url,
     } as any);
-    toast.success('Đã cập nhật bản có logo HS');
+    toast.success('Đã cập nhật bản có logo ZaloCRM');
   } catch (e: any) {
     toast.warning(e?.response?.data?.error || 'Không tạo được watermark');
   } finally {
