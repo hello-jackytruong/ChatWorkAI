@@ -164,9 +164,11 @@ Dùng chung file mẫu với production. Tạo `.env.dev` với quyền chỉ ch
 docker compose --env-file .env.dev -f docker-compose.dev.yml up -d --build --wait
 ```
 
-Development mặc định phục vụ tại [http://localhost:3080](http://localhost:3080). Compose chạy Prisma migration trước app. Đặt `APP_URL` trong file env riêng khi dùng HTTPS. Cùng một cổng ứng dụng phục vụ CRM và các đường dẫn OAuth/MCP khi tính năng được bật. [Cấu hình MCP](mcp/README.md#https-và-oauth-nội-bộ)
+Mở [http://localhost:5173](http://localhost:5173) để phát triển giao diện với Vite HMR. Vite chuyển tiếp API, file upload và Socket.IO tới backend. Backend tự khởi động lại khi sửa mã trong `backend/src`. Compose chạy Prisma migration trước app khi khởi động stack.
 
-Ở production, dùng `.env` với `docker-compose.yml`. Cả hai chế độ dùng chung image ứng dụng. `APP_PORT` đổi cổng trên host, `DB_USER` và `DB_NAME` mặc định là `crmuser` và `zalocrm`. Đặt `COMPOSE_DATABASE_URL` nếu cần chỉ định DSN riêng. Mã hoá ký tự đặc biệt trong thông tin đăng nhập theo chuẩn URL.
+Cổng [http://localhost:3080](http://localhost:3080) phục vụ API, OAuth/MCP và giao diện đã build trong image để kiểm tra qua tunnel. Đặt `APP_URL` trong file env riêng khi dùng HTTPS. Khi đổi dependency, cấu hình build, Prisma schema hoặc cần xem giao diện mới qua cổng 3080, chạy lại lệnh `up -d --build --wait` phía trên. [Cấu hình MCP](mcp/README.md#https-và-oauth-nội-bộ)
+
+Ở production, dùng `.env` với `docker-compose.yml`. Cả hai chế độ dùng chung image ứng dụng. `APP_PORT` đổi cổng backend trên host, `DEV_FRONTEND_PORT` đổi cổng Vite local, `DB_USER` và `DB_NAME` mặc định là `crmuser` và `zalocrm`. Đặt `COMPOSE_DATABASE_URL` nếu cần chỉ định DSN riêng. Mã hoá ký tự đặc biệt trong thông tin đăng nhập theo chuẩn URL.
 
 ### Tạo secret keys
 ```bash

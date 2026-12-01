@@ -11,6 +11,8 @@ const eeDir = existsSync(fileURLToPath(new URL('./src/_ee', import.meta.url)))
   ? './src/_ee'
   : './src/_ee-stubs';
 
+const apiTarget = process.env.CRM_DEV_API_TARGET || 'http://localhost:3000';
+
 export default defineConfig({
   plugins: [
     vue(),
@@ -25,9 +27,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:3000',
+      '/api': apiTarget,
+      '/files': apiTarget,
+      '/health': apiTarget,
       '/socket.io': {
-        target: 'http://localhost:3000',
+        target: apiTarget,
         ws: true,
       },
     },

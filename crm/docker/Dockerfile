@@ -1,9 +1,11 @@
 # ── Stage 1: Build frontend ──────────────────────────────────────────────────
-FROM node:22-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-source
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --legacy-peer-deps
 COPY frontend/ ./
+
+FROM frontend-source AS frontend-builder
 RUN npm run build
 
 # ── Stage 2: Build backend ───────────────────────────────────────────────────

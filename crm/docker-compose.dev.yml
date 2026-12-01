@@ -15,9 +15,12 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+    command: ["./node_modules/.bin/tsx", "watch", "--clear-screen=false", "src/app.ts"]
     ports:
       - "${APP_BIND_ADDR:-127.0.0.1}:${APP_PORT:-3080}:${PORT:-3000}"
     volumes:
+      - ./backend/src:/app/src:ro
+      - ./backend/tsconfig.json:/app/tsconfig.json:ro
       - ${DEV_MEDIA_DATA:-file_storage_dev}:/var/lib/zalo-crm/files
     depends_on:
       migrate:
@@ -30,6 +33,31 @@ services:
       timeout: 3s
       retries: 6
       start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: frontend-source
+    init: true
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--strictPort"]
+    environment:
+      CRM_DEV_API_TARGET: http://app:${PORT:-3000}
+    ports:
+      - "127.0.0.1:${DEV_FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend/src:/app/frontend/src:ro
+      - ./frontend/public:/app/frontend/public:ro
+      - ./frontend/index.html:/app/frontend/index.html:ro
+      - ./frontend/vite.config.ts:/app/frontend/vite.config.ts:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
 
   migrate:
     <<: *app
