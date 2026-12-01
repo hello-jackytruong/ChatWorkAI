@@ -7,9 +7,11 @@
  * tái dùng đúng đường media đã được chứng minh: tải URL về tmp rồi đưa LOCAL PATH cho
  * zca-js (api.sendMessage attachments cần path, KHÔNG nhận URL).
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { uploadBuffer } from '../../shared/storage/minio-client.js';
+import type { MediaOwner } from '../../shared/storage/media-owner.js';
 import { config } from '../../config/index.js';
 
 /** Extract zaloMsgId từ nhiều shape trả về của zca-js (text/media/forward). */
@@ -117,36 +119,82 @@ function isForwardMediaUrl(url: string): boolean {
   }
 }
 
-/**
- * Tải 1 URL media về file tmp, trả { path, cleanup }. Thử lần lượt các URL ứng viên.
- * Gọi cleanup() trong finally để xoá thư mục tmp sau khi gửi xong.
- */
-export async function downloadMediaToTemp(
-  media: { url: string; filename?: string },
-  contentType: string,
-  options: { trustedForwardSources?: boolean } = {},
-): Promise<{ path: string; cleanup: () => Promise<void> }> {
-  let lastError: unknown;
-  const urls = candidateDownloadUrls(media.url);
-  const sources = options.trustedForwardSources ? urls.filter(isForwardMediaUrl) : urls;
+type DownloadedMedia = { buffer: Buffer; mimeType: string; url: string };
+type MediaReference = { url: string; filename?: string; mimeType?: string };
+
+async function fetchMedia(url: string, trustedForwardSources = false): Promise<DownloadedMedia> {
+  const candidates = candidateDownloadUrls(url);
+  const sources = trustedForwardSources ? candidates.filter(isForwardMediaUrl) : candidates;
   if (!sources.length) throw new Error('Forwarded media must come from Zalo or CRM storage.');
-  for (const url of sources) {
+  let lastError: unknown;
+  for (const source of sources) {
     try {
-      const response = await fetch(url, {
+      const response = await fetch(source, {
         signal: AbortSignal.timeout(30_000),
-        ...(options.trustedForwardSources ? { redirect: 'error' as const } : {}),
+        ...(trustedForwardSources ? { redirect: 'error' as const } : {}),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length === 0) throw new Error('empty response');
-
-      const dir = await mkdtemp(path.join(tmpdir(), 'zalocrm-forward-'));
-      const filePath = path.join(dir, filenameFromUrl(url, contentType, media.filename));
-      await writeFile(filePath, buffer);
-      return { path: filePath, cleanup: () => rm(dir, { recursive: true, force: true }) };
+      if (!buffer.length) throw new Error('empty response');
+      return { buffer, mimeType: response.headers.get('content-type')?.split(';')[0] || 'application/octet-stream', url: source };
     } catch (err) {
       lastError = err;
     }
   }
   throw new Error(`Không tải được file media để gửi: ${(lastError as Error)?.message ?? String(lastError)}`);
+}
+
+async function writeTempMedia(media: DownloadedMedia, filename: string) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'zalocrm-forward-'));
+  const filePath = path.join(dir, filename);
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  try {
+    await writeFile(filePath, media.buffer);
+    return { path: filePath, mimeType: media.mimeType, cleanup };
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+}
+
+export async function downloadMediaToTemp(
+  media: MediaReference, kind: string, options: { trustedForwardSources?: boolean } = {},
+) {
+  const downloaded = await fetchMedia(media.url, options.trustedForwardSources);
+  return writeTempMedia(downloaded, filenameFromUrl(downloaded.url, kind, media.filename));
+}
+
+// URLs in blocks and forwards can serve arbitrary documents. Allow ordinary media
+// and office/archive suffixes in the public copy; keep the SDK's original send name.
+function archiveForChat(owner: MediaOwner, bytes: Buffer, mime: string, name: string) {
+  const safeSuffix = /\.(?:jpe?g|png|gif|webp|mp[34]|m4[av]|mov|webm|ogg|wav|aac|pdf|docx?|xlsx?|pptx?|csv|txt|zip|gz|rar|tar|7z)$/i.test(name);
+  const inlineMedia = /^(?:image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|quicktime|webm)|audio\/(?:mpeg|mp4|ogg|aac|wav)|application\/pdf)$/.test(mime);
+  return uploadBuffer(owner, bytes, inlineMedia ? mime : 'application/octet-stream', safeSuffix ? name : 'file.bin');
+}
+
+/** A multi-target forward reuses one temporary file for every recipient. */
+export async function archiveDownloadedMedia(
+  file: { path: string; mimeType: string }, owner: MediaOwner, mimeType?: string,
+) {
+  return archiveForChat(owner, await readFile(file.path), mimeType || file.mimeType, path.basename(file.path));
+}
+
+/** Store the sent bytes under the destination owner before dispatching to Zalo. */
+export async function downloadChatMedia(media: MediaReference, kind: string, owner: MediaOwner) {
+  const downloaded = await fetchMedia(media.url);
+  const name = filenameFromUrl(downloaded.url, kind, media.filename);
+  const stored = await archiveForChat(owner, downloaded.buffer, media.mimeType || downloaded.mimeType, name);
+  return { ...await writeTempMedia(downloaded, name), stored };
+}
+
+/** A missing or expired preview must still allow the client to play the video. */
+export async function archiveVideoThumbnail(url: unknown, owner: MediaOwner): Promise<string | undefined> {
+  if (typeof url !== 'string' || !isForwardMediaUrl(url)) return;
+  try {
+    const media = await fetchMedia(url, true);
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(media.mimeType)) return;
+    return (await uploadBuffer(owner, media.buffer, media.mimeType)).url;
+  } catch {
+    return undefined;
+  }
 }

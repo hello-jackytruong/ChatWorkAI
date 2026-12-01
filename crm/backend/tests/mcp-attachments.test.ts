@@ -7,10 +7,11 @@ const mocks = vi.hoisted(() => ({
   createMediaMessage: vi.fn().mockResolvedValue({ id: 'crm-message' }),
   sendNativeVideo: vi.fn().mockResolvedValue({ msgId: 123 }),
   sendFile: vi.fn(),
+  uploadBuffer: vi.fn().mockResolvedValue({ url: 'https://example.test/a', size: 3 }),
 }));
 vi.mock('../src/shared/database/prisma-client.js', () => ({
   prisma: { conversation: {
-    findFirst: async () => ({ threadType: 'group', externalThreadId: 'thread', zaloAccountId: 'nick', zaloAccount: {} }),
+    findFirst: async () => ({ id: 'c', orgId: 'org', threadType: 'group', externalThreadId: 'thread', zaloAccountId: 'nick', zaloAccount: {} }),
     update: vi.fn(),
   } },
 }));
@@ -25,7 +26,7 @@ vi.mock('../src/modules/zalo/zalo-rate-limiter.js', () => ({
   zaloRateLimiter: { checkLimits: async () => ({ allowed: true }), recordSend: vi.fn() },
 }));
 vi.mock('../src/shared/storage/minio-client.js', () => ({
-  uploadBuffer: async () => ({ url: 'https://example.test/a', size: 3 }),
+  uploadBuffer: mocks.uploadBuffer,
 }));
 vi.mock('../src/modules/media/media-service.js', () => ({
   compressImage: async (buffer: Buffer, mimeType: string) => ({ buffer, mimeType }),
@@ -67,6 +68,7 @@ it('passes group image mentions to Zalo and stores the SDK attachment ID', async
   const mentions = [{ uid: '1234567', pos: 0, len: 4 }];
   const response = await upload('photo.png', 'image/png', mentions);
   expect(response.statusCode).toBe(200);
+  expect(mocks.uploadBuffer).toHaveBeenCalledWith({ orgId: 'org', kind: 'groups', id: 'thread' }, Buffer.from('abc'), 'image/png', 'photo.png');
   expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ msg: '@Lan', mentions }), 'thread', 1);
   expect(mocks.createMediaMessage).toHaveBeenCalledWith(expect.objectContaining({ zaloMsgId: '123' }));
 });

@@ -151,7 +151,7 @@ async function refreshAccountGroups(
     const groupId = g.externalThreadId!;
     try {
       // Core dùng chung với path tức thì (group-info-refresh): getGroupInfo + mirror + diff.
-      const updates = await buildGroupUpdates(accountId, groupId, g);
+      const updates = await buildGroupUpdates(orgId, accountId, groupId, g);
       if (updates) {
         await withTenant(orgId, () =>
           prisma.conversation.update({ where: { id: g.id }, data: updates }),

@@ -9,33 +9,42 @@
  *  ở đây test thuần logic dedup + nén để chạy nhanh ở mọi máy/CI.)
  */
 import { describe, it, expect } from 'vitest';
-import { createHash } from 'node:crypto';
+import { config } from '../src/config/index.js';
+import { keyFromPublicUrl } from '../src/shared/storage/minio-client.js';
+import { conversationOwner, libraryOwner, newMediaKey } from '../src/shared/storage/media-owner.js';
 import sharp from 'sharp';
 import { compressImage, resolveSavedVisibility } from '../src/modules/media/media-service.js';
 
-// Helper: dựng lại cách uploadBuffer tính key (media/{sha256}{ext}) để assert dedup.
-function deriveKey(buf: Buffer, ext: string): string {
-  const hash = createHash('sha256').update(buf).digest('hex');
-  return `media/${hash}${ext}`;
-}
+describe('media owner folders', () => {
+  const dm = { id: 'conv', orgId: 'org', contactId: 'contact', threadType: 'user', externalThreadId: 'thread' };
+  const hash = 'b'.repeat(64);
+  const key = (owner: Parameters<typeof newMediaKey>[0]) =>
+    newMediaKey(owner, hash, 'image/webp', 'original.png', new Date('2026-02-01T00:00:00Z'));
 
-describe('media dedup — content-hash key', () => {
-  it('cùng bytes → cùng key (1 object, dedup)', () => {
-    const a = Buffer.from('bảng giá EGV nội dung ảnh');
-    const b = Buffer.from('bảng giá EGV nội dung ảnh');
-    expect(deriveKey(a, '.jpg')).toBe(deriveKey(b, '.jpg'));
+  it('routes both chat directions to the contact, groups to the group, and unlinked chats to the conversation', () => {
+    expect(key(conversationOwner(dm))).toBe(`media/org/contacts/contact/2026/02/${hash}.webp`);
+    expect(key(conversationOwner({ ...dm, threadType: 'group' }))).toContain('/groups/thread/');
+    expect(key(conversationOwner({ ...dm, contactId: null }))).toContain('/conversations/conv/');
   });
 
-  it('khác bytes → khác key (không dedup nhầm)', () => {
-    const a = Buffer.from('ảnh 1');
-    const b = Buffer.from('ảnh 2');
-    expect(deriveKey(a, '.jpg')).not.toBe(deriveKey(b, '.jpg'));
+  it('reads new and legacy URLs even when a nested folder matches the bucket name', () => {
+    const nested = `media/${config.s3Bucket}/contacts/contact/2026/02/${hash}.pdf`;
+    expect(keyFromPublicUrl(`${config.s3PublicUrl}/${nested}?download=1`)).toBe(nested);
+    const flat = `media/${hash}.pdf`;
+    expect(keyFromPublicUrl(`${config.localPublicUrl}/${flat}`)).toBe(flat);
+    expect(keyFromPublicUrl(`${config.s3PublicUrl}/${config.s3Bucket}/${flat}`)).toBe(flat);
+    expect(keyFromPublicUrl(`https://legacy.example/${config.s3Bucket}/2026-01-01/file.pdf`)).toBe('2026-01-01/file.pdf');
   });
 
-  it('key luôn nằm dưới prefix media/', () => {
-    const k = deriveKey(Buffer.from('x'), '.png');
-    expect(k.startsWith('media/')).toBe(true);
-    expect(k.endsWith('.png')).toBe(true);
+  it('separates personal and organization assets', () => {
+    expect(key(libraryOwner('org', 'user'))).toContain('/users/user/');
+    expect(key(libraryOwner('org', null))).toContain('/org/shared/');
+  });
+
+  it('rejects invalid path segments and omits unsafe filename suffixes', () => {
+    expect(() => key(libraryOwner('a/b', null))).toThrow();
+    expect(() => key(libraryOwner('org', '..'))).toThrow();
+    expect(newMediaKey(libraryOwner('org', null), hash, 'application/octet-stream', 'f.a?b')).toMatch(new RegExp(hash + '$'));
   });
 });
 

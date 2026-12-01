@@ -8,6 +8,8 @@ import { mockUser, mockPrisma, mockZaloOps, mockEventBuffer, mockIO } from './te
 
 // ── Hoisted mock state ────────────────────────────────────────────────────────
 const prismaMock = { ...mockPrisma(), user: { findUnique: vi.fn().mockResolvedValue({ fullName: 'Staff' }) } };
+const storeMedia = vi.fn().mockResolvedValue({ url: 'https://storage.example/target', size: 3 });
+vi.mock('../src/shared/storage/minio-client.js', () => ({ uploadBuffer: storeMedia }));
 const zaloOpsMock = mockZaloOps();
 const eventBufferMock = mockEventBuffer();
 
@@ -222,7 +224,7 @@ describe('POST /api/v1/conversations/:id/messages/:msgId/edit', () => {
 // ── Forward ───────────────────────────────────────────────────────────────────
 describe('POST /api/v1/conversations/:id/forward', () => {
   it('happy path — forwards to each target conversation', async () => {
-    const target = { ...CONV, id: 'conv-2', zaloAccount: ACCOUNT };
+    const target = { ...CONV, id: 'conv-2', contactId: 'target-contact', zaloAccount: ACCOUNT };
     prismaMock.conversation.findFirst.mockResolvedValueOnce(CONV);
     prismaMock.conversation.findMany.mockResolvedValue([target]);
     const app = buildApp();
@@ -277,6 +279,7 @@ describe('POST /api/v1/conversations/:id/forward', () => {
   it('forwards image messages by resending the media file to targets', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
+      headers: new Headers({ 'content-type': 'image/jpeg' }),
       arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -287,11 +290,11 @@ describe('POST /api/v1/conversations/:id/forward', () => {
       senderUid: 'customer-1',
       senderType: 'contact',
       repliedByUserId: null,
-      content: JSON.stringify({ href: 'http://localhost:9000/zalocrm-attachments/2026-05-25/image.jpg', thumb: 'http://localhost:9000/zalocrm-attachments/2026-05-25/image.jpg' }),
+      content: JSON.stringify({ caption: 'Forwarded caption', href: 'http://localhost:9000/zalocrm-attachments/2026-05-25/image.jpg', thumb: 'http://localhost:9000/zalocrm-attachments/2026-05-25/image.jpg' }),
       contentType: 'image',
       sentAt: new Date('2026-05-25T00:00:00.000Z'),
     });
-    const target = { ...CONV, id: 'conv-2', zaloAccount: ACCOUNT };
+    const target = { ...CONV, id: 'conv-2', contactId: 'target-contact', zaloAccount: ACCOUNT };
     prismaMock.conversation.findFirst.mockResolvedValueOnce(CONV);
     prismaMock.conversation.findMany.mockResolvedValue([target]);
 
@@ -305,10 +308,14 @@ describe('POST /api/v1/conversations/:id/forward', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true, forwarded: 1, failed: 0 });
     expect(fetchMock).toHaveBeenCalled();
+    expect(storeMedia).toHaveBeenCalledWith({ orgId: 'org-1', kind: 'contacts', id: 'target-contact' },
+      Buffer.from([1, 2, 3]), 'image/jpeg', 'image.jpg');
     expect(zaloOpsMock.sendFile).toHaveBeenCalledWith('za-1', 'ext-1', 0, [expect.stringContaining('image.jpg')], expect.anything());
     expect(prismaMock.message.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ conversationId: 'conv-2', contentType: 'image', senderType: 'self' }),
+      data: expect.objectContaining({ conversationId: 'conv-2', content: expect.stringContaining('https://storage.example/target'), contentType: 'image', senderType: 'self' }),
     }));
+    const forwarded = JSON.parse(prismaMock.message.create.mock.calls.at(-1)![0].data.content);
+    expect(forwarded).toMatchObject({ href: 'https://storage.example/target', thumb: 'https://storage.example/target', caption: 'Forwarded caption' });
     vi.unstubAllGlobals();
   });
 

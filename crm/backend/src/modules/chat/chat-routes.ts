@@ -26,7 +26,8 @@ import { getUserFullName } from './chat-helpers.js';
 // 2026-06-07 — Gửi Khối Marketing thẳng vào hội thoại (cột 4 tab Automation).
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { sendNativeVideo } from '../../shared/video-processor.js';
-import { downloadMediaToTemp, extractZaloMsgId } from './chat-media-helpers.js';
+import { conversationOwner } from '../../shared/storage/media-owner.js';
+import { archiveVideoThumbnail, downloadChatMedia, extractZaloMsgId } from './chat-media-helpers.js';
 import { resolveBlockContent } from '../../shared/ee-registry/automation.js';
 import { renderTemplate, renderTemplateDetailed, shiftStylesForRender } from '../../shared/ee-registry/automation.js';
 // GĐ Block-media (2026-06-13): D4 vá tên file dùng chung; D3 bump usageCount khi gửi media qua Block.
@@ -1952,6 +1953,8 @@ export async function chatRoutes(app: FastifyInstance) {
       return { ok: true, sentCount: resolved.length, totalMessages: resolved.length, partial: false, errors: [], stub: true };
     }
 
+    const mediaOwner = conversationOwner(conversation);
+
     // Render caption media (có thể chứa {name}) — helper nhỏ.
     const renderCaption = (cap?: string) =>
       cap && contactId ? renderTemplate(cap, contactId, zaloAccountId) : Promise.resolve(cap ?? '');
@@ -2000,12 +2003,12 @@ export async function chatRoutes(app: FastifyInstance) {
           });
         } else if (m.messageType === 'image') {
           const caption = await renderCaption(m.payload.caption);
-          const dl = await downloadMediaToTemp({ url: m.payload.url }, 'image');
+          const dl = await downloadChatMedia({ url: m.payload.url }, 'image', mediaOwner);
           cleanups.push(dl.cleanup);
           const sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
           toPersist.push({
             sdkResult,
-            content: JSON.stringify({ href: m.payload.url, thumb: m.payload.url, size: 0 }),
+            content: JSON.stringify({ href: dl.stored.url, thumb: dl.stored.url, size: dl.stored.size }),
             contentType: 'image',
           });
         } else if (m.messageType === 'album') {
@@ -2016,10 +2019,12 @@ export async function chatRoutes(app: FastifyInstance) {
             logger.warn(`[send-block] album ${m.payload.items.length} ảnh > 12 — chỉ gửi 12 ảnh đầu (giới hạn SDK).`);
           }
           const paths: string[] = [];
+          const stored = [];
           for (const it of allItems) {
-            const dl = await downloadMediaToTemp({ url: it.url }, 'image');
+            const dl = await downloadChatMedia({ url: it.url }, 'image', mediaOwner);
             cleanups.push(dl.cleanup);
             paths.push(dl.path);
+            stored.push(dl.stored);
           }
           const albumCaption = await renderCaption(allItems[0]?.caption);
           const sdkResult = await zaloOps.sendImage(zaloAccountId, threadId, threadType, paths, io, albumCaption);
@@ -2027,18 +2032,19 @@ export async function chatRoutes(app: FastifyInstance) {
           // albumKey/albumIndex/albumTotal để message-bubble GOM lại thành 1 album (MessageThread:2302).
           // sdkResult gắn ảnh đầu (lấy zaloMsgId), ảnh sau để trống id.
           const albumKey = randomUUID();
-          allItems.forEach((it, k) => {
+          stored.forEach((it, k) => {
             toPersist.push({
               sdkResult: k === 0 ? sdkResult : {},
-              content: JSON.stringify({ href: it.url, thumb: it.url, size: 0 }),
+              content: JSON.stringify({ href: it.url, thumb: it.url, size: it.size }),
               contentType: 'image',
               albumKey, albumIndex: k, albumTotal: allItems.length,
             });
           });
         } else if (m.messageType === 'video') {
           const caption = await renderCaption(m.payload.caption);
-          const dl = await downloadMediaToTemp({ url: m.payload.url }, 'video');
+          const dl = await downloadChatMedia({ url: m.payload.url }, 'video', mediaOwner);
           cleanups.push(dl.cleanup);
+          const thumb = await archiveVideoThumbnail(m.payload.thumbnailUrl, mediaOwner);
           let sdkResult: unknown;
           try {
             sdkResult = await sendNativeVideo({ api: instance.api as any, threadId, threadType, videoPath: dl.path });
@@ -2046,10 +2052,9 @@ export async function chatRoutes(app: FastifyInstance) {
             logger.warn('[send-block] native video lỗi, fallback sendFile:', vErr);
             sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
           }
-          const thumb = m.payload.thumbnailUrl ?? m.payload.url;
           toPersist.push({
             sdkResult,
-            content: JSON.stringify({ href: m.payload.url, thumb, thumbUrl: thumb, thumbnail: thumb, size: 0 }),
+            content: JSON.stringify({ href: dl.stored.url, thumb, thumbUrl: thumb, thumbnail: thumb, size: dl.stored.size }),
             contentType: 'video',
           });
         } else if (m.messageType === 'file') {
@@ -2061,14 +2066,14 @@ export async function chatRoutes(app: FastifyInstance) {
             { name: meta.name, originalFilename: meta.name || null },
             { mimeType: meta.mime, publicUrl: m.payload.url },
           );
-          const dl = await downloadMediaToTemp({ url: m.payload.url, filename: sendName }, 'file');
+          const dl = await downloadChatMedia({ url: m.payload.url, filename: sendName, mimeType: meta.mime }, 'file', mediaOwner);
           cleanups.push(dl.cleanup);
           const sdkResult = await zaloOps.sendFile(zaloAccountId, threadId, threadType, [dl.path], io, caption);
           toPersist.push({
             sdkResult,
             // name+mime+size đủ → CRM message-bubble getFileInfo hiện file-card (không rơi về '🔗 url').
             // mime trống → ép octet-stream (vẫn !=rỗng + !image → getFileInfo nhận).
-            content: JSON.stringify({ href: m.payload.url, name: sendName, size: meta.size || 0, mime: meta.mime || 'application/octet-stream' }),
+            content: JSON.stringify({ href: dl.stored.url, name: sendName, size: dl.stored.size, mime: meta.mime || 'application/octet-stream' }),
             contentType: 'file',
           });
         } else {

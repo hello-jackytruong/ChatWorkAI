@@ -537,7 +537,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
             if (buf.length > 5 * 1024 * 1024) {
               return reply.status(413).send({ error: 'Ảnh quá 5MB' });
             }
-            const result = await uploadBuffer(buf, part.mimetype, part.filename);
+            const result = await uploadBuffer({ orgId: currentUser.orgId, kind: 'shared' }, buf, part.mimetype, part.filename);
             await prisma.organization.update({
               where: { id: currentUser.orgId },
               data: { welcomeImageUrl: result.url },

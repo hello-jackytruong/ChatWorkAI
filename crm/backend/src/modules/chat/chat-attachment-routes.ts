@@ -17,6 +17,7 @@ import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { generateThumbnail, sendNativeVideo } from '../../shared/video-processor.js';
+import { conversationOwner } from '../../shared/storage/media-owner.js';
 import { uploadBuffer, type UploadResult } from '../../shared/storage/minio-client.js';
 import { compressImage } from '../media/media-service.js';
 import { logger } from '../../shared/utils/logger.js';
@@ -161,6 +162,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       await mkdir(tmpRoot, { recursive: true });
       const tmpPaths: string[] = [];
       const mirrors: UploadResult[] = [];
+      const owner = conversationOwner(conversation);
       try {
         await Promise.all(files.map(async (f, i) => {
           const tmpPath = path.join(tmpRoot, `${i}-${path.basename(f.filename || 'upload').replaceAll('\\', '_')}`);
@@ -172,7 +174,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
           const proc = f.kind === 'image'
             ? await compressImage(f.buffer, f.mimeType)
             : { buffer: f.buffer, mimeType: f.mimeType };
-          mirrors[i] = await uploadBuffer(proc.buffer, proc.mimeType, f.filename);
+          mirrors[i] = await uploadBuffer(owner, proc.buffer, proc.mimeType, f.filename);
         }));
 
         const created: any[] = [];
@@ -222,7 +224,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
             generatedThumbnail = await generateThumbnail(tmpPaths[i]);
             const thumbnailBuffer = await readFile(generatedThumbnail.path);
             const baseName = path.parse(files[i].filename || 'video').name || 'video';
-            thumbnailMirror = await uploadBuffer(thumbnailBuffer, 'image/jpeg', `${baseName}-thumbnail.jpg`);
+            thumbnailMirror = await uploadBuffer(owner, thumbnailBuffer, 'image/jpeg', `${baseName}-thumbnail.jpg`);
           } catch (err) {
             logger.warn('[chat-attachment] Video thumbnail generation failed:', err);
           }

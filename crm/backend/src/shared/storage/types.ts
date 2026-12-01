@@ -18,8 +18,8 @@ export interface UploadResult {
 }
 
 export interface StorageDriver {
-  /** Upload buffer (content-hash dedup). Key = `media/{sha256}{ext}`. */
-  uploadBuffer(buffer: Buffer, mimeType: string, originalName?: string): Promise<UploadResult>;
+  /** Write to the canonical key reserved for this owner and content. */
+  uploadBuffer(buffer: Buffer, mimeType: string, key: string, contentHash: string): Promise<UploadResult>;
   /** Lấy object dưới dạng stream. Trả null nếu key không an toàn / không tồn tại. */
   getObjectStream(key: string): Promise<NodeJS.ReadableStream | null>;
   /** Đọc toàn bộ object thành Buffer. Trả null nếu key sai / không tồn tại. */

@@ -23,6 +23,28 @@
 
 ---
 
+### Tìm file theo khách hàng
+
+Trên R2, mở `media/{orgId}/` rồi chọn thư mục theo nguồn của file.
+
+| Nguồn | Thư mục |
+|---|---|
+| Chat Zalo 1–1, cả chiều gửi và nhận | `contacts/{contactId}/` |
+| Chat nhóm và avatar nhóm | `groups/{groupId}/` (ID nhóm Zalo) |
+| Hội thoại cũ chưa gắn được liên hệ hoặc nhóm | `conversations/{conversationId}/` |
+| Kho media cá nhân | `users/{userId}/` |
+| File không có chủ cá nhân, ảnh thông báo của tổ chức | `shared/` |
+
+Bên trong mỗi thư mục, `YYYY/MM/{sha256}.{ext}` dùng tháng UTC của lần ghi nhận đầu tiên.
+Gửi lại cùng nội dung cho cùng khách sẽ dùng lại key đó. Gửi cho hai khách tạo hai bản độc lập.
+Quyền xem trong CRM vẫn do tài khoản, hội thoại và quyền truy cập kho media quyết định.
+
+Triển khai bằng quy trình migration PostgreSQL của CRM trước khi khởi động backend mới.
+Bảng `media_storage_keys` lưu key chính thức của mỗi nội dung trong từng thư mục.
+Chia sẻ một tài sản cá nhân với cả tổ chức chỉ thay đổi quyền xem trong CRM.
+Nếu quay về bản backend trước tính năng này, bản đó sẽ dùng lại cơ chế chống trùng toàn tổ chức.
+Giữ các object cũ để URL đã gửi tiếp tục mở được. Khi sao lưu, giữ cả database và kho object.
+
 ## 1. Tạo bucket R2
 
 1. Đăng nhập [dash.cloudflare.com](https://dash.cloudflare.com) → menu trái chọn **R2**.

@@ -5,11 +5,11 @@
  * (uploadBuffer đã dedup theo sha256) rồi upsert MediaAsset/MediaBlob.
  *
  * Kiến trúc 2 tầng (eng review E2):
- *   storage (minio-client) → trả {contentHash, deduped, url, ...}  ← KHÔNG biết DB
+ *   storage (minio-client) → trả {contentHash, deduped, url, ...}  ← key theo tổ chức + chủ sở hữu
  *   service (file này)     → upsert MediaAsset (danh tính) + MediaBlob (variant)
  *
  * COUPLING bắt buộc (eng review D9): kể cả khi storage dedup-hit (deduped=true),
- * service VẪN upsert MediaBlob theo [orgId,contentHash] + tăng usageCount asset,
+ * service VẪN upsert MediaBlob theo [orgId,ownerFolder,contentHash] + tăng usageCount asset,
  * nếu không các lần dedup-hit (đặc biệt mirror tin khách) sẽ không vào catalog.
  *
  * Xử lý lỗi (eng review D10):
@@ -21,7 +21,8 @@ import { imageSize } from 'image-size';
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { resolve as resolvePath, join as joinPath } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { libraryOwner, ownerFolder, type MediaOwner } from '../../shared/storage/media-owner.js';
 import { uploadBuffer } from '../../shared/storage/minio-client.js';
 import { candidateDownloadUrls } from '../chat/chat-media-helpers.js';
 import { generateThumbnail, probeVideoFile } from '../../shared/video-processor.js';
@@ -135,7 +136,7 @@ export async function compressImage(
  *
  * Dedup ở 2 tầng:
  *   1. Storage: uploadBuffer skip putObject nếu object đã tồn tại (deduped).
- *   2. DB: upsert MediaBlob theo [orgId,contentHash]; nếu trùng → đọc lại,
+ *   2. DB: upsert MediaBlob theo [orgId,ownerFolder,contentHash]; nếu trùng → đọc lại,
  *      tăng usageCount của asset đang trỏ tới (KHÔNG tạo asset mới).
  */
 /**
@@ -143,7 +144,7 @@ export async function compressImage(
  * Trả thumbnailUrl (đã mirror lên MinIO) + durationSec/width/height. Lỗi ffmpeg → trả rỗng
  * (không chặn upload — video vẫn lưu, chỉ thiếu ảnh đại diện). KHÔNG throw.
  */
-async function extractVideoMeta(buffer: Buffer): Promise<{
+async function extractVideoMeta(owner: MediaOwner, buffer: Buffer): Promise<{
   thumbnailUrl: string | null; durationSec: number | null; width: number | null; height: number | null;
 }> {
   const empty = { thumbnailUrl: null, durationSec: null, width: null, height: null };
@@ -158,10 +159,12 @@ async function extractVideoMeta(buffer: Buffer): Promise<{
     let thumbnailUrl: string | null = null;
     try {
       const gen = await generateThumbnail(vidPath);
-      const thumbBuf = await readFile(gen.path);
-      const up = await uploadBuffer(thumbBuf, 'image/jpeg', 'video-thumb.jpg');
-      thumbnailUrl = up.url;
-      await gen.cleanup().catch(() => {});
+      try {
+        const thumbBuf = await readFile(gen.path);
+        thumbnailUrl = (await uploadBuffer(owner, thumbBuf, 'image/jpeg', 'video-thumb.jpg')).url;
+      } finally {
+        await gen.cleanup().catch(() => {});
+      }
     } catch (e) {
       logger.warn('[media] extractVideoMeta thumbnail failed:', (e as Error)?.message ?? e);
     }
@@ -200,20 +203,23 @@ export async function registerAsset(input: RegisterAssetInput): Promise<Register
     ? await compressImage(input.buffer, mimeType)
     : { buffer: input.buffer, mimeType, width: undefined, height: undefined, compressed: false };
 
+  const owner = libraryOwner(orgId, ownerUserId);
+  const folder = ownerFolder(owner);
+
   // 1b. VIDEO: sinh thumbnail + metadata (ffmpeg) để kho hiển thị đẹp (anh chốt 2026-06-12).
   const videoMeta = kind === 'video'
-    ? await extractVideoMeta(input.buffer)
+    ? await extractVideoMeta(owner, input.buffer)
     : { thumbnailUrl: null, durationSec: null, width: null, height: null };
 
   const originalFilename = input.originalFilename ?? null;
   const name = input.name ?? originalFilename ?? 'Media';
 
   // 2. Upload dedup → contentHash của bytes THẬT LƯU.
-  const up = await uploadBuffer(processed.buffer, processed.mimeType, originalFilename ?? undefined);
+  const up = await uploadBuffer(owner, processed.buffer, processed.mimeType, originalFilename ?? undefined);
 
   // 3. Đã có blob với contentHash này trong org? → dedup-hit ở tầng DB.
   const existingBlob = await prisma.mediaBlob.findUnique({
-    where: { orgId_contentHash: { orgId, contentHash: up.contentHash } },
+    where: { orgId_ownerFolder_contentHash: { orgId, ownerFolder: folder, contentHash: up.contentHash } },
     include: { asset: true },
   });
   if (existingBlob) {
@@ -283,14 +289,18 @@ export async function registerAsset(input: RegisterAssetInput): Promise<Register
     if (shouldPatchName) {
       logger.info(`[media][dedup] vá tên asset=${existingBlob.assetId} "${old?.name}" → "${input.name}"`);
     }
-    return { asset, blob: existingBlob, deduped: true };
+    // A pre-folder asset keeps its identity when its owner uploads the bytes again.
+    const blob = existingBlob.minioKey === up.key ? existingBlob : await prisma.mediaBlob.update({
+      where: { id: existingBlob.id }, data: { minioKey: up.key, publicUrl: up.url },
+    });
+    return { asset, blob, deduped: true };
   }
   // S8: log MISS (bytes mới hoàn toàn) — để tính hit-rate = hit/(hit+miss).
   logger.info(`[media][dedup] miss org=${orgId} hash=${up.contentHash.slice(0, 12)} source=${source}`);
 
   // 4. Tạo Asset (danh tính) + Blob (variant original) trong 1 transaction.
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await tenantTransaction(async (tx) => {
       const asset = await tx.mediaAsset.create({
         data: {
           orgId,
@@ -313,6 +323,7 @@ export async function registerAsset(input: RegisterAssetInput): Promise<Register
         data: {
           orgId,
           assetId: asset.id,
+          ownerFolder: folder,
           contentHash: up.contentHash,
           variantType: 'original',
           minioKey: up.key,
@@ -328,11 +339,11 @@ export async function registerAsset(input: RegisterAssetInput): Promise<Register
     });
     return { ...result, deduped: up.deduped };
   } catch (err) {
-    // D10(1): 2 sale upload cùng bytes đồng thời → 1 ăn P2002 trên [orgId,contentHash].
+    // D10(1): 2 sale upload cùng bytes đồng thời → 1 ăn P2002 trên [orgId,ownerFolder,contentHash].
     // Coi như dedup-hit: đọc lại blob bản kia + tăng usageCount, KHÔNG báo lỗi 500.
     if ((err as { code?: string }).code === 'P2002') {
       const blob = await prisma.mediaBlob.findUnique({
-        where: { orgId_contentHash: { orgId, contentHash: up.contentHash } },
+        where: { orgId_ownerFolder_contentHash: { orgId, ownerFolder: folder, contentHash: up.contentHash } },
         include: { asset: true },
       });
       if (blob) {
@@ -500,11 +511,13 @@ export async function generateWatermarkVariant(args: {
     .webp({ quality: 85 })
     .toBuffer({ resolveWithObject: true });
 
-  const up = await uploadBuffer(out.data, 'image/webp', `${asset.name}-wm.webp`);
+  const owner = libraryOwner(args.orgId, asset.ownerUserId);
+  const up = await uploadBuffer(owner, out.data, 'image/webp', `${asset.name}-wm.webp`);
   const blob = await prisma.mediaBlob.create({
     data: {
       orgId: args.orgId,
       assetId: asset.id,
+      ownerFolder: ownerFolder(owner),
       contentHash: up.contentHash,
       variantType: 'watermarked',
       minioKey: up.key,
@@ -517,7 +530,7 @@ export async function generateWatermarkVariant(args: {
   }).catch(async (err) => {
     // P2002: hash trùng blob khác (cực hiếm) → đọc lại.
     if ((err as { code?: string }).code === 'P2002') {
-      const b = await prisma.mediaBlob.findUnique({ where: { orgId_contentHash: { orgId: args.orgId, contentHash: up.contentHash } } });
+      const b = await prisma.mediaBlob.findUnique({ where: { orgId_ownerFolder_contentHash: { ownerFolder: ownerFolder(owner), orgId: args.orgId, contentHash: up.contentHash } } });
       if (b) return b;
     }
     throw err;

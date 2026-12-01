@@ -531,6 +531,14 @@ CREATE POLICY tenant_isolation ON "media_blobs"
   USING ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on')
   WITH CHECK ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on');
 
+-- media_storage_keys
+ALTER TABLE "media_storage_keys" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "media_storage_keys" FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON "media_storage_keys";
+CREATE POLICY tenant_isolation ON "media_storage_keys"
+  USING ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on')
+  WITH CHECK ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on');
+
 -- media_assets
 ALTER TABLE "media_assets" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "media_assets" FORCE ROW LEVEL SECURITY;

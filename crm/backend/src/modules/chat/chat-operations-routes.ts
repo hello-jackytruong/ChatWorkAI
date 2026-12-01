@@ -2,6 +2,7 @@
  * chat-operations-routes.ts — Extended chat operations: reactions, typing, delete/undo/edit,
  * forward, pin/unpin, sticker, link, card. All ported from openzca CLI capabilities.
  */
+import { conversationOwner } from '../../shared/storage/media-owner.js';
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
@@ -20,7 +21,7 @@ import { withTenant } from '../../shared/tenant/tenant-context.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
 import { hasActivePrivacySession } from '../privacy/session-service.js';
 import { getUserFullName } from './chat-helpers.js';
-import { downloadMediaToTemp, extractZaloMsgId } from './chat-media-helpers.js';
+import { archiveVideoThumbnail, archiveDownloadedMedia, downloadMediaToTemp, extractZaloMsgId } from './chat-media-helpers.js';
 
 interface ResolvedMessageRefs {
   messageId: string;
@@ -562,6 +563,18 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
             const instance = refs.contentType === 'video' ? zaloPool.getInstance(targetAccountId) : null;
             let sendResult: unknown;
             try {
+              const owner = conversationOwner(target);
+              const stored = await archiveDownloadedMedia(downloaded, owner, media.mimeType);
+              const original = safeJsonObject(refs.content);
+              const thumb = refs.contentType === 'video'
+                ? await archiveVideoThumbnail(original?.thumbUrl ?? original?.thumb ?? original?.thumbnail, owner)
+                : refs.contentType === 'image' ? stored.url : undefined;
+              const content = JSON.stringify({
+                href: stored.url, thumb, size: stored.size, mime: stored.mimeType,
+                title: original?.title, caption: original?.caption, description: original?.description,
+                text: original?.text, duration: original?.duration,
+                params: JSON.stringify({ fileSize: stored.size }),
+              });
               if (refs.contentType === 'image') {
                 sendResult = await zaloOps.sendFile(targetAccountId, threadId, threadType, [downloaded.path], io);
               } else if (refs.contentType === 'video' && instance?.api) {
@@ -599,7 +612,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
                   senderName: 'Staff',
                   sentVia: 'user',
                   metadata: { sender: { kind: 'user_crm', name: await getUserFullName(user.id) } },
-                  content: refs.content,
+                  content,
                   contentType: refs.contentType,
                   sentAt: new Date(),
                   repliedByUserId: user.id,
