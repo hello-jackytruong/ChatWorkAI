@@ -87,8 +87,10 @@ function avatarColor(name?: string | null): string {
 
 <style scoped>
 .pv-popup {
-  background: #fff;
-  border-radius: 14px;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, transparent);
+  border-radius: var(--ui-r-modal, 14px);
   padding: 22px 18px 16px;
   position: relative;
   overflow: hidden;

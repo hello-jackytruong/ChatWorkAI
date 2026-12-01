@@ -356,10 +356,8 @@ function avatarColor(name: string): string {
 }
 </script>
 
-<style>
-/* PermissionGroupEditPanel — reuse pattern from DepartmentEditPanel */
-/* Most classes shared via DepartmentEditPanel's non-scoped styles. */
-/* Adds matrix-specific styles only. */
+<style scoped>
+/* PermissionGroupEditPanel — matrix styles using unified tokens */
 
 .matrix-stats { display: flex; gap: 6px; }
 .stat-chip {
@@ -367,10 +365,10 @@ function avatarColor(name: string): string {
   font-weight: 600;
   padding: 3px 10px;
   border-radius: 9999px;
-  background: #f0f1f3;
-  color: #41454d;
+  background: var(--surface-3, #f0f1f3);
+  color: var(--ink-2, #475066);
 }
-.stat-chip.stat-on { background: #e3ede4; color: #0a2e0e; }
+.stat-chip.stat-on { background: var(--success-soft, #e3ede4); color: #065f46; }
 
 .bulk-row {
   display: flex;
@@ -380,25 +378,25 @@ function avatarColor(name: string): string {
   flex-wrap: wrap;
 }
 .btn-bulk {
-  background: white;
-  border: 1px dashed #9297a0;
+  background: var(--surface, #fff);
+  border: 1px dashed var(--line, #9297a0);
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
-  color: #41454d;
+  color: var(--ink-2, #475066);
 }
-.btn-bulk:hover { background: #181d26; color: white; border-color: #181d26; border-style: solid; }
+.btn-bulk:hover { background: var(--brand, #1786be); color: white; border-color: var(--brand, #1786be); border-style: solid; }
 .btn-bulk:disabled { opacity: 0.4; cursor: not-allowed; }
-.bulk-sep { color: #d6d8dc; font-size: 11px; }
-.bulk-hint { font-size: 10px; color: #9297a0; font-style: italic; }
+.bulk-sep { color: var(--line, #d6d8dc); font-size: 11px; }
+.bulk-hint { font-size: 10px; color: var(--ink-4, #9297a0); font-style: italic; }
 
 .matrix-wrap {
-  border: 1px solid #e0e2e6;
+  border: 1px solid var(--line, #e7eaf0);
   border-radius: 8px;
-  overflow: hidden;
-  background: white;
+  overflow: auto;
+  background: var(--surface, #fff);
 }
 .matrix {
   width: 100%;
@@ -406,55 +404,55 @@ function avatarColor(name: string): string {
   font-size: 12px;
 }
 .matrix th, .matrix td {
-  border-bottom: 1px solid #f0f1f3;
-  border-right: 1px solid #f0f1f3;
+  border-bottom: 1px solid var(--line-2, #eef1f6);
+  border-right: 1px solid var(--line-2, #eef1f6);
 }
 .matrix th:last-child, .matrix td:last-child { border-right: 0; }
 .matrix tr:last-child td { border-bottom: 0; }
 
 .th-resource {
-  background: #f8fafc;
+  background: var(--surface-2, #f7f9fc);
   padding: 8px 10px;
   text-align: left;
   font-weight: 600;
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  color: #41454d;
+  color: var(--ink-3, #6b7488);
   position: sticky;
   left: 0;
   z-index: 1;
 }
 .th-action {
-  background: #f8fafc;
+  background: var(--surface-2, #f7f9fc);
   padding: 6px 4px;
   text-align: center;
   cursor: pointer;
   user-select: none;
   transition: background 0.1s;
 }
-.th-action:hover { background: #f0f1f3; }
+.th-action:hover { background: var(--surface-3, #f1f4f9); }
 .th-label {
   display: block;
   font-size: 10px;
   font-weight: 600;
-  color: #41454d;
+  color: var(--ink-2, #475066);
   margin-bottom: 2px;
 }
 .th-toggle {
   display: inline-block;
   font-size: 11px;
   font-weight: 700;
-  color: #0a2e0e;
+  color: var(--success, #12b76a);
   width: 14px;
   height: 14px;
   line-height: 14px;
 }
 
-.resource-row:hover { background: #fafbfc; }
+.resource-row:hover { background: var(--surface-3, #f1f4f9); }
 .td-resource {
   padding: 6px 10px;
-  background: white;
+  background: var(--surface, #fff);
   position: sticky;
   left: 0;
   display: flex;
@@ -464,23 +462,23 @@ function avatarColor(name: string): string {
 }
 .resource-name {
   font-size: 12px;
-  color: #181d26;
+  color: var(--ink, #141a24);
   font-weight: 500;
 }
 .btn-row-toggle {
-  background: white;
-  border: 1px solid #e0e2e6;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
   width: 20px;
   height: 20px;
   border-radius: 4px;
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
-  color: #0a2e0e;
+  color: var(--success, #12b76a);
   line-height: 1;
   flex-shrink: 0;
 }
-.btn-row-toggle:hover { background: #0a2e0e; color: white; border-color: #0a2e0e; }
+.btn-row-toggle:hover { background: var(--success, #12b76a); color: white; border-color: var(--success, #12b76a); }
 .btn-row-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
 .td-check {
   padding: 6px 4px;
@@ -490,16 +488,17 @@ function avatarColor(name: string): string {
   width: 14px;
   height: 14px;
   cursor: pointer;
-  accent-color: #0a2e0e;
+  accent-color: var(--success, #12b76a);
 }
-.dash { color: #d6d8dc; font-size: 11px; }
+.dash { color: var(--ink-4, #d6d8dc); font-size: 11px; }
 
-.hint-warning { background: #fbe6dc !important; border-left-color: #aa2d00 !important; color: #7a2000 !important; }
+.hint-warning { background: var(--error-soft, #fdeceb) !important; border-left-color: var(--error, #f04438) !important; color: var(--error, #f04438) !important; }
 
 .danger-warn {
   margin: 8px 0 0;
   font-size: 11px;
-  color: #7a2000;
+  color: var(--error, #f04438);
   font-style: italic;
 }
+:global([data-theme="dark"]) .stat-chip.stat-on { color: #86efac; }
 </style>

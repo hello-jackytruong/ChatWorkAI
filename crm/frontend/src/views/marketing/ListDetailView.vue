@@ -1282,14 +1282,13 @@ function nickAvatarStyle(name: string): Record<string, string> {
 
 <style scoped>
 .list-detail-view {
-  /* 2026-06-06 — HS Holding Atlas theme */
-  padding: 22px 24px;
+  padding: var(--ui-pad-page, 16px 20px);
   max-width: 100%;
 }
 
 .breadcrumb {
   display: flex; align-items: center; gap: 6px;
-  margin-bottom: 14px; font-size: 12px; color: var(--ink-3);
+  margin-bottom: 12px; font-size: 12px; color: var(--ink-3);
 }
 .breadcrumb a {
   color: var(--brand); text-decoration: none; cursor: pointer;
@@ -1300,12 +1299,12 @@ function nickAvatarStyle(name: string): Record<string, string> {
 
 .detail-hero {
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--r-lg); box-shadow: var(--sh-sm);
-  padding: 18px 20px; margin-bottom: 16px;
+  border-radius: var(--ui-r-card, 12px); box-shadow: var(--sh-xs);
+  padding: 16px 20px; margin-bottom: 14px;
 }
 .hero-head {
   display: flex; justify-content: space-between; align-items: flex-start;
-  margin-bottom: 16px; gap: 14px;
+  margin-bottom: 14px; gap: 12px; flex-wrap: wrap;
 }
 .hero-head h2 {
   margin: 0 0 4px; font-size: 18px; font-weight: 700; color: var(--ink);
@@ -1355,25 +1354,26 @@ function nickAvatarStyle(name: string): Record<string, string> {
 
 .subtabs {
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--r-md); padding: 6px; margin-bottom: 14px;
-  display: flex; gap: 2px; flex-wrap: wrap;
+  border-radius: var(--ui-r-card, 12px); padding: 6px; margin-bottom: 14px;
+  display: flex; gap: 4px; flex-wrap: wrap;
 }
 .subtab {
-  padding: 7px 12px; border-radius: var(--r-xs);
+  height: var(--ui-h-sm, 30px);
+  padding: 0 11px; border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12px; color: var(--ink-2); cursor: pointer;
-  font-weight: 500;
+  font-weight: 550;
   display: inline-flex; align-items: center; gap: 6px;
   border: none; background: transparent; font-family: inherit;
 }
 .subtab:hover { background: var(--surface-3); color: var(--ink); }
-.subtab.active { background: var(--ink); color: #fff; }
+.subtab.active { background: var(--brand); color: #fff; font-weight: 600; }
 .subtab .count {
   background: var(--surface-3); color: var(--ink-2);
   padding: 0 6px; border-radius: var(--r-pill);
   font-size: 10.5px; font-weight: 700;
   font-family: var(--mono); font-variant-numeric: tabular-nums;
 }
-.subtab.active .count { background: rgba(255,255,255,.18); color: #fff; }
+.subtab.active .count { background: rgba(255,255,255,.22); color: #fff; }
 .subtab .st-green { color: var(--chip-green); }
 .subtab .st-orange { color: var(--chip-orange); }
 .subtab .st-blue { color: var(--chip-blue); }
@@ -1386,25 +1386,25 @@ function nickAvatarStyle(name: string): Record<string, string> {
 .subtab.active .st-ink2 { color: #fff; }
 
 .filter-strip {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--r-md); padding: 8px 10px; margin-bottom: 14px;
+  border-radius: var(--ui-r-card, 12px); padding: 8px 10px; margin-bottom: 14px;
 }
 .search {
-  flex: 1; display: inline-flex; align-items: center; gap: 5px;
+  flex: 1; min-width: 180px; display: inline-flex; align-items: center; gap: 6px;
   background: var(--surface-2); border: 1px solid var(--line-2);
-  border-radius: var(--r-xs); padding: 0 9px; height: 32px;
+  border-radius: var(--ui-r-ctrl, 8px); padding: 0 10px; height: var(--ui-h-ctrl, 34px);
   color: var(--ink-4);
 }
 .search input {
   flex: 1; border: none; background: transparent; outline: none;
-  font-size: 12.5px; color: var(--ink); font-family: inherit;
+  font-size: 13px; color: var(--ink); font-family: inherit;
 }
 .search input::placeholder { color: var(--ink-4); }
 
 .entries-wrap {
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--r-md); overflow: auto;
+  border-radius: var(--ui-r-card, 12px); overflow: auto;
   /* 2026-06-24: nới cao để xem nhiều khách hơn; header sticky pin top khi cuộn */
   max-height: calc(100vh - 250px);
 }
@@ -1591,9 +1591,9 @@ function nickAvatarStyle(name: string): Record<string, string> {
 /* ─── Undo + flash toast ─── */
 .undo-toast {
   position: fixed; bottom: 24px; right: 24px;
-  background: var(--ink); color: #fff;
+  background: #141a24; color: #f8fafc; border: 1px solid rgba(255,255,255,0.12);
   padding: 12px 16px;
-  border-radius: var(--r-md);
+  border-radius: var(--ui-r-card, 12px);
   display: flex; align-items: center; gap: 14px;
   box-shadow: var(--sh-pop);
   font-size: 13px; z-index: 1000;
@@ -1601,7 +1601,7 @@ function nickAvatarStyle(name: string): Record<string, string> {
 .undo-toast b { font-family: var(--mono); }
 .undo-btn {
   background: var(--brand); color: #fff;
-  border: none; padding: 6px 12px; border-radius: var(--r-xs);
+  border: none; padding: 6px 12px; border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12px; font-weight: 600; cursor: pointer;
   font-family: inherit;
   display: inline-flex; align-items: center; gap: 4px;
@@ -1611,8 +1611,8 @@ function nickAvatarStyle(name: string): Record<string, string> {
 .flash-toast {
   position: fixed; bottom: 24px; left: 50%;
   transform: translateX(-50%);
-  background: var(--ink); color: #fff;
-  padding: 10px 18px; border-radius: var(--r-md);
+  background: #141a24; color: #f8fafc; border: 1px solid rgba(255,255,255,0.12);
+  padding: 10px 18px; border-radius: var(--ui-r-card, 12px);
   font-size: 13px; z-index: 1000;
   box-shadow: var(--sh-lg);
 }
@@ -1813,10 +1813,11 @@ function nickAvatarStyle(name: string): Record<string, string> {
 .bulk-bar {
   position: fixed; left: 50%; bottom: 24px;
   transform: translateX(-50%);
-  background: var(--ink); color: white;
-  border-radius: var(--r-lg); padding: 10px 16px;
+  background: #141a24; color: #f8fafc; border: 1px solid rgba(255,255,255,0.14);
+  border-radius: var(--ui-r-card, 12px); padding: 10px 16px;
   display: flex; align-items: center; gap: 12px;
   box-shadow: var(--sh-pop); z-index: 50;
+  max-width: calc(100vw - 24px); flex-wrap: wrap;
 }
 .bulk-bar .ct { font-weight: 600; font-size: 13px; }
 .bulk-bar .ct em {
@@ -1828,7 +1829,7 @@ function nickAvatarStyle(name: string): Record<string, string> {
   background: rgba(255,255,255,.08);
   border: 1px solid rgba(255,255,255,.12);
   color: white; font-size: 12px; padding: 6px 11px;
-  border-radius: var(--r-xs); cursor: pointer;
+  border-radius: var(--ui-r-ctrl, 8px); cursor: pointer;
   display: inline-flex; gap: 5px; align-items: center;
   font-family: inherit;
 }
@@ -1841,5 +1842,20 @@ function nickAvatarStyle(name: string): Record<string, string> {
   cursor: pointer; opacity: 0.6; margin-left: 4px;
   background: transparent; border: none; color: white;
   display: inline-flex; align-items: center;
+}
+
+:global([data-theme="dark"]) .list-detail-view .hero-stat.amber .v { color: #fcd34d; }
+:global([data-theme="dark"]) .list-detail-view .dup-note { color: #fcd34d; }
+:global([data-theme="dark"]) .list-detail-view .src-badge.src-fb { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+:global([data-theme="dark"]) .list-detail-view .src-badge.src-tiktok { background: var(--surface-3); color: var(--ink-2); }
+:global([data-theme="dark"]) .list-detail-view .src-badge.src-zalo { background: rgba(41, 155, 214, 0.18); color: #7dd3fc; }
+:global([data-theme="dark"]) .list-detail-view .src-badge.src-google { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+
+@media (max-width: 767px) {
+  .list-detail-view { padding: var(--ui-pad-page-m, 12px); }
+  .detail-hero { padding: 12px; }
+  .hero-actions { width: 100%; flex-wrap: wrap; }
+  .hero-stats { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .title-input { min-width: 0; width: 100%; }
 }
 </style>

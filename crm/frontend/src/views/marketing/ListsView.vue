@@ -440,25 +440,27 @@ function progressPct(l: CustomerListSummary, kind: 'valid' | 'invalid' | 'dup'):
 
 /* ───── Status tabs ───── */
 .status-tabs {
-  display: flex; align-items: center; gap: 4px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md);
-  padding: 6px; margin-bottom: 14px;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--ui-r-card, 12px);
+  padding: 6px 8px; margin-bottom: 14px;
 }
 .status-tab {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 12px; border-radius: var(--r-xs);
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 12px; border-radius: var(--ui-r-ctrl, 8px);
   background: transparent; border: none; cursor: pointer;
-  font-size: 12.5px; font-weight: 500; color: var(--ink-2);
+  font-size: 12.5px; font-weight: 550; color: var(--ink-2);
+  white-space: nowrap;
 }
 .status-tab:hover { background: var(--surface-3); color: var(--ink); }
-.status-tab.active { background: var(--ink); color: #fff; }
+.status-tab.active { background: var(--brand); color: #fff; font-weight: 600; }
 .status-tab .count {
   background: var(--surface-3); color: var(--ink-2);
   padding: 0 6px; border-radius: var(--r-pill);
   font-size: 10.5px; font-weight: 700;
 }
-.status-tab.active .count { background: rgba(255,255,255,.18); color: #fff; }
-.spacer { flex: 1; }
+.status-tab.active .count { background: rgba(255,255,255,.22); color: #fff; }
+.spacer { flex: 1; min-width: 8px; }
 .search { min-width: 220px; }
 
 /* ───── Phân trang ───── */
@@ -545,7 +547,8 @@ function progressPct(l: CustomerListSummary, kind: 'valid' | 'invalid' | 'dup'):
 /* empty state — reuse .empty từ theme + heading riêng */
 .empty {
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--r-lg); padding: 56px 24px; margin-top: 4px;
+  border-radius: var(--ui-r-card, 12px); padding: 48px 24px; margin-top: 4px;
+  text-align: center;
 }
 .empty .v-icon { color: var(--ink-4); }
 .empty h3 { margin: 12px 0 6px; color: var(--ink); font-size: 16px; font-weight: 700; }
@@ -554,4 +557,21 @@ function progressPct(l: CustomerListSummary, kind: 'valid' | 'invalid' | 'dup'):
 .ln-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 7px; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; color: var(--success, #12b76a); background: var(--success-soft, #e7f7ef); vertical-align: middle; }
 .ln-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success, #12b76a); animation: ln-pulse 1.4s ease-in-out infinite; }
 @keyframes ln-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
+
+:global([data-theme="dark"]) .lists-view .num-cell.green { color: #86efac; }
+:global([data-theme="dark"]) .lists-view .num-cell.amber { color: #fcd34d; }
+:global([data-theme="dark"]) .lists-view .key-chip.unrouted { color: #fca5a5; }
+:global([data-theme="dark"]) .lists-view .src-badge.src-fb { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+:global([data-theme="dark"]) .lists-view .src-badge.src-tiktok { background: var(--surface-3); color: var(--ink-2); }
+:global([data-theme="dark"]) .lists-view .src-badge.src-zalo { background: rgba(41, 155, 214, 0.18); color: #7dd3fc; }
+:global([data-theme="dark"]) .lists-view .src-badge.src-google { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+:global([data-theme="dark"]) .lists-view .go-arrow:hover { background: rgba(41, 155, 214, 0.25); }
+
+@media (max-width: 767px) {
+  .mkt-stats.stats-5 { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .mkt-top .actions { width: 100%; display: flex; gap: 8px; }
+  .mkt-top .actions .btn { flex: 1; justify-content: center; }
+  .status-tabs .spacer { display: none; }
+  .src-filter, .search { width: 100%; min-width: 0; }
+}
 </style>

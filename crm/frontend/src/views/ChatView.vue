@@ -1,8 +1,32 @@
 <template>
-  <MobileChatView v-if="isMobile" />
-  <div v-else class="smax-chat-grid">
-    <!-- COL 1: NEW Filter Sidebar (Phase 6+ Inbox Triage) -->
+  <div
+    class="smax-chat-grid"
+    :class="{
+      'scope-open': scopeOpen,
+      'info-open': showContactPanel && !!selectedConv?.contact,
+      'has-thread': !!selectedConvId,
+    }"
+    @keydown.esc="onEscapeKey"
+  >
+    <MobileChatView
+      v-if="isMobile && selectedConvId"
+      @back="router.push({ name: 'Chat', params: { convId: '' } })"
+    />
+
+    <!-- Backdrop when Filter Popover (desktop) or Filter Bottom Sheet (mobile) is open -->
+    <div
+      v-if="scopeOpen"
+      class="scope-backdrop"
+      aria-hidden="true"
+      @click="closeScope"
+    />
+
+    <!-- Focused Filter Panel: Floating Popover on Desktop / Bottom Sheet on Mobile -->
     <ConversationFilterSidebar
+      v-show="scopeOpen"
+      id="chat-scope"
+      ref="scopeSidebar"
+      aria-label="Phạm vi và bộ lọc hội thoại"
       :filters="inboxFilters"
       :workspace-name="workspaceName"
       :current-user-name="currentUserName"
@@ -10,24 +34,22 @@
       :all-accounts-count="zaloAccounts?.length || 0"
       :account-statuses="accountStatuses"
       :total-unread="totalUnreadCount"
+      :result-count="conversations.length"
       :current-account-id="accountFilter"
       :current-account="currentAccount"
+      @close="closeScope"
       @manage-folders="showFolderManagePopup = true"
       @clear-account-filter="onFilterAccount(null)"
     />
 
-    <!-- COL 2: conversation list — FilterBar render INSIDE via named slot
-         giữa CRM tag bar và conv list (đúng order user yêu cầu) -->
-    <div class="smax-conv-col">
-      <!-- FIX socket-chết v2 — báo mất kết nối realtime, KHÔNG để chết âm thầm (bỏ lỡ khách).
-           Text generic, không lộ orgId/user. Ẩn khi đã kết nối. -->
-      <div v-if="realtimeOffline" class="realtime-offline-banner">
+    <!-- COL 1: conversation list — unified Chatwoot-style compact header + underline tabs -->
+    <section v-show="!isMobile || !selectedConvId" class="smax-conv-col" aria-label="Danh sách hội thoại">
+      <!-- FIX socket-chết v2 — báo mất kết nối realtime, KHÔNG để chết âm thầm (bỏ lỡ khách). -->
+      <div v-if="realtimeOffline" class="realtime-offline-banner" role="status">
         <span class="dot" />
         Mất kết nối realtime — đang thử kết nối lại...
       </div>
-      <!-- work-scope 2026-06-15 — 1 DÒNG tóm tắt "N tin ở M nick khác" (anh chốt: gọn,
-           không liệt kê từng nick, icon hệ thống không emoji). Ẩn khi không có tin.
-           Bấm → về "Toàn bộ" (xem tất cả nick) + reload. Chỉ đếm nick CÓ QUYỀN. -->
+      <!-- work-scope 2026-06-15 — 1 DÒNG tóm tắt "N tin ở M nick khác" -->
       <button
         v-if="outOfScopeTotal > 0"
         class="out-of-scope-bar"
@@ -38,6 +60,7 @@
         <span class="oos-text">{{ outOfScopeTotal }} tin ở {{ outOfScopeNickCount }} nick khác</span>
       </button>
       <ConversationList
+        ref="listRef"
         :conversations="conversations"
         :selected-id="selectedConvId"
         :loading="loadingConvs"
@@ -46,6 +69,12 @@
         :active-tab-key="inboxFilters.state.activeTab"
         :auto-compose-phone="autoComposePhone"
         :following-pairs="followingPairs"
+        :sort-mode="inboxFilters.state.sortMode"
+        :scope-open="scopeOpen"
+        :active-filter-count="inboxFilters.activeFilterChips.value.length"
+        :active-filter-chips="inboxFilters.activeFilterChips.value"
+        :scope-label="scopeLabel"
+        :is-scoped="isScoped"
         v-model:search="searchQuery"
         @select="onSelectConv"
         @filter-account="onFilterAccount"
@@ -54,6 +83,10 @@
         @conversation-deleted="onConversationDeleted"
         @compose-opened="onComposeOpened"
         @follow-changed="onFollowChanged"
+        @toggle-scope="toggleScope"
+        @toggle-sort="toggleSortMode"
+        @manage-folders="showFolderManagePopup = true"
+        @clear-filters="inboxFilters.clearAll"
       >
         <template #filters>
           <ConversationFilterBar
@@ -65,12 +98,13 @@
           />
         </template>
       </ConversationList>
-    </div>
+    </section>
 
     <!-- COL 3: message thread (giữ nguyên — handles header/messages/input bên trong) -->
     <MessageThread
+      v-if="!isMobile || selectedConvId"
       :conversation="selectedConv"
-      :messages="messages"
+      :messages="visibleMessages"
       :loading="loadingMsgs"
       :sending="sendingMsg"
       :ai-suggestion="aiSuggestion"
@@ -82,7 +116,7 @@
       :typing-users="currentTypers"
       :show-contact-panel="showContactPanel"
       class="smax-msg-col"
-      @send="sendMessage"
+      @send="handleSend"
       @ask-ai="generateAiSuggestion"
       @open-media-tab="onOpenMediaTab"
       @toggle-contact-panel="showContactPanel = !showContactPanel"
@@ -158,6 +192,7 @@ import { useZaloAccounts } from '@/composables/use-zalo-accounts';
 import { useWorkScope } from '@/composables/use-work-scope';
 import { shouldAdoptNickScope } from '@/composables/work-scope-logic';
 import MobileChatView from '@/views/MobileChatView.vue';
+import { useOfflineQueue } from '@/composables/use-offline-queue';
 import { useMobile } from '@/composables/use-mobile';
 
 const { isMobile } = useMobile();
@@ -169,7 +204,7 @@ const {
   loadingConvs, loadingMsgs, sendingMsg, searchQuery, accountFilter, extraFilters,
   aiSuggestion, aiSuggestionLoading, aiSuggestionError,
   aiSummary, aiSummaryLoading, aiSentiment, aiSentimentLoading,
-  fetchConversations, fetchAiConfig, fetchMessages, selectConversation, sendMessage,
+  fetchConversations, fetchAiConfig, fetchMessages, selectConversation, sendMessage, sendMessageTo,
   generateAiSuggestion, generateAiSummary, generateAiSentiment,
   initSocket, destroySocket, getSocket,
   typingConvIds, realtimeOffline,
@@ -564,8 +599,102 @@ async function onSwitchToNickConv(convId: string) {
   router.push({ name: 'Chat', params: { convId } });
 }
 
-// Auto-show panel khi chọn conv có contact
-const showContactPanel = ref(true);
+// Responsive layout state:
+// - Focused 2-column (+ optional 3rd Contact Details column) layout on desktop
+// - Filter panel opens cleanly as a floating popover (desktop) or bottom sheet (mobile)
+const compactPanelQuery = window.matchMedia?.('(max-width: 1199px)');
+const showContactPanel = ref(false);
+const scopeOpen = ref(false);
+const scopeSidebar = ref<InstanceType<typeof ConversationFilterSidebar> | null>(null);
+
+const scopeLabel = computed(() => {
+  if (currentAccount.value) return currentAccount.value.displayName || 'Nick Zalo';
+  const folderId = inboxFilters.state.folderId;
+  if (folderId) {
+    const f = inboxFilters.folders.value.find((item: any) => item.id === folderId);
+    if (f) return f.name;
+  }
+  return 'Toàn bộ';
+});
+const isScoped = computed(() => !!(currentAccount.value || inboxFilters.state.folderId));
+
+function toggleSortMode() {
+  inboxFilters.setSortMode(
+    inboxFilters.state.sortMode === 'unread-first' ? 'recent' : 'unread-first',
+  );
+}
+
+function closeScope() {
+  if (!scopeOpen.value) return;
+  scopeOpen.value = false;
+  nextTick(() => {
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-controls="chat-scope"]');
+    trigger?.focus();
+  });
+}
+
+function onEscapeKey() {
+  if (scopeOpen.value) closeScope();
+  else if (showContactPanel.value && compactPanelQuery?.matches) showContactPanel.value = false;
+}
+
+async function toggleScope() {
+  if (scopeOpen.value) {
+    closeScope();
+    return;
+  }
+  scopeOpen.value = true;
+  await nextTick();
+  scopeSidebar.value?.$el.querySelector('button')?.focus();
+}
+
+const listRef = ref<{ focusConversation: (id: string) => void } | null>(null);
+
+function onLayoutChange() {
+  if (compactPanelQuery?.matches) showContactPanel.value = false;
+}
+
+const { pendingMessages, enqueue, flush } = useOfflineQueue();
+
+const visibleMessages = computed(() => {
+  if (!isMobile.value || !pendingMessages.value.length) return messages.value;
+  const pending = pendingMessages.value
+    .filter(p => p.conversationId === selectedConvId.value)
+    .map(p => ({
+      id: p.id,
+      content: p.content,
+      contentType: 'text',
+      senderType: 'self',
+      senderName: null,
+      sentAt: p.createdAt,
+      isDeleted: false,
+      zaloMsgId: null,
+      albumKey: null,
+      albumIndex: null,
+      albumTotal: null,
+      _pending: true,
+    }));
+  return [...messages.value, ...pending];
+});
+
+async function handleSend(
+  content: string,
+  replyMessageId?: string | null,
+  styles?: Array<{ st: string; start: number; len: number }>,
+  mentions?: Array<{ uid: string; pos: number; len: number }>,
+) {
+  if (!selectedConvId.value) return;
+  if (isMobile.value && !navigator.onLine) {
+    enqueue(selectedConvId.value, content);
+    return;
+  }
+  await sendMessage(content, replyMessageId, styles, mentions);
+}
+
+// Flush queue when coming back online
+function onOnline() {
+  void flush(sendMessageTo);
+}
 
 // 2026-06-12 (anh chốt): nút "Chèn từ kho" ở composer cột 3 → mở cột 4 sang tab Media.
 // Panel render bằng v-if nên nếu đang ẩn phải bật + chờ nextTick rồi mới gọi setMainTab.
@@ -600,7 +729,15 @@ function onSelectConv(convId: string) {
 watch(
   () => route.params.convId,
   (id) => {
+    scopeOpen.value = false;
+    if (!id && selectedConvId.value) {
+      const previous = selectedConvId.value;
+      selectedConvId.value = null;
+      onCancelReplyEdit();
+      if (isMobile.value) nextTick(() => listRef.value?.focusConversation?.(previous));
+    }
     if (typeof id === 'string' && id && id !== selectedConvId.value) {
+      onCancelReplyEdit();
       void selectConversation(id).then(() => {
         // Sau resolve: selectedConv đã có (từ list HOẶC selectedConvDetail). Đọc nick của nó.
         const convNick = (selectedConv.value as any)?.zaloAccount?.id as string | undefined;
@@ -651,71 +788,76 @@ function onLabelsSynced() {
 let chatMounted = false;
 onMounted(async () => {
   chatMounted = true;
-  if (!isMobile.value) {
-    await fetchZaloAccounts();
-    if (!chatMounted) return;
-    // 2026-06-09 — khôi phục Phạm vi xem đã lưu (validate quyền nick) TRƯỚC khi fetch
-    // conversations, để lần đầu load đúng scope đã chọn thay vì ALL rồi mới đổi.
-    restoreScope();
-    extraFilters.value = inboxFilters.buildQueryParams();
-    fetchConversations();
-    void fetchPriorityUnread(); // badge đậm tab Ưu tiên — load NGAY lúc mount (không debounce)
-    void fetchFollowingPairs(); // theo dõi — Set để cột 2 hiện chuông (anh chốt 2026-06-15)
-    fetchAiConfig();
-    initSocket(() => {
-      refreshPriorityUnread();
-      void fetchFollowingPairs();
+  compactPanelQuery?.addEventListener('change', onLayoutChange);
+  if (isMobile.value) window.addEventListener('online', onOnline);
+  await fetchZaloAccounts();
+  if (!chatMounted) return;
+  // 2026-06-09 — khôi phục Phạm vi xem đã lưu (validate quyền nick) TRƯỚC khi fetch
+  // conversations, để lần đầu load đúng scope đã chọn thay vì ALL rồi mới đổi.
+  restoreScope();
+  extraFilters.value = inboxFilters.buildQueryParams();
+  fetchConversations();
+  void fetchPriorityUnread(); // badge đậm tab Ưu tiên — load NGAY lúc mount (không debounce)
+  void fetchFollowingPairs(); // theo dõi — Set để cột 2 hiện chuông (anh chốt 2026-06-15)
+  fetchAiConfig();
+  initSocket(() => {
+    refreshPriorityUnread();
+    void fetchFollowingPairs();
+  });
+  registerSocketListeners(getSocket());
+  // 2026-06-06 (Anh chốt): listen 'friend:updated' để sync realtime giai đoạn KH
+  // cross-device. BE emit patch.statusId cho mọi friend của contact khi đổi trạng thái.
+  // Cập nhật conversations[].contact.statusId → cột 3 (DealStageSelector watch) + cột 4 đổi ngay.
+  const _socket = getSocket();
+  if (_socket) {
+    _socket.on('friend:updated', (p: {
+      contactId?: string;
+      zaloUidInNick?: string;
+      patch?: { statusId?: string | null; zaloLabels?: Array<{ id?: number; name?: string; color?: string }> };
+    }) => {
+      if (!p?.contactId || !p.patch) return;
+      // statusId → cột 3 (DealStageSelector watch) + cột 4 đổi ngay (toàn bộ friend của contact).
+      if ('statusId' in p.patch) {
+        for (const conv of conversations.value) {
+          if ((conv as any).contact?.id === p.contactId) {
+            (conv as any).contact.statusId = p.patch.statusId ?? null;
+          }
+        }
+      }
+      // 2026-06-06 (Anh chốt) — Tag Zalo Real realtime: BE emit patch.zaloLabels khi sync/assign.
+      // Match theo (contactId × zaloUidInNick = externalThreadId) — KHÔNG ghi đè mọi friend của
+      // contact, vì per-nick UID rule: cùng KH nhiều friend rows, mỗi nick label riêng.
+      // Cột 2 (ConversationList.displayTags) đọc friendship.zaloLabels → tự re-render.
+      if ('zaloLabels' in p.patch && Array.isArray(p.patch.zaloLabels)) {
+        for (const conv of conversations.value) {
+          const c = conv as any;
+          if (c.contact?.id !== p.contactId) continue;
+          // Khớp đúng friend row qua thread id (nếu BE gửi kèm), fallback theo contact.
+          if (p.zaloUidInNick && c.externalThreadId && c.externalThreadId !== p.zaloUidInNick) continue;
+          if (!c.friendship) c.friendship = {};
+          c.friendship.zaloLabels = p.patch.zaloLabels;
+        }
+      }
     });
-    registerSocketListeners(getSocket());
-    // 2026-06-06 (Anh chốt): listen 'friend:updated' để sync realtime giai đoạn KH
-    // cross-device. BE emit patch.statusId cho mọi friend của contact khi đổi trạng thái.
-    // Cập nhật conversations[].contact.statusId → cột 3 (DealStageSelector watch) + cột 4 đổi ngay.
-    const _socket = getSocket();
-    if (_socket) {
-      _socket.on('friend:updated', (p: {
-        contactId?: string;
-        zaloUidInNick?: string;
-        patch?: { statusId?: string | null; zaloLabels?: Array<{ id?: number; name?: string; color?: string }> };
-      }) => {
-        if (!p?.contactId || !p.patch) return;
-        // statusId → cột 3 (DealStageSelector watch) + cột 4 đổi ngay (toàn bộ friend của contact).
-        if ('statusId' in p.patch) {
-          for (const conv of conversations.value) {
-            if ((conv as any).contact?.id === p.contactId) {
-              (conv as any).contact.statusId = p.patch.statusId ?? null;
-            }
-          }
-        }
-        // 2026-06-06 (Anh chốt) — Tag Zalo Real realtime: BE emit patch.zaloLabels khi sync/assign.
-        // Match theo (contactId × zaloUidInNick = externalThreadId) — KHÔNG ghi đè mọi friend của
-        // contact, vì per-nick UID rule: cùng KH nhiều friend rows, mỗi nick label riêng.
-        // Cột 2 (ConversationList.displayTags) đọc friendship.zaloLabels → tự re-render.
-        if ('zaloLabels' in p.patch && Array.isArray(p.patch.zaloLabels)) {
-          for (const conv of conversations.value) {
-            const c = conv as any;
-            if (c.contact?.id !== p.contactId) continue;
-            // Khớp đúng friend row qua thread id (nếu BE gửi kèm), fallback theo contact.
-            if (p.zaloUidInNick && c.externalThreadId && c.externalThreadId !== p.zaloUidInNick) continue;
-            if (!c.friendship) c.friendship = {};
-            c.friendship.zaloLabels = p.patch.zaloLabels;
-          }
-        }
-      });
-    }
-    // Nếu URL đã có /chat/:convId → select luôn (deep-link)
-    const initId = route.params.convId;
-    if (typeof initId === 'string' && initId) {
-      selectConversation(initId);
-    }
-    window.addEventListener('zalo-labels-synced', onLabelsSynced);
-    // 2026-06-12 — tin mới đến (use-chat bắn 'chat:inbound-message') → refresh badge tab
-    // "Ưu tiên". Cần vì conv tab Ưu tiên không nằm trong list tab đang xem nên socket
-    // không cập nhật được badge tại chỗ. refreshPriorityUnread đã debounce 400ms.
-    window.addEventListener('chat:inbound-message', refreshPriorityUnread);
   }
+  // Nếu URL đã có /chat/:convId → select luôn (deep-link)
+  const initId = route.params.convId;
+  if (typeof initId === 'string' && initId) {
+    selectConversation(initId);
+  }
+  window.addEventListener('zalo-labels-synced', onLabelsSynced);
+  // 2026-06-12 — tin mới đến (use-chat bắn 'chat:inbound-message') → refresh badge tab
+  // "Ưu tiên". Cần vì conv tab Ưu tiên không nằm trong list tab đang xem nên socket
+  // không cập nhật được badge tại chỗ. refreshPriorityUnread đã debounce 400ms.
+  window.addEventListener('chat:inbound-message', refreshPriorityUnread);
 });
 onUnmounted(() => {
   chatMounted = false;
+  compactPanelQuery?.removeEventListener('change', onLayoutChange);
+  window.removeEventListener('online', onOnline);
+  if (priorityUnreadTimer) clearTimeout(priorityUnreadTimer);
+  if (filterApplyTimer) clearTimeout(filterApplyTimer);
+  clearTimeout(searchTimeout);
   destroySocket();
   window.removeEventListener('zalo-labels-synced', onLabelsSynced);
   window.removeEventListener('chat:inbound-message', refreshPriorityUnread);
@@ -736,73 +878,56 @@ watch(searchQuery, () => {
 </script>
 
 <style scoped>
-/* ════════ Responsive chat layout — adaptive 4 tier + filter collapse ════════
-   Filter rail có 2 mode: expanded (default tier width) hoặc collapsed (56px).
-   Collapse state qua :has(.filter-rail.collapsed) — auto sync khi FilterRail
-   toggle localStorage. Grid template column 1 thay đổi theo. */
 .smax-chat-grid {
+  --conv-col-w: clamp(300px, 28vw, 370px);
   display: grid;
-  grid-template-columns: 290px 380px 1fr 350px;
-  height: calc(100vh - var(--smax-topnav-h, 52px));
+  grid-template-columns: var(--conv-col-w) minmax(0, 1fr);
+  height: calc(100dvh - var(--smax-topnav-h, 50px));
+  position: relative;
   overflow: hidden;
-  background: var(--smax-grey-100);
+  background: var(--pilot-surface, #ffffff);
 }
 
-/* Khi info-panel đóng, col 4 collapse → grid auto-adjust */
-.smax-chat-grid:has(.smax-info-col:not(:empty)) { /* presence query placeholder */ }
-.smax-chat-grid:not(:has(.smax-info-col)) {
-  grid-template-columns: 290px 380px 1fr;
-}
-/* Khi filter rail collapsed → col 1 = 56px (cả new sidebar lẫn legacy) */
-.smax-chat-grid:has(.filter-rail.collapsed),
-.smax-chat-grid:has(.filter-sidebar.collapsed) {
-  grid-template-columns: 56px 380px 1fr 350px;
-}
-.smax-chat-grid:has(.filter-rail.collapsed):not(:has(.smax-info-col)),
-  .smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)),
-.smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)) {
-  grid-template-columns: 56px 380px 1fr;
-}
-
-.smax-conv-col,
-.smax-msg-col,
-.smax-info-col {
-  min-width: 0; min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-
+.smax-conv-col, .smax-msg-col, .smax-info-col { min-width: 0; min-height: 0; overflow: hidden; }
 .smax-conv-col {
-  border-right: 1px solid var(--smax-grey-200);
-  background: var(--smax-bg);
+  grid-column: 1; grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--pilot-border, #e7eaf0);
+  background: var(--pilot-surface, #ffffff);
 }
+.smax-msg-col {
+  grid-column: 2; grid-row: 1;
+  background: var(--pilot-surface-muted, #f7f9fc);
+}
+.smax-conv-col > :deep(.conv-list) { flex: 1; min-height: 0; }
 
-/* work-scope 2026-06-15 — 1 DÒNG "N tin ở M nick khác" ở đầu cột 2 (anh chốt: gọn) */
+/* work-scope 2026-06-15 — 1 DÒNG "N tin ở M nick khác" ở đầu cột */
 .out-of-scope-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 6px 12px;
-  background: #eff6ff;
+  padding: 5px 12px;
+  background: var(--pilot-accent-softer, #f2f8fc);
   border: none;
-  border-bottom: 1px solid #bfdbfe;
+  border-bottom: 1px solid color-mix(in srgb, var(--pilot-accent, #1786be) 20%, transparent);
   font-size: 12px;
   font-weight: 600;
-  color: #1e40af;
+  color: var(--pilot-accent-deep, #0b5880);
   cursor: pointer;
   text-align: left;
 }
-.out-of-scope-bar:hover { background: #dbeafe; }
-.out-of-scope-bar .oos-icon { color: #1e40af; }
+.out-of-scope-bar:hover { background: var(--pilot-accent-soft, #e4f1f8); }
+.out-of-scope-bar .oos-icon { color: var(--pilot-accent, #1786be); }
 .out-of-scope-bar .oos-text { line-height: 1.2; }
 
-/* FIX socket-chết v2 — banner mất kết nối realtime ở đầu cột 2 */
+/* FIX socket-chết v2 — banner mất kết nối realtime ở đầu cột */
 .realtime-offline-banner {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 12px;
+  padding: 5px 12px;
   font-size: 12px;
   font-weight: 500;
   color: #92400e;
@@ -821,83 +946,99 @@ watch(searchQuery, () => {
   50% { opacity: 0.3; }
 }
 
-.smax-msg-col {
-  background: var(--smax-grey-100);
+.scope-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.14);
+  z-index: 34;
 }
 
-/* HD+ compact: thu nhỏ chút để thread có thêm space */
-@media (max-width: 1700px) {
-  .smax-chat-grid { grid-template-columns: 260px 340px 1fr 310px; }
-  .smax-chat-grid:not(:has(.smax-info-col)) {
-    grid-template-columns: 260px 340px 1fr;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed),
-  .smax-chat-grid:has(.filter-sidebar.collapsed) {
-    grid-template-columns: 56px 340px 1fr 310px;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed):not(:has(.smax-info-col)),
-  .smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)) {
-    grid-template-columns: 56px 340px 1fr;
-  }
-}
-/* Tight: filter rail vẫn show nhưng compact */
-@media (max-width: 1440px) {
-  .smax-chat-grid { grid-template-columns: 240px 320px 1fr 280px; }
-  .smax-chat-grid:not(:has(.smax-info-col)) {
-    grid-template-columns: 240px 320px 1fr;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed),
-  .smax-chat-grid:has(.filter-sidebar.collapsed) {
-    grid-template-columns: 56px 320px 1fr 280px;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed):not(:has(.smax-info-col)),
-  .smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)) {
-    grid-template-columns: 56px 320px 1fr;
-  }
-}
-/* HD 1366 — target chính sale VN. Chèn 2026-06-06 (/plan-design-review), giữ :has() động đủ 4 trạng thái. */
-@media (max-width: 1366px) {
-  .smax-chat-grid { grid-template-columns: 220px 296px 1fr 288px; }
-  .smax-chat-grid:not(:has(.smax-info-col)) {
-    grid-template-columns: 220px 296px 1fr;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed),
-  .smax-chat-grid:has(.filter-sidebar.collapsed) {
-    grid-template-columns: 56px 296px 1fr 288px;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed):not(:has(.smax-info-col)),
-  .smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)) {
-    grid-template-columns: 56px 296px 1fr;
-  }
-}
-/* 1280 — XGA, vẫn giữ 4 cột, thread giữa ~450px đủ rộng. */
-@media (max-width: 1280px) {
-  .smax-chat-grid { grid-template-columns: 208px 280px 1fr 280px; }
-  .smax-chat-grid:not(:has(.smax-info-col)) {
-    grid-template-columns: 208px 280px 1fr;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed),
-  .smax-chat-grid:has(.filter-sidebar.collapsed) {
-    grid-template-columns: 56px 280px 1fr 280px;
-  }
-  .smax-chat-grid:has(.filter-rail.collapsed):not(:has(.smax-info-col)),
-  .smax-chat-grid:has(.filter-sidebar.collapsed):not(:has(.smax-info-col)) {
-    grid-template-columns: 56px 280px 1fr;
-  }
-}
-/* < 1200: drop filter rail */
-@media (max-width: 1200px) {
-  .smax-chat-grid { grid-template-columns: 0 320px 1fr 280px; }
-  .smax-chat-grid:not(:has(.smax-info-col)) {
-    grid-template-columns: 0 320px 1fr;
-  }
-  .smax-chat-grid > :first-child { display: none; }
-}
-/* < 1024: drop info panel too — chỉ còn conv list + thread */
-@media (max-width: 1024px) {
-  .smax-chat-grid { grid-template-columns: 320px 1fr; }
-  .smax-chat-grid > :first-child,
-  .smax-chat-grid > :nth-child(4) { display: none; }
+/* Desktop Filter Popover (cleanly anchored, zero column crowding) */
+.smax-chat-grid > :deep(#chat-scope) {
+  position: absolute;
+  top: 48px;
+  left: 14px;
+  width: 380px;
+  max-width: calc(100vw - 28px);
+  height: auto;
+  max-height: min(620px, calc(100dvh - 116px));
+  z-index: 40;
+  border-radius: 12px;
+  border: 1px solid var(--pilot-border, #e7eaf0);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.06);
 }
 
+/* Desktop (>= 1200px): dock Contact Info Panel as Column 3 cleanly */
+@media (min-width: 1200px) {
+  .smax-chat-grid.info-open {
+    grid-template-columns: var(--conv-col-w) minmax(0, 1fr) 316px;
+  }
+  .smax-info-col {
+    grid-column: 3;
+    grid-row: 1;
+    border-left: 1px solid var(--pilot-border, #e7eaf0);
+    position: static;
+    width: auto;
+    height: 100%;
+    box-shadow: none;
+  }
+}
+
+/* Narrow Tablet (768px–1199px): Contact Info slides cleanly from right */
+@media (max-width: 1199px) {
+  .smax-info-col {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(340px, 100%);
+    height: 100%;
+    z-index: 30;
+    border-left: 1px solid var(--pilot-border, #e7eaf0);
+    box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+  }
+}
+
+@media (max-width: 767px) {
+  .smax-chat-grid {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 48px - 56px - env(safe-area-inset-bottom, 0px));
+  }
+  .smax-chat-grid.has-thread {
+    height: calc(100dvh - 48px);
+  }
+  .smax-conv-col, .smax-msg-col {
+    flex: 1;
+    min-height: 0;
+    border-right: none;
+  }
+  .scope-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 109;
+    background: rgba(15, 23, 42, 0.36);
+    backdrop-filter: blur(1px);
+  }
+  .smax-chat-grid > :deep(#chat-scope) {
+    position: fixed;
+    inset: auto 0 0 0;
+    left: 0;
+    top: auto;
+    z-index: 110;
+    width: 100%;
+    max-width: 100%;
+    max-height: 86dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-radius: 16px 16px 0 0;
+    border-bottom: 0;
+    box-shadow: 0 -12px 36px rgba(15, 23, 42, 0.22);
+  }
+  .smax-info-col {
+    width: 100%;
+    z-index: 105;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .realtime-offline-banner .dot { animation: none; }
+}
 </style>

@@ -65,8 +65,8 @@ const boxTooltip = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: white;
-  border: 1px solid var(--smax-grey-300, #d4d8e0);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, var(--smax-grey-300, #d4d8e0));
   border-radius: 12px;
   padding: 2px 8px 2px 6px;
   cursor: pointer;

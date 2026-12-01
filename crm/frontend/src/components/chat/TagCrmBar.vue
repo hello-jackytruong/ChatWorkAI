@@ -381,20 +381,20 @@ function goToSettings() {
   font-weight: 500;
   border: 1.4px solid;
   --tag-color: #546E7A;
-  background: color-mix(in srgb, var(--tag-color) 12%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 75%, white);
-  color: color-mix(in srgb, var(--tag-color) 78%, black);
+  background: color-mix(in srgb, var(--tag-color) 14%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 70%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 78%, var(--mix-fg, black));
   white-space: nowrap;
   flex-shrink: 0;
 }
 .t2-tag-pill.is-zalo-real {
-  background: color-mix(in srgb, var(--tag-color) 14%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 80%, white);
+  background: color-mix(in srgb, var(--tag-color) 16%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 75%, var(--surface, white));
   cursor: help;
 }
 .t2-tag-pill.is-auto {
-  background: color-mix(in srgb, var(--tag-color) 10%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 60%, white);
+  background: color-mix(in srgb, var(--tag-color) 12%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 60%, var(--surface, white));
   font-weight: 600;
   cursor: help;
 }
@@ -403,9 +403,9 @@ function goToSettings() {
    CHỮ vẫn lấy từ --tag-color (màu tag trong setting) nhưng làm ĐẬM để luôn đọc rõ trên nền nhạt. */
 .t2-tag-pill.group-detect,
 .t2-tag-pill.group-engagement {
-  background: color-mix(in srgb, var(--bar-bg) 14%, white);
-  border-color: color-mix(in srgb, var(--bar-bg) 55%, white);
-  color: color-mix(in srgb, var(--tag-color) 82%, black);
+  background: color-mix(in srgb, var(--bar-bg) 16%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--bar-bg) 55%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 82%, var(--mix-fg, black));
 }
 .t2-tag-pill.is-manual {
   /* Sale gắn được — hiển thị X button */
@@ -427,9 +427,9 @@ function goToSettings() {
 .tag-x:hover { opacity: 1; }
 
 .tag-add-btn {
-  background: white;
-  border: 1px dashed #b0bec5;
-  color: #546E7A;
+  background: var(--surface, white);
+  border: 1px dashed var(--ink-4, #b0bec5);
+  color: var(--ink-2, #546E7A);
   padding: 4px 10px;
   border-radius: 12px;
   font-size: 12px;
@@ -437,30 +437,32 @@ function goToSettings() {
   flex-shrink: 0;
 }
 .tag-add-btn:hover {
-  background: #f5f7fa;
-  border-color: #546E7A;
+  background: var(--surface-3, #f5f7fa);
+  border-color: var(--ink-3, #546E7A);
 }
 
 /* Dropdown picker */
 .tag-dropdown {
-  background: white;
-  border: 1px solid #dddddd;
+  background: var(--surface, white);
+  border: 1px solid var(--line, #dddddd);
   border-radius: 8px;
   min-width: 280px;
   max-width: 360px;
   max-height: 360px;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  box-shadow: var(--sh-lg, 0 8px 24px rgba(0,0,0,0.12));
 }
 .dd-search {
   padding: 8px 8px 6px;
-  border-bottom: 1px solid #eef0f3;
+  border-bottom: 1px solid var(--line-2, #eef0f3);
 }
 .dd-search input {
   width: 100%;
   padding: 6px 10px;
-  border: 1px solid #dddddd;
+  border: 1px solid var(--line, #dddddd);
+  background: var(--surface-2, #f7f9fc);
+  color: var(--ink, #141a24);
   border-radius: 6px;
   font-size: 13px;
   box-sizing: border-box;
@@ -476,15 +478,15 @@ function goToSettings() {
   gap: 8px;
   width: 100%;
   padding: 8px 12px;
-  background: white;
+  background: var(--surface, white);
   border: none;
   cursor: pointer;
   font-size: 13px;
-  color: #181d26;
+  color: var(--ink, #181d26);
   text-align: left;
 }
-.dd-option:hover { background: #f5f7fa; }
-.dd-option.active { background: #e8f3ff; }
+.dd-option:hover { background: var(--surface-3, #f5f7fa); }
+.dd-option.active { background: var(--brand-soft, #e8f3ff); }
 .dd-color-dot {
   width: 12px;
   height: 12px;
@@ -504,18 +506,18 @@ function goToSettings() {
   display: block;
   width: 100%;
   padding: 8px 12px;
-  background: white;
+  background: var(--surface, white);
   border: none;
-  border-top: 1px dashed #dddddd;
+  border-top: 1px dashed var(--line, #dddddd);
   cursor: pointer;
   font-size: 12px;
-  color: #0068FF;
+  color: var(--brand, #0068FF);
   font-weight: 500;
   text-align: left;
 }
-.dd-create-inline:hover { background: #f5f7fa; }
+.dd-create-inline:hover { background: var(--surface-3, #f5f7fa); }
 .dd-footer {
-  border-top: 1px solid #eef0f3;
+  border-top: 1px solid var(--line-2, #eef0f3);
   padding: 6px;
 }
 .dd-settings-link {
@@ -528,11 +530,23 @@ function goToSettings() {
   border: none;
   cursor: pointer;
   font-size: 11px;
-  color: #41454d;
+  color: var(--ink-2, #41454d);
 }
-.dd-settings-link:hover { background: #f5f7fa; }
+.dd-settings-link:hover { background: var(--surface-3, #f5f7fa); }
 .settings-icon { font-size: 12px; display: inline-flex; align-items: center; }
 /* Icon Lucide chrome — căn giữa (2026-06-08). */
 .bar-label, .tag-x, .dd-check { display: inline-flex; align-items: center; justify-content: center; }
 .bar-label svg, .tag-x svg, .dd-check svg, .settings-icon svg { display: block; }
+
+@media (max-width: 767px) {
+  .tag-crm-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 4px 2px;
+    gap: 5px;
+    min-height: 28px;
+  }
+  .tag-crm-bar::-webkit-scrollbar { display: none; }
+}
 </style>

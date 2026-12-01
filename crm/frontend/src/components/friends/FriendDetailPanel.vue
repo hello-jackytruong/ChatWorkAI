@@ -311,6 +311,17 @@ function formatRelative(iso: string): string {
 .tag-chip.yellow { background: #fef9c3; color: #854d0e; border-color: transparent; }
 .tag-chip.purple { background: #ede9fe; color: #5b21b6; border-color: transparent; }
 
+:global([data-theme="dark"]) .badge.success,
+:global([data-theme="dark"]) .tag-chip.green { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+:global([data-theme="dark"]) .badge.warn,
+:global([data-theme="dark"]) .tag-chip.yellow { background: rgba(245, 165, 36, 0.18); color: #fcd34d; }
+:global([data-theme="dark"]) .badge.info,
+:global([data-theme="dark"]) .badge.cold,
+:global([data-theme="dark"]) .tag-chip.blue { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+:global([data-theme="dark"]) .tag-chip.red { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+:global([data-theme="dark"]) .tag-chip.purple { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; }
+:global([data-theme="dark"]) .badge.grey { color: var(--ink-3); }
+
 .panel-foot {
   padding: 10px 16px;
   border-top: 1px solid var(--line);

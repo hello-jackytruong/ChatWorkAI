@@ -231,13 +231,13 @@ defineExpose({ refresh: fetchTimeline });
 
 <style scoped>
 .engagement-heatmap {
-  background: white;
-  border: 1px solid #E4E5E9;
-  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #E4E5E9);
+  border-radius: var(--ui-r-card, 12px);
   padding: 16px 18px;
   font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
   font-size: 13px;
-  color: #1F2D3D;
+  color: var(--ink, #1F2D3D);
 }
 .eh-header {
   display: flex;
@@ -253,6 +253,7 @@ defineExpose({ refresh: fetchTimeline });
   align-items: center;
   gap: 6px;
   margin: 0;
+  color: var(--ink, #1F2D3D);
 }
 .eh-icon { font-size: 14px; }
 .eh-pattern {
@@ -266,8 +267,8 @@ defineExpose({ refresh: fetchTimeline });
 .eh-pattern.pattern-champion { background: #FFFBEB; color: #F59E0B; }
 .eh-pattern.pattern-stable { background: #EFF6FF; color: #3B82F6; }
 .eh-pattern.pattern-cooling { background: #FFF7ED; color: #F97316; }
-.eh-pattern.pattern-cold { background: #F4F4F7; color: #9CA3AF; }
-.eh-pattern.pattern-noise { background: #F4F4F7; color: #97A0AC; font-style: italic; }
+.eh-pattern.pattern-cold { background: var(--surface-3, #F4F4F7); color: var(--ink-4, #9CA3AF); }
+.eh-pattern.pattern-noise { background: var(--surface-3, #F4F4F7); color: var(--ink-4, #97A0AC); font-style: italic; }
 
 .eh-grid { margin-bottom: 12px; }
 .eh-day-header,
@@ -280,7 +281,7 @@ defineExpose({ refresh: fetchTimeline });
 .eh-day-header {
   font-size: 9px;
   font-weight: 600;
-  color: #97A0AC;
+  color: var(--ink-4, #97A0AC);
   text-align: center;
   margin-bottom: 4px;
 }
@@ -289,7 +290,7 @@ defineExpose({ refresh: fetchTimeline });
 .eh-row-label {
   font-size: 9.5px;
   font-weight: 600;
-  color: #97A0AC;
+  color: var(--ink-4, #97A0AC);
   text-align: right;
   padding-right: 4px;
 }
@@ -299,13 +300,16 @@ defineExpose({ refresh: fetchTimeline });
   cursor: pointer;
   transition: outline 0.1s;
 }
-.eh-cell[data-level="0"] { background: #F4F4F7; }
+.eh-cell[data-level="0"] { background: var(--surface-3, #F4F4F7); }
 .eh-cell[data-level="1"] { background: #DCFCE7; }
 .eh-cell[data-level="2"] { background: #86EFAC; }
 .eh-cell[data-level="3"] { background: #4ADE80; }
 .eh-cell[data-level="4"] { background: #16A34A; }
+:global([data-theme="dark"]) .eh-cell[data-level="1"] { background: rgba(34, 197, 94, 0.22); }
+:global([data-theme="dark"]) .eh-cell[data-level="2"] { background: rgba(34, 197, 94, 0.42); }
+:global([data-theme="dark"]) .eh-cell[data-level="3"] { background: rgba(34, 197, 94, 0.65); }
 .eh-cell:hover {
-  outline: 2px solid #5E6AD2;
+  outline: 2px solid var(--brand, #1385bd);
   outline-offset: 1px;
 }
 
@@ -314,20 +318,20 @@ defineExpose({ refresh: fetchTimeline });
   flex-direction: column;
   gap: 4px;
   padding: 10px 0;
-  border-top: 1px solid #E4E5E9;
-  border-bottom: 1px solid #E4E5E9;
+  border-top: 1px solid var(--line, #E4E5E9);
+  border-bottom: 1px solid var(--line, #E4E5E9);
   font-size: 12px;
 }
 .eh-meta-item {
   display: flex;
   justify-content: space-between;
 }
-.meta-label { color: #6B7785; }
+.meta-label { color: var(--ink-3, #6B7785); }
 .meta-value { font-weight: 600; }
 .meta-value.up { color: #16A34A; }
 .meta-value.down { color: #EF4444; }
-.meta-value.flat { color: #6B7785; }
-.meta-value.score { color: #5E6AD2; }
+.meta-value.flat { color: var(--ink-3, #6B7785); }
+.meta-value.score { color: var(--brand, #1385bd); }
 
 .eh-breakdown {
   margin-top: 10px;
@@ -345,14 +349,14 @@ defineExpose({ refresh: fetchTimeline });
   gap: 6px;
 }
 .bd-label {
-  color: #6B7785;
+  color: var(--ink-3, #6B7785);
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1 1 auto;
   min-width: 0;
 }
-.bd-val { font-weight: 600; color: #1F2D3D; flex: 0 0 auto; }
-.bd-val-sub { font-weight: 500; color: #97A0AC; font-size: 10.5px; }
+.bd-val { font-weight: 600; color: var(--ink, #1F2D3D); flex: 0 0 auto; }
+.bd-val-sub { font-weight: 500; color: var(--ink-4, #97A0AC); font-size: 10.5px; }
 
 /* Loading skeleton */
 .eh-skeleton {
@@ -371,10 +375,14 @@ defineExpose({ refresh: fetchTimeline });
 }
 .sk-cell {
   aspect-ratio: 1;
-  background: #F4F4F7;
+  background: var(--surface-3, #F4F4F7);
   border-radius: 3px;
   animation: pulse 1.4s ease-in-out infinite;
 }
+:global([data-theme="dark"]) .eh-pattern.pattern-hot { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+:global([data-theme="dark"]) .eh-pattern.pattern-champion { background: rgba(245, 165, 36, 0.18); color: #fcd34d; }
+:global([data-theme="dark"]) .eh-pattern.pattern-stable { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+:global([data-theme="dark"]) .eh-pattern.pattern-cooling { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }

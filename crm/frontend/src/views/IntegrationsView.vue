@@ -1,8 +1,8 @@
 <template>
-  <div>
-    <div class="d-flex align-center mb-4">
-      <h1 class="text-h4">
-        <v-icon class="mr-2" style="color: #00F2FF;">mdi-connection</v-icon>
+  <div class="iv-wrap">
+    <div class="d-flex align-center mb-4 flex-wrap gap-2">
+      <h1 class="text-h6 font-weight-bold d-flex align-center gap-2">
+        <v-icon color="primary">mdi-connection</v-icon>
         Tích hợp
       </h1>
       <v-spacer />
@@ -289,3 +289,8 @@ async function handleSync(id: string) {
 
 onMounted(fetchIntegrations);
 </script>
+
+<style scoped>
+.iv-wrap { max-width: 1200px; }
+.iv-wrap :deep(.v-card) { border-radius: var(--ui-r-card, 12px) !important; }
+</style>

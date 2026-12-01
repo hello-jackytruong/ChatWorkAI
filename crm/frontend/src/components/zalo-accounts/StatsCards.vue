@@ -147,13 +147,13 @@ function formatNum(n: number): string {
   flex: 1;
   height: 5px;
   border-radius: 99px;
-  background: #F3F4F6;
+  background: var(--surface-3, #f1f4f9);
   overflow: hidden;
 }
 .bar > i {
   display: block;
   height: 100%;
-  background: #6366F1;
+  background: var(--brand, #1786be);
   border-radius: 99px;
 }
 .bar-pct {

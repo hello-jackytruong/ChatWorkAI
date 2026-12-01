@@ -858,4 +858,18 @@ function deltaIcon(d: number): string {
   font-size: 11px; font-weight: 700; color: #fff; overflow: hidden; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fn-seg.s0 { background: var(--rk-brand-700, #0b5880); } .fn-seg.s1 { background: var(--rk-brand, #1786be); }
 .fn-seg.s2 { background: #4fb0e0; } .fn-seg.s3 { background: #9fd3ec; color: var(--rk-brand-700, #0b5880); }
+
+:global([data-theme="dark"]) .hh-c,
+:global([data-theme="dark"]) .hh-c.hl0 { background: var(--rk-surface-2, #22262e); }
+:global([data-theme="dark"]) .hh-c.hl1 { background: rgba(41, 155, 214, 0.22); }
+:global([data-theme="dark"]) .hh-c.hl2 { background: rgba(41, 155, 214, 0.42); }
+:global([data-theme="dark"]) .hh-c.hl3 { background: rgba(41, 155, 214, 0.68); }
+:global([data-theme="dark"]) .fn-seg.s3 { color: #0b2536; }
+
+@media (max-width: 767px) {
+  .mod-nm { width: 112px; }
+  .mod-vv { width: 76px; }
+  .fn-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .fn-nm { width: 100%; }
+}
 </style>

@@ -1,44 +1,45 @@
 <template>
-  <div class="d-flex flex-column h-100">
-    <!-- Toolbar -->
-    <div class="d-flex align-center pa-4 pb-2 gap-3">
-      <h1 class="text-h5 mr-2">Nhóm Zalo</h1>
-      <v-select
-        v-model="selectedAccountId"
-        :items="accounts"
-        item-title="displayName"
-        item-value="id"
-        label="Tài khoản"
-        variant="outlined"
-        density="compact"
-        hide-details
-        style="max-width: 240px"
-        :loading="accountLoading"
-        @update:model-value="onAccountChange"
-      >
-        <template #item="{ props: itemProps, item }">
-          <v-list-item v-bind="itemProps">
-            <template #append>
-              <v-chip size="x-small" :color="statusColor(item.liveStatus || item.status)" variant="tonal">
-                {{ statusText(item.liveStatus || item.status) }}
-              </v-chip>
-            </template>
-          </v-list-item>
-        </template>
-      </v-select>
-      <v-btn
-        icon="mdi-refresh"
-        variant="text"
-        :loading="loading"
-        :disabled="!selectedAccountId"
-        @click="refresh"
-      />
-    </div>
+  <div class="d-flex flex-column h-100 grp-page">
+    <PilotPageHeader title="Nhóm Zalo" bar>
+      <template #actions>
+        <v-select
+          v-model="selectedAccountId"
+          :items="accounts"
+          item-title="displayName"
+          item-value="id"
+          label="Tài khoản"
+          variant="outlined"
+          density="compact"
+          hide-details
+          class="grp-account-select"
+          :loading="accountLoading"
+          @update:model-value="onAccountChange"
+        >
+          <template #item="{ props: itemProps, item }">
+            <v-list-item v-bind="itemProps">
+              <template #append>
+                <v-chip size="x-small" :color="statusColor(item.liveStatus || item.status)" variant="tonal">
+                  {{ statusText(item.liveStatus || item.status) }}
+                </v-chip>
+              </template>
+            </v-list-item>
+          </template>
+        </v-select>
+        <v-btn
+          icon="mdi-refresh"
+          variant="outlined"
+          size="small"
+          :loading="loading"
+          :disabled="!selectedAccountId"
+          @click="refresh"
+        />
+      </template>
+    </PilotPageHeader>
 
     <!-- Two-panel layout -->
-    <div class="d-flex flex-1-1 overflow-hidden mx-4 mb-4 gap-3">
+    <div class="d-flex flex-1-1 overflow-hidden grp-body gap-3">
       <!-- Left: Group list -->
-      <v-card variant="outlined" class="d-flex flex-column overflow-hidden" style="width: 280px; min-width: 240px">
+      <v-card variant="outlined" class="d-flex flex-column overflow-hidden grp-list-card">
         <GroupList
           :groups="groups"
           :selected-id="selectedGroupId"
@@ -134,6 +135,7 @@
 <script setup lang="ts">
 import { ref, reactive } from 'vue';
 import { useRouter } from 'vue-router';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import { api } from '@/api/index';
 import { useSelectedAccount } from '@/composables/use-selected-account';
 import { useGroups } from '@/composables/use-groups';
@@ -305,3 +307,19 @@ async function onSharePoll(poll: { id?: string; pollId?: string }) {
   else notify('Chia sẻ bình chọn thất bại', 'error');
 }
 </script>
+
+<style scoped>
+.grp-page { background: var(--pilot-surface-muted, #f7f9fc); }
+.grp-body { padding: var(--ui-pad-page, 16px 20px); }
+.grp-list-card { width: 280px; min-width: 240px; flex-shrink: 0; }
+.grp-account-select { width: 230px; min-width: 190px; }
+.grp-page :deep(.v-card) {
+  border-radius: var(--ui-r-card, 12px) !important;
+  border-color: var(--pilot-border, #e7eaf0) !important;
+}
+@media (max-width: 767px) {
+  .grp-body { flex-direction: column; overflow-y: auto; padding: var(--ui-pad-page-m, 12px); }
+  .grp-list-card { width: 100%; min-width: 0; max-height: 260px; }
+  .grp-account-select { flex: 1; min-width: 140px; }
+}
+</style>

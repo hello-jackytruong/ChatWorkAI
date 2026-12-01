@@ -62,12 +62,14 @@ const actorTypeClass = computed(() => `type-${props.actorType}`);
 
 <style scoped>
 .mention-popover {
-  background: #fff;
-  border-radius: 10px;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-card, 12px);
   padding: 12px 14px;
   min-width: 240px;
   max-width: 320px;
-  box-shadow: 0 6px 24px rgba(0,0,0,0.15);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.18);
 }
 .mp-header {
   display: flex;

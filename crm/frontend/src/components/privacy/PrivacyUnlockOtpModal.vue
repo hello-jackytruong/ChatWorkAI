@@ -486,64 +486,65 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: center; padding: 20px;
 }
 .otp-modal {
-  background: white; border-radius: 14px; width: 100%; max-width: 480px;
-  max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+  background: var(--surface, white); color: var(--ink, #181d26); border-radius: 14px; width: 100%; max-width: 480px;
+  border: 1px solid var(--line, #e7eaf0);
+  max-height: 90dvh; display: flex; flex-direction: column; overflow: auto;
+  box-shadow: var(--sh-pop, 0 20px 60px rgba(0, 0, 0, 0.25));
 }
 .otp-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 18px 22px; border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  padding: 18px 22px; border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.08));
 }
-.otp-header h3 { margin: 0; font-size: 17px; font-weight: 600; color: #181d26; }
+.otp-header h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--ink, #181d26); }
 .otp-close {
   border: 0; background: transparent; font-size: 24px; cursor: pointer;
-  width: 32px; height: 32px; line-height: 1; border-radius: 6px; color: #555;
+  width: 32px; height: 32px; line-height: 1; border-radius: 6px; color: var(--ink-3, #555);
 }
-.otp-close:hover:not(:disabled) { background: rgba(0, 0, 0, 0.06); }
+.otp-close:hover:not(:disabled) { background: var(--surface-3, rgba(0, 0, 0, 0.06)); }
 .otp-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
-.otp-sub { font-size: 13px; color: #555; margin: 0 0 8px; line-height: 1.5; }
-.otp-sub b { color: #181d26; }
+.otp-sub { font-size: 13px; color: var(--ink-2, #555); margin: 0 0 8px; line-height: 1.5; }
+.otp-sub b { color: var(--ink, #181d26); }
 /* Zalo target: SĐT + tên nick nội bộ (Zalo chính của user) — anh chốt 2026-06-11 */
 .otp-zalo-target {
   display: flex; align-items: center; gap: 8px;
-  background: #eef4ff; border: 1px solid #cfe0ff; border-radius: 9px;
+  background: var(--brand-softer, #eef4ff); border: 1px solid color-mix(in srgb, var(--brand, #1786be) 30%, transparent); border-radius: 9px;
   padding: 9px 12px; margin: 4px 0 4px;
 }
-.otp-zalo-target svg { width: 18px; height: 18px; color: #1a4ba8; flex-shrink: 0; }
-.ozt-text { font-size: 13.5px; font-weight: 700; color: #1a4ba8; font-variant-numeric: tabular-nums; }
-.ozt-hint { font-size: 11px; color: #6b85b8; margin-left: auto; white-space: nowrap; }
+.otp-zalo-target svg { width: 18px; height: 18px; color: var(--brand-700, #1a4ba8); flex-shrink: 0; }
+.ozt-text { font-size: 13.5px; font-weight: 700; color: var(--brand-700, #1a4ba8); font-variant-numeric: tabular-nums; }
+.ozt-hint { font-size: 11px; color: var(--ink-3, #6b85b8); margin-left: auto; white-space: nowrap; }
 
 .duration-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
 }
 .duration-card {
-  border: 1.5px solid #d6d8de; background: white; border-radius: 9px;
+  border: 1.5px solid var(--line, #d6d8de); background: var(--surface, white); border-radius: 9px;
   padding: 14px 12px; cursor: pointer; transition: all 0.15s;
   font: inherit; text-align: center;
   display: flex; flex-direction: column; gap: 4px;
 }
-.duration-card:hover { border-color: #6b8cdf; background: #f5f7fb; }
-.duration-card.active { border-color: #2d6cdf; background: #e8f0fc; box-shadow: 0 0 0 3px rgba(45, 108, 223, 0.15); }
+.duration-card:hover { border-color: var(--brand, #6b8cdf); background: var(--surface-3, #f5f7fb); }
+.duration-card.active { border-color: var(--brand, #2d6cdf); background: var(--brand-soft, #e8f0fc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand, #2d6cdf) 20%, transparent); }
 .dur-icon { font-size: 20px; }
-.dur-label { font-weight: 600; font-size: 14px; color: #181d26; }
-.dur-sub { font-size: 11px; color: #888; }
+.dur-label { font-weight: 600; font-size: 14px; color: var(--ink, #181d26); }
+.dur-sub { font-size: 11px; color: var(--ink-3, #888); }
 
 .otp-info {
   display: flex; gap: 12px; padding: 12px 14px;
-  background: #eef4ff; border-radius: 9px; border-left: 3px solid #2d6cdf;
+  background: var(--brand-softer, #eef4ff); border-radius: 9px; border-left: 3px solid var(--brand, #2d6cdf);
 }
 .otp-info-icon { font-size: 22px; }
-.otp-info-title { font-weight: 600; font-size: 14px; color: #1a4ba8; }
-.otp-info-sub { font-size: 13px; color: #444; margin-top: 3px; line-height: 1.5; }
-.text-orange { color: #d97706; }
+.otp-info-title { font-weight: 600; font-size: 14px; color: var(--brand-700, #1a4ba8); }
+.otp-info-sub { font-size: 13px; color: var(--ink-2, #444); margin-top: 3px; line-height: 1.5; }
+.text-orange { color: var(--warning, #d97706); }
 
 .otp-input-row { display: flex; gap: 12px; justify-content: center; margin: 8px 0; }
 .otp-digit {
   width: 56px; height: 64px; text-align: center;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 28px; font-weight: 700;
-  border: 2px solid #d6d8de; border-radius: 9px; background: white;
-  color: #181d26;
+  border: 2px solid var(--line, #d6d8de); border-radius: 9px; background: var(--surface-2, white);
+  color: var(--ink, #181d26);
 }
 .otp-digit:focus { outline: 2px solid #2d6cdf55; border-color: #2d6cdf; }
 

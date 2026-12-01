@@ -580,18 +580,18 @@ defineExpose({ rootCount: rootNoteCount });
 }
 .tl-seg-tab:hover { color: var(--smax-text); }
 .tl-seg-tab.on {
-  background: #fff;
+  background: var(--surface, #fff);
   color: var(--smax-primary, #1786be);
-  box-shadow: 0 1px 2px rgba(20,26,36,.05);
+  box-shadow: 0 1px 2px rgba(20,26,36,.08);
 }
 /* Settings cog — button vuông 38px tách riêng — hs-chat .cx-tl-cog */
 .tl-cog {
   flex: none;
-  width: 38px;
-  height: 38px;
-  border: 1px solid var(--smax-grey-200, #e7eaf0);
-  background: #fff;
-  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--smax-grey-200, var(--line, #e7eaf0));
+  background: var(--surface, #fff);
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   color: var(--smax-grey-700);
   display: flex;
@@ -602,10 +602,11 @@ defineExpose({ rootCount: rootNoteCount });
 .tl-cog:hover { background: var(--smax-primary-soft); color: var(--smax-primary); border-color: var(--smax-primary-soft); }
 
 .settings-dropdown {
-  background: #fff;
-  border-radius: 10px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
   padding: 8px 4px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.15);
+  box-shadow: 0 6px 20px rgba(0,0,0,0.2);
   min-width: 220px;
 }
 .sd-title {
@@ -654,10 +655,10 @@ defineExpose({ rootCount: rootNoteCount });
   display: flex;
   align-items: flex-end;
   gap: 5px;
-  border: 1.5px solid var(--smax-grey-200);
-  border-radius: 8px;
+  border: 1px solid var(--smax-grey-200, var(--line, #e7eaf0));
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 5px 5px 5px 8px;
-  background: #fff;
+  background: var(--surface, #fff);
   transition: border-color 0.15s;
 }
 .note-composer:focus-within {

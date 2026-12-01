@@ -18,7 +18,11 @@
   --smax-grey-100: #f5f6fa;
   --smax-grey-200: #ebedf0;
   --smax-grey-300: #d4d8de;
+  --smax-grey-500: #7c8496;
+  --smax-grey-600: #656e82;
   --smax-grey-700: #5a6478;
+  --smax-grey-800: #333c4d;
+  --smax-grey-900: #141a24;
   --smax-text: #212121;
 
   /* Surfaces */
@@ -56,7 +60,30 @@
   --smax-radius-md: 7px;
   --smax-radius-lg: 9px;
   --smax-radius-xl: 13px;
-  --smax-topnav-h: 48px; /* khớp chiều cao thật .smax-topnav (DefaultLayout) — fix cuộn dư 2px 2026-06-14 */
+  --smax-topnav-h: 50px; /* khớp chiều cao .smax-topnav (DefaultLayout) */
+}
+
+:root[data-theme="dark"] {
+  --smax-primary: #299bd6;
+  --smax-primary-hover: #38bdf8;
+  --smax-primary-soft: rgba(41, 155, 214, 0.16);
+  --smax-primary-700: #7dd3fc;
+
+  --smax-grey-50: #1e2229;
+  --smax-grey-100: #111317;
+  --smax-grey-200: #2a2f3a;
+  --smax-grey-300: #373e4c;
+  --smax-grey-500: #8592a6;
+  --smax-grey-600: #94a3b8;
+  --smax-grey-700: #cbd5e1;
+  --smax-grey-800: #e2e8f0;
+  --smax-grey-900: #f1f5f9;
+  --smax-text: #f1f5f9;
+
+  --smax-bg: #181b20;
+  --smax-header-bg: #181b20;
+  --smax-bubble-self: #0e4a6e;
+  --smax-group-bg: rgba(249, 115, 22, 0.16);
 }
 
 /* ════════ Helper utility classes ════════ */

@@ -67,25 +67,25 @@ const roleClass = computed(() => `role-${authStore.user?.role || 'member'}`);
 
 <style scoped>
 .profile-page { max-width: 720px; font-family: inherit; }
-.page-head { margin-bottom: 24px; }
-.page-title { font-size: 20px; font-weight: 700; color: #1F2D3D; margin: 0 0 4px; }
-.page-desc { font-size: 13px; color: #6B7785; margin: 0; }
+.page-head { margin-bottom: 20px; }
+.page-title { font-size: 19px; font-weight: 700; color: var(--ink, #141a24); margin: 0 0 4px; }
+.page-desc { font-size: 13px; color: var(--ink-3, #6b7488); margin: 0; }
 
 .profile-card {
-  background: white;
-  border: 1px solid #E4E5E9;
-  border-radius: 12px;
-  padding: 24px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
+  padding: 20px;
   display: flex;
-  gap: 24px;
-  margin-bottom: 20px;
+  gap: 20px;
+  margin-bottom: 18px;
 }
 .pc-avatar { flex-shrink: 0; }
 .avatar-circle {
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #5E6AD2, #8B5CF6);
+  background: linear-gradient(135deg, var(--brand, #1786be), var(--brand-600, #0f6fa0));
   color: white;
   font-size: 24px;
   font-weight: 700;
@@ -94,17 +94,17 @@ const roleClass = computed(() => `role-${authStore.user?.role || 'member'}`);
   justify-content: center;
 }
 .pc-info { flex: 1; display: flex; flex-direction: column; gap: 14px; }
-.pc-row { display: flex; align-items: baseline; gap: 16px; }
+.pc-row { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .pc-row label {
   width: 100px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #6B7785;
+  color: var(--ink-3, #6b7488);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-.pc-value { font-size: 14px; color: #1F2D3D; font-weight: 500; }
-.pc-value.muted { font-size: 12px; color: #97A0AC; font-family: monospace; }
+.pc-value { font-size: 14px; color: var(--ink, #141a24); font-weight: 500; }
+.pc-value.muted { font-size: 12px; color: var(--ink-4, #97a0b3); font-family: monospace; }
 
 .role-chip {
   display: inline-block;
@@ -113,26 +113,37 @@ const roleClass = computed(() => `role-${authStore.user?.role || 'member'}`);
   font-size: 11.5px;
   font-weight: 600;
 }
-.role-chip.role-owner { background: #FEF3C7; color: #92400E; }
-.role-chip.role-admin { background: #EEF0FF; color: #5E6AD2; }
-.role-chip.role-member { background: #DCFCE7; color: #166534; }
+.role-chip.role-owner { background: var(--warning-soft, #fdf3e2); color: #92400e; }
+.role-chip.role-admin { background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be); }
+.role-chip.role-member { background: var(--success-soft, #e7f7ef); color: #166534; }
 
-.actions { display: flex; gap: 10px; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .btn-ghost,
 .btn-primary {
-  padding: 9px 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 14px;
   font-size: 13px;
-  font-weight: 500;
-  border-radius: 8px;
-  border: 1px solid #E4E5E9;
-  background: white;
-  color: #1F2D3D;
+  font-weight: 600;
+  border-radius: var(--ui-r-ctrl, 8px);
+  border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
   cursor: pointer;
   font-family: inherit;
   text-decoration: none;
-  display: inline-block;
 }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); }
 .btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-primary { background: #5E6AD2; border-color: #5E6AD2; color: white; }
-.btn-primary:hover { background: #4E5AB8; }
+.btn-primary { background: var(--brand, #1786be); border-color: var(--brand, #1786be); color: white; }
+.btn-primary:hover { background: var(--brand-600, #0f6fa0); }
+
+:global([data-theme="dark"]) .profile-page .role-chip.role-owner { color: #fcd34d; }
+:global([data-theme="dark"]) .profile-page .role-chip.role-member { color: #86efac; }
+
+@media (max-width: 767px) {
+  .profile-card { flex-direction: column; padding: 16px; gap: 14px; }
+}
 </style>

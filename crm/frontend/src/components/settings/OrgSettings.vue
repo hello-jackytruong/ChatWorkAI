@@ -1,128 +1,135 @@
 <template>
   <div class="org-settings-layout">
+    <PilotPageHeader title="Hồ sơ tổ chức">
+      <template #actions>
+          <v-btn
+            v-if="authStore.isOwner && loadState === 'ready'"
+            color="primary"
+            :loading="saving"
+            :disabled="!canSave"
+            @click="handleSave"
+          >
+            Lưu thay đổi
+          </v-btn>
+          <p v-else-if="loadState === 'ready'" class="text-medium-emphasis text-body-2">
+            Chỉ chủ sở hữu mới có thể chỉnh sửa thông tin tổ chức.
+          </p>
+      </template>
+    </PilotPageHeader>
     <div class="org-form-col">
-    <div class="text-h6 mb-4">Thông tin tổ chức</div>
-
-    <v-card variant="outlined" class="pa-4">
-      <v-text-field
-        v-model="orgName"
-        label="Tên tổ chức"
-        :disabled="!authStore.isOwner || saving"
-        variant="outlined"
-        class="mb-3"
-      />
-
-      <v-select
-        v-model="timezone"
-        :items="TIMEZONE_OPTIONS"
-        item-title="label"
-        item-value="value"
-        label="Múi giờ hệ thống"
-        :disabled="!authStore.isOwner || saving"
-        variant="outlined"
-        class="mb-1"
-        hint="Mọi thời điểm hiển thị, log, debug và quy đổi tham số đều dùng múi giờ này. Mặc định +07:00 (Việt Nam) — để dễ đọc và đồng nhất bug report."
-        persistent-hint
-      />
-
-      <v-alert
-        type="info"
-        variant="tonal"
-        density="compact"
-        class="mt-3 mb-3"
-        icon="mdi-clock-outline"
-      >
-        Bây giờ tại tổ chức: <strong>{{ previewNow }}</strong>
-        <span class="text-medium-emphasis"> (UTC{{ timezone }})</span>
+      <p v-if="loadState === 'loading'" role="status">Đang tải hồ sơ tổ chức…</p>
+      <v-alert v-else-if="loadState === 'error'" type="error" variant="tonal">
+        Chưa tải được hồ sơ tổ chức.
+        <v-btn size="small" variant="text" @click="fetchOrg">Thử lại</v-btn>
       </v-alert>
+      <template v-else>
+        <nav class="org-switch" aria-label="Mục hồ sơ tổ chức">
+          <button type="button" aria-controls="org-general" :aria-pressed="section === 'general'" @click="section = 'general'">Thông tin chung</button>
+          <button type="button" aria-controls="org-branding" :aria-pressed="section === 'branding'" @click="section = 'branding'">Thương hiệu</button>
+        </nav>
+          <v-alert v-if="error" type="error" density="compact" class="mb-3">{{ error }}</v-alert>
+          <v-alert v-if="saved" type="success" density="compact" class="mb-3">Đã lưu thành công</v-alert>
 
-      <v-divider class="my-4" />
-      <div class="text-subtitle-2 mb-1">Thương hiệu trang đăng nhập</div>
-      <p class="text-medium-emphasis text-body-2 mb-3">
-        Logo, slogan, copyright và tên miền email hiển thị ngoài trang đăng nhập.
-      </p>
+        <v-card v-show="section === 'general'" id="org-general" variant="outlined" class="org-section">
+          <h2>Thông tin chung</h2>
+          <v-text-field
+            v-model="orgName"
+            label="Tên tổ chức"
+            :disabled="!authStore.isOwner || saving"
+            variant="outlined"
+            class="mb-3"
+          />
 
-      <!-- Logo: text field (path nội bộ /... hoặc https://) + chọn từ kho ảnh + preview -->
-      <div class="d-flex align-center mb-3" style="gap: 12px;">
-        <v-avatar v-if="logoUrl" rounded="lg" size="48" color="grey-lighten-3">
-          <v-img :src="logoUrl" cover @error="logoBroken = true" />
-        </v-avatar>
-        <v-avatar v-else rounded="lg" size="48" color="grey-lighten-3">
-          <v-icon>mdi-image-outline</v-icon>
-        </v-avatar>
-        <v-text-field
-          v-model="logoUrl"
-          label="Logo (đường dẫn ảnh)"
-          placeholder="/brand/hs-monogram.png hoặc https://..."
-          :disabled="!authStore.isOwner || saving"
-          variant="outlined"
-          density="compact"
-          hide-details
-          class="flex-grow-1"
-        />
-        <v-btn
-          v-if="authStore.isOwner"
-          variant="tonal"
-          @click="openMediaPicker"
-        >
-          Chọn từ kho
-        </v-btn>
-      </div>
-      <v-alert v-if="logoBroken && logoUrl" type="warning" density="compact" variant="tonal" class="mb-3">
-        Không tải được ảnh logo — kiểm tra lại đường dẫn.
-      </v-alert>
+          <v-select
+            v-model="timezone"
+            :items="TIMEZONE_OPTIONS"
+            item-title="label"
+            item-value="value"
+            label="Múi giờ hệ thống"
+            :disabled="!authStore.isOwner || saving"
+            variant="outlined"
+            class="mb-1"
+            hint="Áp dụng cho lịch hẹn và thời gian hiển thị trong CRM."
+            persistent-hint
+          >
+            <template #selection="{ item }">{{ item.label.split(' / ')[0] }}</template>
+          </v-select>
 
-      <v-text-field
-        v-model="slogan"
-        label="Slogan"
-        placeholder="Bền vững · Trường tồn"
-        :disabled="!authStore.isOwner || saving"
-        variant="outlined"
-        class="mb-3"
-        hide-details
-      />
-      <v-text-field
-        v-model="copyright"
-        label="Copyright"
-        placeholder="© 2026 HS Holding"
-        :disabled="!authStore.isOwner || saving"
-        variant="outlined"
-        class="mb-3"
-        hide-details
-      />
-      <v-text-field
-        v-model="emailDomain"
-        label="Tên miền email"
-        placeholder="tenmien.com"
-        :disabled="!authStore.isOwner || saving"
-        variant="outlined"
-        class="mb-3"
-        hint="Dùng gợi ý ô đăng nhập: user@<tên miền> hoặc 0901 234 567. Để trống nếu không cần."
-        persistent-hint
-      />
+          <p class="org-clock"><v-icon size="16">mdi-clock-outline</v-icon> Giờ địa phương <strong>{{ previewNow }}</strong></p>
+        </v-card>
+        <v-card v-show="section === 'branding'" id="org-branding" variant="outlined" class="org-section">
+          <h2>Thương hiệu trang đăng nhập</h2>
+          <p class="text-medium-emphasis text-body-2 mb-3">
+            Logo, slogan, copyright và tên miền email hiển thị ngoài trang đăng nhập.
+          </p>
 
-      <v-alert v-if="error" type="error" density="compact" class="mb-3">{{ error }}</v-alert>
-      <v-alert v-if="saved" type="success" density="compact" class="mb-3">Đã lưu thành công</v-alert>
+          <!-- Logo: text field (path nội bộ /... hoặc https://) + chọn từ kho ảnh + preview -->
+          <div class="org-logo mb-3">
+            <v-avatar v-if="logoUrl" rounded="lg" size="48" color="surface-variant">
+              <v-img :src="logoUrl" cover @error="logoBroken = true" />
+            </v-avatar>
+            <v-avatar v-else rounded="lg" size="48" color="surface-variant">
+              <v-icon>mdi-image-outline</v-icon>
+            </v-avatar>
+            <v-text-field
+              v-model="logoUrl"
+              label="Logo (đường dẫn ảnh)"
+              placeholder="/brand/hs-monogram.png hoặc https://..."
+              :disabled="!authStore.isOwner || saving"
+              variant="outlined"
+              density="compact"
+              hide-details
+              class="org-logo-url"
+            />
+            <v-btn
+              v-if="authStore.isOwner"
+              variant="tonal"
+              @click="openMediaPicker"
+            >
+              Chọn từ kho
+            </v-btn>
+          </div>
+          <v-alert v-if="logoBroken && logoUrl" type="warning" density="compact" variant="tonal" class="mb-3">
+            Không tải được ảnh logo — kiểm tra lại đường dẫn.
+          </v-alert>
 
-      <v-btn
-        v-if="authStore.isOwner"
-        color="primary"
-        :loading="saving"
-        :disabled="!canSave"
-        @click="handleSave"
-      >
-        Lưu
-      </v-btn>
-      <p v-else class="text-medium-emphasis text-body-2">
-        Chỉ chủ sở hữu mới có thể chỉnh sửa thông tin tổ chức.
-      </p>
-    </v-card>
+          <v-text-field
+            v-model="slogan"
+            label="Slogan"
+            placeholder="Bền vững · Trường tồn"
+            :disabled="!authStore.isOwner || saving"
+            variant="outlined"
+            class="mb-3"
+            hide-details
+          />
+          <v-text-field
+            v-model="copyright"
+            label="Copyright"
+            placeholder="© 2026 HS Holding"
+            :disabled="!authStore.isOwner || saving"
+            variant="outlined"
+            class="mb-3"
+            hide-details
+          />
+          <v-text-field
+            v-model="emailDomain"
+            label="Tên miền email"
+            placeholder="tenmien.com"
+            :disabled="!authStore.isOwner || saving"
+            variant="outlined"
+            class="mb-3"
+            hint="Dùng gợi ý ô đăng nhập: user@<tên miền> hoặc 0901 234 567. Để trống nếu không cần."
+            persistent-hint
+          />
+
+        </v-card>
+      </template>
     </div>
 
     <!-- Khung "Xem trước trang đăng nhập" — đổi realtime theo form bên trái -->
-    <div class="org-preview-col">
-      <div class="text-subtitle-2 mb-2">Xem trước giao diện mô phỏng trang đăng nhập với cấu hình hiện tại</div>
-      <LoginPreview
+    <div v-if="loadState === 'ready'" class="org-preview-col">
+      <div class="text-subtitle-2 mb-2">Xem trước trang đăng nhập</div>
+      <LoginPreview inert
         :logo-url="logoUrl"
         :name="orgName || 'HS Holding'"
         :slogan="slogan"
@@ -132,8 +139,8 @@
     </div>
 
     <!-- Media picker — chọn logo từ kho ảnh (GET /api/v1/media?kind=image) -->
-    <v-dialog v-model="mediaDialog" max-width="720">
-      <v-card>
+    <v-dialog v-model="mediaDialog" aria-label="Chọn logo từ kho ảnh" max-width="720" @after-leave="mediaTrigger?.focus()">
+      <v-card @keydown.esc.stop.prevent="mediaDialog = false">
         <v-card-title class="d-flex align-center">
           Chọn logo từ kho ảnh
           <v-spacer />
@@ -147,7 +154,7 @@
           >
             Tải ảnh lên
           </v-btn>
-          <v-btn icon="mdi-close" variant="text" @click="mediaDialog = false" />
+          <v-btn icon="mdi-close" aria-label="Đóng kho ảnh" variant="text" @click="mediaDialog = false" />
           <!-- input file ẩn — chọn ảnh từ máy để upload vào kho -->
           <input ref="fileInput" type="file" accept="image/*" hidden @change="onFileChange" />
         </v-card-title>
@@ -187,6 +194,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { api } from '@/api/index';
 import { useAuthStore } from '@/stores/auth';
 import { formatInOrgTz, refreshOrgTimezone } from '@/composables/use-org-timezone';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import LoginPreview from '@/components/branding/LoginPreview.vue';
 
 // SĐT mẫu cố định trong gợi ý ô đăng nhập (khớp với LoginView).
@@ -205,6 +213,7 @@ const TIMEZONE_OPTIONS = [
   { value: '-08:00', label: 'UTC-8 — Los Angeles (PST)' },
 ];
 
+const section = ref<'general' | 'branding'>('general');
 const authStore = useAuthStore();
 const orgName = ref('');
 const timezone = ref('+07:00');
@@ -219,6 +228,7 @@ const original = ref({
   logoUrl: '', slogan: '', copyright: '', emailDomain: '',
 });
 const saving = ref(false);
+const loadState = ref<'loading' | 'ready' | 'error'>('loading');
 const error = ref('');
 const saved = ref(false);
 
@@ -236,7 +246,10 @@ async function loadMedia() {
   mediaItems.value = (res.data.items ?? []).filter((m: MediaItem) => m.url || m.thumbnailUrl);
 }
 
-async function openMediaPicker() {
+const mediaTrigger = ref<HTMLElement | null>(null);
+
+async function openMediaPicker(event: MouseEvent) {
+  mediaTrigger.value = event.currentTarget as HTMLElement;
   mediaDialog.value = true;
   mediaLoading.value = true;
   mediaError.value = '';
@@ -327,6 +340,7 @@ const previewEmailPlaceholder = computed(() => {
 });
 
 async function fetchOrg() {
+  loadState.value = 'loading';
   try {
     const res = await api.get('/organization');
     orgName.value = res.data.name ?? '';
@@ -343,13 +357,15 @@ async function fetchOrg() {
       copyright: copyright.value,
       emailDomain: emailDomain.value,
     };
+    loadState.value = 'ready';
   } catch {
-    // endpoint có thể chưa tồn tại lần đầu — giữ default +07:00
+    loadState.value = 'error';
   }
 }
 
 
 async function handleSave() {
+  if (saving.value || !authStore.isOwner || !canSave.value) return;
   saving.value = true;
   error.value = '';
   saved.value = false;
@@ -403,22 +419,28 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* Bố cục 2 cột: form bên trái, preview login bên phải (khung đỏ). Hẹp → xuống dòng. */
 .org-settings-layout {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 32px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .85fr);
+  align-items: start;
+  gap: 24px;
+  container-type: inline-size;
 }
-.org-form-col { flex: 0 0 560px; max-width: 560px; min-width: 0; }
-/* Preview giữ ĐÚNG 880px (không co). Đủ chỗ cạnh form (màn ≥~1480px) thì nằm phải,
-   không đủ thì wrap xuống dòng riêng full width. Không dùng overflow-x:auto để
-   khỏi hiện thanh cuộn xấu trong khung. */
-.org-preview-col {
-  flex: 0 0 880px;
-  padding-top: 4px;
-}
-.org-preview-col :deep(.login-card) { flex-shrink: 0; }
+.org-settings-layout > header { grid-column: 1 / -1; }
+.org-switch { display: flex; align-items: center; gap: 2px; height: var(--ui-h-ctrl, 34px); padding: 2px; background: var(--surface, #fff); border: 1px solid var(--pilot-border, var(--line)); border-radius: var(--ui-r-ctrl, 8px); width: fit-content; max-width: 100%; }
+.org-switch button { display: inline-flex; align-items: center; border: 0; background: transparent; color: var(--ink-2); height: 28px; padding: 0 12px; font: inherit; font-weight: 600; font-size: 13px; border-radius: 6px; cursor: pointer; }
+.org-switch button[aria-pressed="true"] { background: rgb(var(--v-theme-primary)); color: rgb(var(--v-theme-on-primary)); }
+.org-logo { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 10px; }
+.org-clock { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: .85rem; margin-top: 16px; }
+@container (max-width: 650px) { .org-logo { grid-template-columns: auto 1fr; } .org-logo-url { grid-column: 1 / -1; grid-row: 2; } .org-logo .v-btn { justify-self: start; } }
+.org-form-col { display: grid; gap: 16px; min-width: 0; }
+.org-section { padding: clamp(16px, 2vw, 22px); border-color: var(--pilot-border, var(--line)); border-radius: var(--ui-r-card, 12px) !important; }
+.org-section h2 { margin: 0 0 16px; font-size: 1rem; }
+.org-preview-col { min-width: 0; background: var(--surface-2); border: 1px solid var(--pilot-border); border-radius: 12px; padding: 16px; }
+.org-preview-col :deep(.login-card) { width: 100%; height: auto; min-height: 320px; box-shadow: none; border-radius: 8px; }
+.org-preview-col :deep(.login-brand), .org-preview-col :deep(.login-form-wrap) { padding: clamp(12px, 2vw, 24px); min-width: 0; }
+@container (max-width: 800px) { .org-form-col, .org-preview-col { grid-column: 1 / -1; } }
+@container (max-width: 530px) { .org-preview-col :deep(.login-card) { flex-direction: column; } }
 
 .media-grid {
   display: grid;

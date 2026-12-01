@@ -1,49 +1,13 @@
 <template>
   <div class="cfb">
-    <!-- ① Quick pills row — soft button, no icon, count fixed-slot tránh nhảy UI -->
-    <div class="cfb-pills-wrap">
-      <div class="cfb-pills">
-        <button
-          class="pill alert"
-          :class="{ active: filters.state.quickPills.has('unread') }"
-          @click="filters.toggleQuickPill('unread')"
-        >
-          <span class="pill-label">Chưa đọc</span>
-          <span class="count">{{ counts.unread ?? 0 }}</span>
-        </button>
-        <button
-          class="pill warning"
-          :class="{ active: filters.state.quickPills.has('unanswered') }"
-          @click="filters.toggleQuickPill('unanswered')"
-        >
-          <span class="pill-label">Chưa rep</span>
-          <span class="count">{{ counts.unanswered ?? 0 }}</span>
-        </button>
-        <button
-          class="pill danger"
-          :class="{ active: filters.state.quickPills.has('stuck') }"
-          @click="filters.toggleQuickPill('stuck')"
-        >
-          <span class="pill-label">Đình trệ</span>
-          <span class="count">{{ counts.stuck ?? 0 }}</span>
-        </button>
-        <button
-          class="pill success"
-          :class="{ active: filters.state.quickPills.has('ready') }"
-          @click="filters.toggleQuickPill('ready')"
-        >
-          <span class="pill-label">Sẵn sàng</span>
-          <span class="count">{{ counts.ready ?? 0 }}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- ② 4 tabs row — Main Tab style, chia 4 equal, KHÔNG icon KHÔNG count.
-         User spec: "Đây dạng Main Tab — fix size không cần đếm số hội thoại". -->
-    <div class="cfb-tabs main-tab-style">
+    <!-- ① Chatwoot-style underline tabs (Cá nhân | Nhóm | Chính | Ưu tiên) -->
+    <div class="cfb-tabs" role="tablist" aria-label="Phân loại hộp thư">
       <button
         v-for="tab in TABS"
         :key="tab.key"
+        type="button"
+        role="tab"
+        :aria-selected="filters.state.activeTab === tab.key"
         class="cfb-tab"
         :class="{
           active: filters.state.activeTab === tab.key,
@@ -56,18 +20,47 @@
       </button>
     </div>
 
-    <!-- ③ Mini counter + sort row — half height, muted -->
-    <div class="cfb-mini">
-      <span class="mini-count">
-        <strong>{{ totalCount }}</strong> hội thoại
-        <template v-if="counts.unread">
-          <span class="dot">·</span>
-          <span class="accent">{{ counts.unread }} chưa đọc</span>
-        </template>
-      </span>
-      <button class="mini-sort" @click="toggleSort">
-        {{ filters.state.sortMode === 'unread-first' ? 'Chưa đọc lên trên' : 'Mới nhất lên trên' }}
-        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+    <!-- ② Single-line compact status pills — zero height bloat, no jarring collapse/expand -->
+    <div id="inbox-quick-filters" class="cfb-pills-row" aria-label="Bộ lọc nhanh trạng thái">
+      <button
+        type="button"
+        class="pill alert"
+        :class="{ active: filters.state.quickPills.has('unread') }"
+        :aria-pressed="filters.state.quickPills.has('unread')"
+        @click="filters.toggleQuickPill('unread')"
+      >
+        <span class="pill-label">Chưa đọc</span>
+        <span class="count">{{ counts.unread ?? 0 }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill warning"
+        :class="{ active: filters.state.quickPills.has('unanswered') }"
+        :aria-pressed="filters.state.quickPills.has('unanswered')"
+        @click="filters.toggleQuickPill('unanswered')"
+      >
+        <span class="pill-label">Chưa rep</span>
+        <span class="count">{{ counts.unanswered ?? 0 }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill danger"
+        :class="{ active: filters.state.quickPills.has('stuck') }"
+        :aria-pressed="filters.state.quickPills.has('stuck')"
+        @click="filters.toggleQuickPill('stuck')"
+      >
+        <span class="pill-label">Đình trệ</span>
+        <span class="count">{{ counts.stuck ?? 0 }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill success"
+        :class="{ active: filters.state.quickPills.has('ready') }"
+        :aria-pressed="filters.state.quickPills.has('ready')"
+        @click="filters.toggleQuickPill('ready')"
+      >
+        <span class="pill-label">Sẵn sàng</span>
+        <span class="count">{{ counts.ready ?? 0 }}</span>
       </button>
     </div>
   </div>
@@ -76,7 +69,7 @@
 <script setup lang="ts">
 const props = defineProps<{
   filters: any;
-  totalCount: number;
+  totalCount?: number;
   counts: {
     unread?: number;
     unanswered?: number;
@@ -105,147 +98,44 @@ const TABS: Array<{
   { key: 'personal', label: 'Cá nhân', tooltip: 'Chỉ hội thoại 1-1 (user với user)' },
   { key: 'group',    label: 'Nhóm',    tooltip: 'Chỉ hội thoại nhóm' },
   { key: 'main',     label: 'Chính',   tooltip: 'Hộp thư chính (cả user lẫn nhóm)' },
-  // 2026-06-11 — đổi "Khác" → "Ưu tiên" (key 'other' giữ nguyên, load-bearing
-  // ở use-inbox-filters + PATCH /:id/tab). Hội thoại chuyển vào đây sẽ KHÔNG còn
-  // ở tab Cá nhân nữa (loại trừ lẫn nhau, xử lý ở backend).
   { key: 'other',    label: 'Ưu tiên', tooltip: 'Hội thoại ưu tiên (đã ghim từ menu chuột phải)' },
 ];
 
 function setActiveTab(key: TabKey) {
-  // 2026-06-20 (anh báo): click LẠI tab đang active cũng phải clear ô tìm kiếm. activeTab
-  // không đổi → watch ở ChatView không fire → emit 'reselect-tab' để parent tự clear search.
   const sameTab = props.filters.state.activeTab === key;
-  // Single-active: tab khác sẽ tự deselect.
   props.filters.state.activeTab = key;
   if (sameTab) emit('reselect-tab');
-}
-
-function toggleSort() {
-  props.filters.setSortMode(
-    props.filters.state.sortMode === 'unread-first' ? 'recent' : 'unread-first'
-  );
 }
 </script>
 
 <style scoped>
 .cfb {
-  background: white;
-  border-bottom: 1px solid #F3F4F6;
+  background: var(--pilot-surface, var(--surface, #ffffff));
   flex-shrink: 0;
 }
 
-/* ① Quick pills — 4 pills chia ĐỀU, vừa khít khung cột 2, KHÔNG scroll ngang */
-.cfb-pills-wrap {
-  border-bottom: 1px solid #F3F4F6;
-}
-.cfb-pills {
-  display: flex;
-  gap: 4px;
-  padding: 7px 10px;
-  align-items: center;
-}
-
-/* Pill: 2-line layout (label trên, count dưới) — fit gọn trong ~76px/pill
-   Cách này tránh ellipsis label "Chưa đọc" → "Ch..." khi cột 2 hẹp. */
-.pill {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  padding: 5px 4px 4px;
-  border-radius: 10px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
-  border: 1px solid #E5E7EB;
-  background: white;
-  color: #4B5563;
-  font-family: inherit;
-  line-height: 1.2;
-}
-.pill .pill-label {
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-.pill:hover {
-  background: #FAFBFC;
-  border-color: #D1D5DB;
-  color: #111827;
-}
-.pill .pill-label {
-  font-weight: 500;
-}
-
-/* Active state: light tint + colored border (no dark solid bg) */
-.pill.alert.active {
-  background: #FEF2F2;
-  border-color: #FCA5A5;
-  color: #B91C1C;
-  font-weight: 600;
-}
-.pill.warning.active {
-  background: #FFFBEB;
-  border-color: #FCD34D;
-  color: #B45309;
-  font-weight: 600;
-}
-.pill.danger.active {
-  background: #FEF2F2;
-  border-color: #F87171;
-  color: #B91C1C;
-  font-weight: 600;
-}
-.pill.success.active {
-  background: #F0FDF4;
-  border-color: #86EFAC;
-  color: #047857;
-  font-weight: 600;
-}
-
-/* Count: fixed slot, monospace tiny, always visible */
-/* Count dưới label (2-line layout) — compact, đậm */
-.pill .count {
-  color: #6B7280;
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.1;
-  transition: color 0.18s ease;
-}
-/* Active state: count inherit accent color (không cần background — 2-line clean) */
-.pill.alert.active .count { color: #B91C1C; }
-.pill.warning.active .count { color: #B45309; }
-.pill.danger.active .count { color: #B91C1C; }
-.pill.success.active .count { color: #047857; }
-
-/* ② Main Tab style — 4 tabs prominent, fix size, KHÔNG count */
-.cfb-tabs.main-tab-style {
+/* ① Chatwoot-style underline tabs */
+.cfb-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  padding: 6px;
-  margin: 8px 10px 0;
-  background: #F3F4F6;
-  border-radius: 10px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--pilot-border, var(--line, #e7eaf0));
   gap: 2px;
-  border-bottom: none;
 }
-.cfb-tabs.main-tab-style .cfb-tab {
-  padding: 7px 1px;
+.cfb-tab {
+  position: relative;
+  height: 34px;
+  padding: 0 4px;
   text-align: center;
-  /* 2026-06-11 — "Ưu tiên" (7 ký tự) dài hơn "Khác"; giảm font + padding để 4 tab
-     đều không bị cắt chữ ở 1366px. */
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: -0.2px;
-  color: #6B7280;
+  color: var(--pilot-muted, var(--ink-3, #6b7488));
   cursor: pointer;
   border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
   background: transparent;
-  border-radius: 7px;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  transition: color 0.14s ease, border-color 0.14s ease;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -253,75 +143,124 @@ function toggleSort() {
   overflow: hidden;
   font-family: inherit;
 }
-.cfb-tabs.main-tab-style .cfb-tab:hover {
-  background: rgba(255, 255, 255, 0.6);
-  color: #4338CA;
+.cfb-tab:hover {
+  color: var(--pilot-ink, var(--ink, #141a24));
 }
-.cfb-tabs.main-tab-style .cfb-tab.active {
-  background: white;
-  color: #6366F1;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(99, 102, 241, 0.1);
+.cfb-tab.active {
+  color: var(--pilot-accent, var(--brand, #1786be));
+  border-bottom-color: var(--pilot-accent, var(--brand, #1786be));
 }
-/* 2026-06-11 — tab Ưu tiên có tin chưa đọc: in ĐẬM hơn + đậm màu + chấm báo nhỏ.
-   Không hiện con số (theo yêu cầu). Đọc hết → class này biến mất → trở lại thường. */
-.cfb-tabs.main-tab-style .cfb-tab.has-unread:not(.active) {
-  color: #111827;
-  font-weight: 800;
+.cfb-tab.has-unread:not(.active) {
+  color: var(--pilot-ink, var(--ink, #141a24));
+  font-weight: 750;
 }
-.cfb-tabs.main-tab-style .cfb-tab.has-unread .tab-label::after {
+.cfb-tab.has-unread .tab-label::after {
   content: '';
   display: inline-block;
   width: 6px;
   height: 6px;
-  margin-left: 5px;
+  margin-left: 4px;
   border-radius: 50%;
-  background: #EF4444;
+  background: #f04438;
   vertical-align: middle;
 }
 .cfb-tab .tab-label {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Main-tab: font đã đủ nhỏ để "Ưu tiên" vừa khít → không cắt ellipsis. */
-.cfb-tabs.main-tab-style .cfb-tab .tab-label {
-  overflow: visible;
-  text-overflow: clip;
-}
-/* Bottom border thay cho tabs section sau khi đổi sang main-tab pill style */
-.cfb-tabs.main-tab-style + .cfb-mini {
-  margin-top: 8px;
-}
 
-/* ④ Mini row — half height, muted */
-.cfb-mini {
+/* ② Compact single-line quick status pills */
+.cfb-pills-row {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 4px 14px;
-  background: #FAFBFC;
-  font-size: 10.5px;
-  color: #9CA3AF;
-  border-bottom: 1px solid #F3F4F6;
-  min-height: 22px;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  background: var(--pilot-surface-muted, var(--surface-2, #f7f9fc));
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.mini-count strong { color: #4B5563; font-weight: 600; }
-.mini-count .dot { margin: 0 4px; color: #D1D5DB; }
-.mini-count .accent { color: #EF4444; font-weight: 600; }
-.mini-sort {
+.cfb-pills-row::-webkit-scrollbar { display: none; }
+
+.pill {
+  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: transparent;
-  border: none;
-  color: #6B7280;
-  font-weight: 500;
-  font-size: 10.5px;
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  background: var(--pilot-surface, var(--surface, #ffffff));
+  color: var(--pilot-ink-2, var(--ink-2, #475066));
   font-family: inherit;
-  transition: color 0.15s, background 0.15s;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-.mini-sort:hover { color: #4338CA; background: white; }
-.mini-sort .ic { width: 10px; height: 10px; opacity: 0.7; }
+.pill:hover {
+  border-color: #cbd5e1;
+  color: var(--pilot-ink, var(--ink, #141a24));
+}
+.pill .count {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--pilot-muted, var(--ink-3, #6b7488));
+}
+
+.pill.alert.active {
+  background: #fdeceb;
+  border-color: #f6b9b4;
+  color: #b42318;
+  font-weight: 650;
+}
+.pill.alert.active .count { color: #b42318; }
+
+.pill.warning.active {
+  background: #fdf3e2;
+  border-color: #f4cf8f;
+  color: #b45309;
+  font-weight: 650;
+}
+.pill.warning.active .count { color: #b45309; }
+
+.pill.danger.active {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+  font-weight: 650;
+}
+.pill.danger.active .count { color: #b91c1c; }
+
+.pill.success.active {
+  background: #e7f7ef;
+  border-color: #a9dcba;
+  color: #157f3c;
+  font-weight: 650;
+}
+.pill.success.active .count { color: #157f3c; }
+:global([data-theme="dark"]) .pill.warning.active,
+:global([data-theme="dark"]) .pill.warning.active .count { background: rgba(245, 165, 36, 0.18); color: #fcd34d; border-color: rgba(251, 191, 36, 0.4); }
+:global([data-theme="dark"]) .pill.danger.active,
+:global([data-theme="dark"]) .pill.danger.active .count,
+:global([data-theme="dark"]) .pill.alert.active,
+:global([data-theme="dark"]) .pill.alert.active .count { background: rgba(248, 113, 113, 0.18); color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); }
+:global([data-theme="dark"]) .pill.success.active,
+:global([data-theme="dark"]) .pill.success.active .count { background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(74, 222, 128, 0.4); }
+
+@media (max-width: 767px) {
+  .pill {
+    padding: 0 5px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+  .pill .count {
+    font-size: 10px;
+  }
+}
 </style>

@@ -211,7 +211,7 @@ const engagementTrendClass = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 0;
-  background: white;
+  background: var(--surface, #fff);
   position: relative;
 }
 
@@ -220,7 +220,7 @@ const engagementTrendClass = computed(() => {
   display: grid;
   grid-template-columns: 1fr 1.15fr 1fr;
   gap: 1px;
-  background: #E4E5E9;
+  background: var(--line, #E4E5E9);
   position: relative;
 }
 
@@ -256,13 +256,13 @@ const engagementTrendClass = computed(() => {
   padding: 14px 10px 18px;
 }
 
-/* Gradient fade từ màu → trắng đi xuống */
+/* Gradient fade từ màu → surface đi xuống */
 .sb-card.lead {
   background: linear-gradient(
     180deg,
     rgba(245, 158, 11, 0.22) 0%,
     rgba(245, 158, 11, 0.10) 50%,
-    rgba(255, 255, 255, 1) 100%
+    var(--surface, #ffffff) 100%
   );
 }
 .sb-card.priority {
@@ -270,7 +270,7 @@ const engagementTrendClass = computed(() => {
     180deg,
     rgba(239, 68, 68, 0.22) 0%,
     rgba(239, 68, 68, 0.10) 50%,
-    rgba(255, 255, 255, 1) 100%
+    var(--surface, #ffffff) 100%
   );
 }
 .sb-card.eng {
@@ -278,7 +278,7 @@ const engagementTrendClass = computed(() => {
     180deg,
     rgba(59, 130, 246, 0.22) 0%,
     rgba(59, 130, 246, 0.10) 50%,
-    rgba(255, 255, 255, 1) 100%
+    var(--surface, #ffffff) 100%
   );
 }
 
@@ -308,14 +308,14 @@ const engagementTrendClass = computed(() => {
 .sb-lbl {
   font-size: 10px;
   font-weight: 700;
-  color: #6B7785;
+  color: var(--ink-3, #6B7785);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   line-height: 1.3;
 }
 .sb-card.priority .sb-lbl {
   font-size: 10.5px;
-  color: #1F2D3D;
+  color: var(--ink, #1F2D3D);
 }
 
 .sb-trend {
@@ -340,12 +340,12 @@ const engagementTrendClass = computed(() => {
 }
 .sb-trend.tag-cold {
   background: rgba(107, 119, 133, 0.12);
-  color: #6B7785;
+  color: var(--ink-3, #6B7785);
 }
 /* Empty tag — placeholder, nhạt hơn để không tranh attention */
 .sb-trend.tag-empty {
   background: rgba(107, 119, 133, 0.08);
-  color: #97A0AC;
+  color: var(--ink-4, #97A0AC);
   font-weight: 600;
 }
 
@@ -355,8 +355,10 @@ const engagementTrendClass = computed(() => {
   align-items: center;
   gap: 12px;
   padding: 12px 16px 14px;
-  background: white;
+  background: var(--surface, #fff);
 }
+:global([data-theme="dark"]) .sb-trend.tag-hot { color: #fca5a5; }
+:global([data-theme="dark"]) .sb-trend.tag-warm { color: #fcd34d; }
 
 .sb-name-block {
   flex: 1;

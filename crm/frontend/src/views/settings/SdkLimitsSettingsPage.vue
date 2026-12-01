@@ -52,10 +52,10 @@ onMounted(load);
 </script>
 
 <style scoped>
-.sdk-page { max-width: 920px; }
+.sdk-page { max-width: 920px; color: var(--ink, #141a24); }
 .sdk-page-head { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 18px; }
-.sdk-page-head .ico { width: 44px; height: 44px; border-radius: 12px; background: #eff6ff; display: grid; place-items: center; font-size: 22px; flex: none; }
-.sdk-page-head h1 { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
-.sdk-page-head p { font-size: 13px; color: #6B7785; margin: 0; line-height: 1.55; }
-.sdk-page-loading { padding: 28px; text-align: center; color: #97A0AC; }
+.sdk-page-head .ico { width: 42px; height: 42px; border-radius: var(--ui-r-card, 12px); background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be); display: grid; place-items: center; font-size: 22px; flex: none; }
+.sdk-page-head h1 { font-size: 19px; font-weight: 700; margin: 0 0 4px; color: var(--ink, #141a24); }
+.sdk-page-head p { font-size: 13px; color: var(--ink-3, #6b7488); margin: 0; line-height: 1.55; }
+.sdk-page-loading { padding: 28px; text-align: center; color: var(--ink-4, #97a0b3); }
 </style>

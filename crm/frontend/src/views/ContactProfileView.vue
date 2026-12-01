@@ -88,27 +88,29 @@ onMounted(() => {
 .cp-view {
   max-width: 960px;
   margin: 0 auto;
-  padding: 24px;
-  font-family: -apple-system, "Segoe UI", "Inter", system-ui, sans-serif;
+  padding: var(--ui-pad-page, 16px 20px);
+  font-family: inherit;
+  color: var(--ink, #141a24);
 }
 
 .cp-header {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
 }
 .cp-header h1 {
-  font-size: 22px;
+  font-size: 19px;
   font-weight: 700;
   margin: 0;
   flex: 1;
-  color: #111827;
+  color: var(--ink, #141a24);
 }
 .badge-skeleton {
   display: inline-block;
-  background: linear-gradient(135deg, #FEF3C7, #FDE68A);
-  color: #92400E;
+  background: var(--warning-soft, #fdf3e2);
+  color: #92400e;
   font-size: 10px;
   padding: 3px 8px;
   border-radius: 8px;
@@ -119,37 +121,41 @@ onMounted(() => {
 }
 
 .back-btn {
-  background: white;
-  border: 1px solid #E5E7EB;
-  padding: 8px 14px;
-  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-ctrl, 34px);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  padding: 0 13px;
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
-  color: #4B5563;
+  color: var(--ink-2, #475066);
   font-family: inherit;
 }
 .back-btn:hover {
-  border-color: #6366F1;
-  color: #4338CA;
+  border-color: var(--brand, #1786be);
+  color: var(--brand, #1786be);
 }
 
 .cp-id {
   font-size: 11px;
-  color: #9CA3AF;
+  color: var(--ink-4, #97a0b3);
   font-family: ui-monospace, monospace;
 }
 
 .cp-loading,
 .cp-error {
-  background: white;
-  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
   padding: 48px;
   text-align: center;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
 }
 .cp-error {
-  color: #DC2626;
+  color: var(--error, #f04438);
 }
 
 .cp-content {
@@ -159,16 +165,17 @@ onMounted(() => {
 }
 
 .cp-card {
-  background: white;
-  border-radius: 12px;
-  padding: 20px 24px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
+  padding: 18px 20px;
+  box-shadow: var(--sh-xs, 0 1px 2px rgba(20, 26, 36, 0.04));
 }
 .cp-card h2 {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 700;
   margin: 0 0 12px;
-  color: #111827;
+  color: var(--ink, #141a24);
 }
 
 .cp-info-grid {
@@ -185,25 +192,29 @@ onMounted(() => {
 }
 .cp-label {
   font-weight: 600;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
 }
 .cp-value {
-  color: #111827;
+  color: var(--ink, #141a24);
 }
 .cp-value.score {
   display: inline-block;
   font-size: 16px;
   font-weight: 700;
-  color: #10B981;
-  background: #ECFDF5;
+  color: var(--success, #12b76a);
+  background: var(--success-soft, #e7f7ef);
   padding: 2px 12px;
   border-radius: 8px;
   width: fit-content;
 }
 
 .cp-skeleton-note {
-  background: linear-gradient(135deg, #FEF3C7, #FFFBEB);
-  border-left: 4px solid #F59E0B;
+  background: var(--warning-soft, #fdf3e2);
+  border-left: 4px solid var(--warning, #f5a524);
+}
+@media (max-width: 767px) {
+  .cp-view { padding: var(--ui-pad-page-m, 12px); }
+  .cp-info-row { grid-template-columns: 1fr; gap: 4px; }
 }
 .cp-skeleton-note p {
   font-size: 13px;

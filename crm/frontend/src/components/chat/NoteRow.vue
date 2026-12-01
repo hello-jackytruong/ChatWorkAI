@@ -265,7 +265,7 @@ function commitEdit() {
   flex-wrap: wrap;
 }
 .reaction-chip {
-  background: #fff;
+  background: var(--surface, #fff);
   border: 1px solid var(--smax-grey-200);
   border-radius: 11px;
   padding: 1px 7px;
@@ -344,13 +344,13 @@ function commitEdit() {
   position: absolute;
   top: -28px;
   left: 0;
-  background: #fff;
+  background: var(--surface, #fff);
   border: 1px solid var(--smax-grey-200);
   border-radius: 18px;
   padding: 2px 4px;
   display: flex;
   gap: 2px;
-  box-shadow: 0 3px 9px rgba(0,0,0,0.12);
+  box-shadow: 0 3px 9px rgba(0,0,0,0.16);
   z-index: 20;
 }
 .emoji-pick {

@@ -1,26 +1,25 @@
 <template>
-  <div>
-    <h1 class="text-h4 mb-4">
-      <v-icon class="mr-2" style="color: #00F2FF;">mdi-account-circle-outline</v-icon>
-      Hồ sơ tài khoản Zalo
-    </h1>
+  <div class="pilot-page">
+    <PilotPageHeader title="Hồ sơ tài khoản Zalo" icon="mdi-account-circle-outline" bar>
+      <template #actions>
+        <v-select
+          v-model="selectedAccountId"
+          :items="accountItems"
+          item-title="label"
+          item-value="id"
+          label="Chọn tài khoản Zalo"
+          prepend-inner-icon="mdi-account"
+          hide-details
+          class="pv-select"
+          @update:model-value="onAccountChange"
+        />
+      </template>
+    </PilotPageHeader>
 
-    <!-- Account selector -->
-    <v-select
-      v-model="selectedAccountId"
-      :items="accountItems"
-      item-title="label"
-      item-value="id"
-      label="Chọn tài khoản Zalo"
-      prepend-inner-icon="mdi-account"
-      class="mb-4"
-      style="max-width: 360px;"
-      @update:model-value="onAccountChange"
-    />
-
-    <div v-if="!selectedAccountId" class="text-medium-emphasis py-8 text-center">
-      Chọn tài khoản Zalo để xem và quản lý hồ sơ
-    </div>
+    <div class="pilot-scroll-body">
+      <div v-if="!selectedAccountId" class="text-medium-emphasis py-8 text-center">
+        Chọn tài khoản Zalo để xem và quản lý hồ sơ
+      </div>
 
     <template v-else>
       <!-- Loading skeleton -->
@@ -113,11 +112,13 @@
     <v-snackbar v-model="showSuccess" color="success" :timeout="2500" location="bottom right">
       {{ successMsg }}
     </v-snackbar>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import { useZaloAccounts } from '@/composables/use-zalo-accounts';
 import { useProfile } from '@/composables/use-profile';
 import ProfileEditor from '@/components/profile/profile-editor.vue';
@@ -287,3 +288,10 @@ function flash(msg: string) {
   showSuccess.value = true;
 }
 </script>
+
+<style scoped>
+.pv-select { width: 280px; min-width: 220px; }
+@media (max-width: 767px) {
+  .pv-select { width: 100%; min-width: 0; }
+}
+</style>

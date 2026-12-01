@@ -1,43 +1,63 @@
 <template>
   <div class="conv-list">
-    <!-- ════════ Header: search + label chip + tabs ════════ -->
+    <!-- ════════ Header: Chatwoot-style compact title + scope + search + tabs ════════ -->
     <div class="cl-header">
-      <div class="cl-search-row">
-        <div class="cl-search-box">
-          <input
-            class="cl-search"
-            name="conv-list-search"
-            ref="searchInputEl"
-            autocomplete="off"
-            :value="search"
-            :class="{ 'cl-search--flash': searchFlash, 'has-text': !!search }"
-            placeholder="Tìm theo tên, SĐT, nội dung tin nhắn…"
-            @input="onSearchInput"
-            @keydown.esc="clearSearch"
-            @keydown.enter.prevent="onSearchEnter"
-            @animationend="searchFlash = false"
-          />
-          <!-- 2026-06-12 — nút X mờ hiện khi có text → click xóa kết quả tìm + focus lại
-               (anh báo: search dính mãi tới khi xóa thủ công/reload). Esc cũng xóa. -->
+      <div class="cl-title-row">
+        <div class="cl-title-left">
+          <h1 class="cl-title">Tin nhắn</h1>
+          <span class="cl-total-badge" :title="`${conversations.length} hội thoại`">{{ conversations.length }}</span>
           <button
-            v-if="search"
+            v-if="scopeLabel"
             type="button"
-            class="cl-search-clear"
-            title="Xóa tìm kiếm (Esc)"
-            @click="clearSearch"
-          ><XIcon :size="14" :stroke-width="2.5" /></button>
+            class="cl-scope-pill"
+            :title="`Phạm vi xem: ${scopeLabel} — bấm để đổi nick / thư mục`"
+            @click="$emit('manage-folders')"
+          >
+            <span class="cl-scope-dot" :class="{ scoped: isScoped }" />
+            <span class="cl-scope-text">{{ scopeLabel }}</span>
+            <ChevronDownIcon :size="12" :stroke-width="2" />
+          </button>
         </div>
-        <button
-          class="cl-new-msg"
-          ref="newMsgBtnEl"
-          data-nick-picker-trigger
-          title="Bắt đầu cuộc trò chuyện mới"
-          @click="onClickNewMessage"
-        >
-          <v-icon size="18">mdi-message-plus</v-icon>
-          <span>Tin nhắn mới</span>
-          <span v-if="newMsgPickerOpen" class="cl-new-msg-caret"><ChevronUpIcon :size="14" :stroke-width="2" /></span>
-        </button>
+
+        <div class="cl-header-actions">
+          <button
+            type="button"
+            class="cw-icon-btn"
+            :class="{ active: scopeOpen || (activeFilterCount ?? 0) > 0 }"
+            aria-controls="chat-scope"
+            :aria-expanded="!!scopeOpen"
+            title="Bộ lọc nâng cao"
+            aria-label="Mở bộ lọc"
+            @click="$emit('toggle-scope')"
+          >
+            <SlidersHorizontalIcon :size="16" :stroke-width="2" />
+            <span v-if="activeFilterCount && activeFilterCount > 0" class="cw-dot-badge">{{ activeFilterCount }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="cw-icon-btn"
+            :class="{ active: sortMode === 'unread-first' }"
+            :title="sortMode === 'unread-first' ? 'Sắp xếp: Chưa đọc lên trên (bấm để đổi sang Mới nhất)' : 'Sắp xếp: Mới nhất lên trên (bấm để ưu tiên chưa đọc)'"
+            :aria-label="sortMode === 'unread-first' ? 'Đang sắp xếp chưa đọc lên trên' : 'Đang sắp xếp mới nhất lên trên'"
+            @click="$emit('toggle-sort')"
+          >
+            <ArrowUpDownIcon :size="15" :stroke-width="2" />
+          </button>
+
+          <button
+            class="cl-new-msg"
+            ref="newMsgBtnEl"
+            type="button"
+            data-nick-picker-trigger
+            title="Bắt đầu cuộc trò chuyện mới"
+            @click="onClickNewMessage"
+          >
+            <SquarePenIcon :size="14" :stroke-width="2" />
+            <span>Mới</span>
+            <span v-if="newMsgPickerOpen" class="cl-new-msg-caret"><ChevronUpIcon :size="13" :stroke-width="2" /></span>
+          </button>
+        </div>
 
         <!-- Wedge A 2026-05-28: NickPickerPopup xổ từ nút Tin nhắn mới
              Chỉ mở khi search có SĐT (>= 9 digits) -->
@@ -50,29 +70,52 @@
         />
       </div>
 
-      <!-- Label chip bar (filter theo tag CRM) — SINGLE-SELECT.
-           Khi 1 tag active → ẩn tag khác. Click lại để clear (show all). -->
-      <div v-if="visibleTags.length" class="cl-label-bar">
-        <span
-          v-for="tag in visibleTags"
-          :key="tag"
-          class="cl-label-chip"
-          :class="{ active: filters.tags.includes(tag), 'is-zalo': isZaloManaged(tag) }"
-          :style="{ '--tag-color': tagColor(tag) || '#6B7280' }"
-          @click="toggleTag(tag)"
-        >{{ cleanTagName(tag) }}</span>
-
-        <button
-          v-if="filters.tags.length"
-          class="clear-tags"
-          @click="filters.tags = []"
-          title="Bỏ lọc tag · hiển thị lại tất cả"
-        ><XIcon :size="13" :stroke-width="2" /></button>
+      <div class="cl-search-row">
+        <div class="cl-search-box">
+          <input
+            class="cl-search"
+            name="conv-list-search"
+            aria-label="Tìm hội thoại"
+            ref="searchInputEl"
+            autocomplete="off"
+            :value="search"
+            :class="{ 'cl-search--flash': searchFlash, 'has-text': !!search }"
+            placeholder="Tìm theo tên, SĐT, nội dung tin nhắn…"
+            @input="onSearchInput"
+            @keydown.esc="clearSearch"
+            @keydown.enter.prevent="onSearchEnter"
+            @animationend="searchFlash = false"
+          />
+          <button
+            v-if="search"
+            type="button"
+            class="cl-search-clear"
+            title="Xóa tìm kiếm (Esc)"
+            @click="clearSearch"
+          ><XIcon :size="14" :stroke-width="2.5" /></button>
+        </div>
       </div>
 
-      <!-- Phase 6+ Inbox Triage Filter Bar (Pills + 4 tabs + Mini counter) -->
-      <!-- Old "Chính/Khác" tabs replaced by 4-tab single-active trong slot này. -->
+      <!-- Phase 6+ Inbox Triage Filter Bar (Chatwoot underline tabs + compact status pills) -->
       <slot name="filters" />
+
+      <!-- Active Filter Chips Strip — ONLY visible when advanced filters are active -->
+      <div v-if="activeFilterChips && activeFilterChips.length > 0" class="cl-active-chips" aria-label="Bộ lọc đang áp dụng">
+        <button
+          v-for="chip in activeFilterChips"
+          :key="chip.key"
+          type="button"
+          class="cl-active-chip"
+          :title="`Bỏ lọc: ${chip.label}`"
+          @click="chip.remove()"
+        >
+          <span>{{ chip.label }}</span>
+          <XIcon :size="11" :stroke-width="2.2" />
+        </button>
+        <button type="button" class="cl-active-clear" @click="$emit('clear-filters')">
+          Xoá lọc
+        </button>
+      </div>
     </div>
 
     <!-- ════════ Conv items ════════ -->
@@ -89,6 +132,11 @@
         :key="conv.id"
         :ref="(el) => registerRow(conv.id, el as HTMLElement | null)"
         class="conv-item"
+        role="button"
+        tabindex="0"
+        :aria-current="conv.id === selectedId ? 'true' : undefined"
+        @keydown.enter.self.prevent="$emit('select', conv.id)"
+        @keydown.space.self.prevent="$emit('select', conv.id)"
         :class="{
           active: conv.id === selectedId,
           unread: conv.unreadCount > 0 && conv.id !== selectedId,
@@ -138,7 +186,7 @@
             <div class="ci-name">
               <span v-if="conv.threadType === 'group'" class="group-icon">👥</span>
               <span v-if="conv.isVirtual" class="virtual-chip" title="Chat nội bộ — KH chưa có Zalo, tin nhắn KHÔNG gửi đi">🔒</span>
-              {{ displayName(conv) }}
+              <span class="ci-name-label">{{ displayName(conv) }}</span>
               <!-- Theo dõi (anh chốt 2026-06-15): khách đang trong "theo dõi" → chuông ngay sau tên.
                    Icon hệ thống mdi (đồng bộ), không emoji. -->
               <v-icon
@@ -174,10 +222,8 @@
             <template v-else>{{ lastMessagePreview(conv) }}</template>
           </div>
 
-          <!-- Tag row luôn render (kể cả rỗng) để giữ layout cố định.
-               Merge Contact.tags + Friend.crmTagsPerNick (Zalo-mirrored 🔵 X).
-               Show 3 tag đầu + "+N" chip click xem rest qua v-menu. -->
-          <div class="ci-tag-row">
+          <!-- Tag row only rendered when conversation has tags or friendship status -->
+          <div v-if="displayTags(conv).length > 0 || friendshipStatus(conv)" class="ci-tag-row">
             <span
               v-for="tag in displayTags(conv).slice(0, 3)"
               :key="tag.key"
@@ -304,7 +350,14 @@ import { ref, reactive, watch, onMounted, computed, nextTick } from 'vue';
 import type { Conversation, AiSentiment } from '@/composables/use-chat';
 import { api } from '@/api/index';
 // Icon chrome — Lucide line (anh chốt 2026-06-08, bỏ ký tự thô).
-import { ChevronUp as ChevronUpIcon, X as XIcon } from 'lucide-vue-next';
+import {
+  ChevronUp as ChevronUpIcon,
+  ChevronDown as ChevronDownIcon,
+  X as XIcon,
+  SlidersHorizontal as SlidersHorizontalIcon,
+  ArrowUpDown as ArrowUpDownIcon,
+  SquarePen as SquarePenIcon,
+} from 'lucide-vue-next';
 import AiSentimentBadge from '@/components/ai/ai-sentiment-badge.vue';
 import Avatar from '@/components/ui/Avatar.vue';
 import NewMessageDialog from '@/components/chat/NewMessageDialog.vue';
@@ -312,7 +365,7 @@ import ConversationContextMenu from '@/components/chat/conversation-context-menu
 import ConvTime from '@/components/chat/ConvTime.vue';
 import NickPickerPopup from '@/components/zalo-accounts/NickPickerPopup.vue';
 import ZaloBrandIcon from '@/components/icons/ZaloBrandIcon.vue';
-import { loadTagDefs, isZaloManaged, cleanTagName, tagColor } from '@/composables/use-crm-tag-defs';
+import { loadTagDefs, cleanTagName, tagColor } from '@/composables/use-crm-tag-defs';
 import { loadTagTaxonomy, findTagBySlug, useTagTaxonomy } from '@/composables/use-tag-taxonomy';
 import { getAutoTagDef } from '@/constants/auto-tags';
 import PrivateBlur from '@/components/privacy/PrivateBlur.vue';
@@ -347,6 +400,12 @@ const props = defineProps<{
   /** Theo dõi (anh chốt 2026-06-15) — Set các cặp "contactId|nickId" ĐANG theo dõi.
    *  Row khớp → hiện chuông sau tên. ChatView fetch /care-sessions/listening-pairs. */
   followingPairs?: Set<string>;
+  sortMode?: 'recent' | 'unread-first';
+  scopeOpen?: boolean;
+  activeFilterCount?: number;
+  activeFilterChips?: Array<{ key: string; label: string; remove: () => void }>;
+  scopeLabel?: string;
+  isScoped?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -360,6 +419,10 @@ const emit = defineEmits<{
   'compose-opened': [conversationId: string];
   /** Theo dõi (anh chốt 2026-06-15) — toggle follow từ menu → cập nhật chuông cột 2 ngay. */
   'follow-changed': [contactId: string, nickId: string, following: boolean];
+  'toggle-scope': [];
+  'toggle-sort': [];
+  'manage-folders': [];
+  'clear-filters': [];
 }>();
 
 // ── Compose new message ─────────────────────────────────────────────────────
@@ -464,7 +527,6 @@ const filters = reactive({
 });
 
 const counts = reactive({ unread: 0, unreplied: 0, total: 0 });
-const availableTags = ref<string[]>([]);
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function onSearchInput(e: Event) {
@@ -478,29 +540,7 @@ function clearSearch() {
   nextTick(() => searchInputEl.value?.focus());
 }
 
-// Single-select: click tag → set ONLY tag đó. Click tag đang active → clear.
-// Khi đã có 1 tag active → tag khác ẩn (visibleTags computed).
-function toggleTag(tag: string) {
-  if (filters.tags.includes(tag)) {
-    filters.tags = [];          // deselect → clear filter, show all tags lại
-  } else {
-    filters.tags = [tag];        // single-select chỉ giữ 1 tag
-  }
-}
-
-// visibleTags: nếu có tag active → chỉ hiện tag đó. Còn lại → show all.
-const visibleTags = computed(() => {
-  if (filters.tags.length > 0) {
-    return availableTags.value.filter((t: string) => filters.tags.includes(t));
-  }
-  return availableTags.value;
-});
-
 function buildFilterParams(): Record<string, string> {
-  // LUÔN include key 'tags' (empty string khi không có tag).
-  // Lý do: ChatView onFiltersUpdate merge với extraFilters cũ — nếu không
-  // gửi 'tags' key, giá trị cũ vẫn tồn tại → list không clear filter khi
-  // user bấm × hoặc click tag để untag. Empty string → backend skip filter.
   const params: Record<string, string> = {
     tab: activeTab.value,
     tags: filters.tags.length > 0 ? filters.tags.join(',') : '',
@@ -796,50 +836,17 @@ async function fetchCounts() {
   }
 }
 
-async function fetchAvailableTags() {
-  try {
-    // 2026-06-17 — Nguồn chip bar chuyển từ Contact.tags (v1 legacy, anh đã migrate HẾT
-    // qua v2) sang GET /conversations/sidebar-tags: crmTags = Friend.crmTagsPerNick (mirror
-    // tag v2 manual) + zaloTags (nhãn Zalo). Khớp đúng cả 3 nguồn mà backend filter `tags`
-    // match (Contact.tags OR crmTagsPerNick OR zaloLabels) → cột 2 nhất quán với cột 1/3.
-    // 2026-06-20 (anh báo): tag chip chỉ lấy theo PHẠM VI XEM (nick đang chọn ở cột 1).
-    // Rỗng = không giới hạn (mọi nick accessible — hành vi cũ).
-    const scopeIds = props.selectedAccountIds || [];
-    const { data } = await api.get('/conversations/sidebar-tags', {
-      params: scopeIds.length > 0 ? { accountIds: scopeIds.join(',') } : {},
-    });
-    const crm: string[] = Array.isArray(data.crmTags) ? data.crmTags : [];
-    const zalo: string[] = (Array.isArray(data.zaloTags) ? data.zaloTags : [])
-      .map((z: { name?: string }) => (z?.name ?? '').toString());
-    // Whitelist: bỏ tag system mặc định (Tag N), prefix auto:, độ dài < 2, hoặc rỗng.
-    const SYSTEM_TAG_RE = /^(Tag\s*\d+|tag\d+)$/i;
-    const set = new Set<string>();
-    for (const raw of [...zalo, ...crm]) {
-      const trimmed = (raw || '').trim();
-      if (trimmed.length < 2) continue;
-      if (SYSTEM_TAG_RE.test(trimmed)) continue;
-      if (trimmed.startsWith('auto:')) continue;
-      set.add(trimmed);
-    }
-    availableTags.value = Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  } catch {
-    /* non-critical */
-  }
-}
-
 watch(filters, () => emit('update:filters', buildFilterParams()), { deep: true });
 watch(activeTab, () => {
   emit('tab-changed', activeTab.value);
   emit('update:filters', buildFilterParams());
   fetchCounts();
 });
-// 2026-06-20 (anh báo): đổi PHẠM VI XEM (nick cột 1) → load lại chip tag theo nick mới.
-watch(() => props.selectedAccountIds, () => { void fetchAvailableTags(); }, { deep: true });
 
 onMounted(async () => {
   // Load CrmTag defs (color + managedBy) cho TagIcon render — share cache toàn app
   // loadTagTaxonomy: slug→{name,color,emoji} cho tag v2 (crmTagsPerNick/contact.tags lưu slug).
-  await Promise.all([fetchCounts(), fetchAvailableTags(), loadTagDefs(), loadTagTaxonomy()]);
+  await Promise.all([fetchCounts(), loadTagDefs(), loadTagTaxonomy()]);
 });
 
 /* ── Auto-scroll selected row vào viewport ──────────────────────────────────
@@ -850,6 +857,11 @@ onMounted(async () => {
  * Ref map: convId → row HTMLElement (registerRow gọi mỗi lần Vue mount row). */
 const scrollContainer = ref<HTMLElement | null>(null);
 const rowRefs = new Map<string, HTMLElement>();
+
+function focusConversation(id: string) {
+  (rowRefs.get(id) || searchInputEl.value)?.focus();
+}
+defineExpose({ focusConversation });
 
 function registerRow(id: string, el: HTMLElement | null) {
   if (el) rowRefs.set(id, el);
@@ -1161,19 +1173,103 @@ function onPatternLeave() {
 
 <style scoped>
 .conv-list {
-  background: var(--smax-bg);
+  background: var(--pilot-surface, var(--surface, #ffffff));
   display: flex; flex-direction: column;
   height: 100%; overflow: hidden;
 }
 
 .cl-header {
-  padding: 11px 13px;
-  border-bottom: 1px solid var(--smax-grey-200);
-  background: var(--smax-grey-50);
+  padding: 0;
+  background: var(--pilot-surface, var(--surface, #ffffff));
+  flex-shrink: 0;
 }
+.cl-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--pilot-border-subtle, var(--line-2, #eef1f6));
+}
+.cl-title-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.cl-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--pilot-ink, var(--ink, #141a24));
+  white-space: nowrap;
+}
+.cl-total-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--pilot-surface-hover, var(--surface-3, #f1f4f9));
+  color: var(--pilot-ink-2, var(--ink-2, #475066));
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.cl-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 132px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pilot-border, #e7eaf0);
+  background: var(--pilot-surface-muted, #f7f9fc);
+  color: var(--pilot-ink-2, #475066);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  min-width: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.cl-scope-pill:hover {
+  border-color: var(--pilot-accent, #1786be);
+  background: var(--pilot-accent-softer, #f2f8fc);
+  color: var(--pilot-accent-deep, #0b5880);
+}
+.cl-scope-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #12b76a;
+  flex-shrink: 0;
+}
+.cl-scope-dot.scoped { background: var(--pilot-accent, #1786be); }
+.cl-scope-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  position: relative;
+}
+
 .cl-search-row {
   display: flex; gap: 6px; align-items: center;
-  position: relative; /* anchor cho NickPickerPopup */
+  padding: 7px 10px 6px;
+  position: relative;
 }
 /* 2026-06-12 — wrapper input + nút X (anchor cho nút clear absolute bên phải) */
 .cl-search-box {
@@ -1193,29 +1289,88 @@ function onPatternLeave() {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--smax-grey-400, #9CA3AF);
+  color: var(--pilot-subtle, #97a0b3);
   cursor: pointer;
-  opacity: 0.55;
+  opacity: 0.7;
   transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 .cl-search-clear:hover {
   opacity: 1;
-  background: var(--smax-grey-200, #E5E7EB);
-  color: var(--smax-grey-700, #374151);
+  background: var(--pilot-surface-hover, #f1f4f9);
+  color: var(--pilot-ink, #141a24);
 }
 /* Khi có text, chừa chỗ bên phải cho nút X (đỡ đè chữ) */
-.cl-search.has-text { padding-right: 32px; }
+.cl-search.has-text { padding-right: 30px; }
 .cl-search {
   flex: 1; min-width: 0;
-  padding: 9px 11px 9px 36px;
-  border: 1.5px solid var(--smax-grey-200);
-  border-radius: 9px;
-  font-size: 13px;
-  background: var(--smax-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 24 24' fill='none' stroke='%235a6478' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M21 21l-4.35-4.35'/%3E%3C/svg%3E") no-repeat 11px center;
-  outline: none;
+  height: 32px;
+  padding: 0 10px 0 32px;
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--pilot-ink, var(--ink, #141a24));
+  background: var(--pilot-surface-muted, #f7f9fc) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%236b7488' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M21 21l-4.35-4.35'/%3E%3C/svg%3E") no-repeat 10px center;
+  outline: none !important;
+  font-family: inherit;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+.cl-search:focus,
+.cl-search:focus-visible {
+  outline: none !important;
+  background-color: var(--pilot-surface, #ffffff);
+  border-color: var(--pilot-accent, var(--brand, #1786be));
+  box-shadow: 0 0 0 3px var(--pilot-accent-soft, #e4f1f8);
+}
+
+.cl-active-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  background: var(--pilot-accent-softer, #f2f8fc);
+  border-bottom: 1px solid var(--pilot-border-subtle, #eef1f6);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cl-active-chips::-webkit-scrollbar { display: none; }
+.cl-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pilot-accent, #1786be) 30%, transparent);
+  background: var(--pilot-surface, #ffffff);
+  color: var(--pilot-accent-deep, #0b5880);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
   font-family: inherit;
 }
-.cl-search:focus { border-color: var(--smax-primary); }
+.cl-active-chip:hover {
+  border-color: var(--pilot-accent, #1786be);
+  background: var(--pilot-accent-soft, #e4f1f8);
+}
+.cl-active-clear {
+  margin-left: auto;
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pilot-accent, #1786be);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.cl-active-clear:hover {
+  background: var(--pilot-accent-soft, #e4f1f8);
+}
 
 /* Wedge A 2026-05-28: flash đỏ cam khi sale click "Tin nhắn mới" mà search trống */
 .cl-search--flash {
@@ -1225,12 +1380,12 @@ function onPatternLeave() {
   0%   { border-color: #d97706; box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55); background-color: #fffaf0; }
   35%  { border-color: #ea580c; box-shadow: 0 0 0 6px rgba(217, 119, 6, 0.18); background-color: #fff5e6; }
   70%  { border-color: #d97706; box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.0); background-color: #fffaf0; }
-  100% { border-color: var(--smax-grey-200); box-shadow: none; background-color: var(--smax-bg); }
+  100% { border-color: var(--pilot-border, #e7eaf0); box-shadow: none; background-color: var(--pilot-surface-muted, #f7f9fc); }
 }
 
 .cl-new-msg-caret {
   font-size: 11px;
-  margin-left: 2px;
+  margin-left: 1px;
   line-height: 1;
   display: inline-flex; align-items: center;
 }
@@ -1238,35 +1393,40 @@ function onPatternLeave() {
 .clear-tags { display: inline-flex; align-items: center; justify-content: center; }
 .cl-new-msg {
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 8px 10px;
-  border: 1.5px solid var(--smax-primary);
-  background: var(--smax-primary-soft);
-  color: var(--smax-primary);
-  border-radius: 9px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--pilot-accent, #1786be) 30%, transparent);
+  background: var(--pilot-accent-softer, #f2f8fc);
+  color: var(--pilot-accent-deep, #0b5880);
+  border-radius: 7px;
   font-size: 12px; font-weight: 600;
   cursor: pointer;
   font-family: inherit;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .cl-new-msg:hover {
-  background: var(--smax-primary);
+  background: var(--pilot-accent, var(--brand, #1786be));
+  border-color: var(--pilot-accent, var(--brand, #1786be));
   color: white;
 }
 
 .cl-label-bar {
-  display: flex; gap: 4px; margin-top: 7px;
+  display: flex; gap: 4px;
+  padding: 0 10px 6px;
   overflow-x: auto;
-  padding-bottom: 3px;
   align-items: center;
+  scrollbar-width: none;
 }
-.cl-label-bar::-webkit-scrollbar { height: 4px; }
+.cl-label-bar::-webkit-scrollbar { display: none; }
 /* Chip tag CRM — dùng --tag-color từ tagColor() lookup (sync system color).
    Text + border ăn theo --tag-color, active state fill background. */
 .cl-label-chip {
   display: inline-flex; align-items: center; gap: 3px;
-  padding: 3px 9px;
-  border-radius: 11px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
   font-size: 11px; font-weight: 500;
   border: 1px solid var(--tag-color, #D1D5DB);
   color: var(--tag-color, #4B5563);
@@ -1274,7 +1434,7 @@ function onPatternLeave() {
   white-space: nowrap;
   flex-shrink: 0;
   user-select: none;
-  background: var(--smax-bg);
+  background: var(--pilot-surface, #ffffff);
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .cl-label-chip:hover {
@@ -1361,16 +1521,16 @@ function onPatternLeave() {
 }
 
 .conv-item {
-  padding: 11px 13px;
-  display: flex; gap: 11px;
+  padding: 10px 12px;
+  display: flex; gap: 10px;
   align-items: flex-start;
   cursor: pointer;
-  border-bottom: 1px solid var(--smax-grey-100);
+  border-bottom: 1px solid var(--pilot-border-subtle, var(--smax-grey-100));
   position: relative;
   user-select: none;
-  /* Cố định chiều cao mỗi item — name + preview + tag row reserved */
-  min-height: 78px;
+  min-height: 64px;
   box-sizing: border-box;
+  transition: background-color 0.12s ease;
 }
 /* Avatar dịch xuống nhẹ để canh giữa với name + preview (bỏ qua tag row) */
 .conv-item :deep(.smax-av) { margin-top: 2px; flex-shrink: 0; }
@@ -1422,21 +1582,19 @@ function onPatternLeave() {
   color: #fff;
   background: linear-gradient(135deg, #2962ff, #6366f1);
 }
-.conv-item.active .ci-nick-mini { border-color: var(--smax-primary-soft, #e3f2fd); }
-.conv-item:hover { background: var(--smax-grey-50); }
+.conv-item.active .ci-nick-mini { border-color: var(--pilot-accent-softer, #f2f8fc); }
+.conv-item:hover { background: var(--pilot-surface-muted, #f7f9fc); }
+.conv-item:focus-visible { outline: 2px solid var(--pilot-accent, var(--smax-primary)); outline-offset: -3px; }
 .conv-item.unread .ci-name { font-weight: 700; }
-/* Active: nền xanh nhạt đồng nhất + bo góc + viền xanh nhẹ */
+/* Active: Chatwoot-style flush row with soft brand tint + crisp 3px left accent */
 .conv-item.active,
 .conv-item.is-group.active {
-  background: var(--smax-primary-soft) !important;
-  border-radius: 12px;
-  margin: 2px 6px;
-  border-bottom-color: transparent !important;
-  box-shadow: inset 0 0 0 1.5px #64b5f6 !important;
+  background: var(--pilot-accent-softer, #f2f8fc) !important;
+  box-shadow: inset 3px 0 0 var(--pilot-accent, var(--smax-primary)) !important;
 }
 .conv-item.active:hover,
 .conv-item.is-group.active:hover {
-  background: var(--smax-primary-soft) !important;
+  background: var(--pilot-accent-soft, #e4f1f8) !important;
 }
 
 /* M53 2026-05-30: Virtual conversation — nền cam nhạt + chip 🔒 */
@@ -1449,6 +1607,13 @@ function onPatternLeave() {
 .conv-item.is-virtual.active {
   background: #ffedd5 !important;
   box-shadow: inset 0 0 0 1.5px #f97316 !important;
+}
+:global([data-theme="dark"]) .conv-item.is-virtual {
+  background: rgba(249, 115, 22, 0.12);
+}
+:global([data-theme="dark"]) .conv-item.is-virtual:hover,
+:global([data-theme="dark"]) .conv-item.is-virtual.active {
+  background: rgba(249, 115, 22, 0.20) !important;
 }
 .virtual-chip {
   display: inline-flex;
@@ -1464,20 +1629,20 @@ function onPatternLeave() {
   line-height: 16px;
   height: 16px;
 }
-
-/* Unread count badge — pill xám mờ dưới timestamp */
-.ci-meta-right {
-  display: flex; flex-direction: column;
-  align-items: flex-end; gap: 4px;
-  flex-shrink: 0;
+:global([data-theme="dark"]) .virtual-chip {
+  background: rgba(249, 115, 22, 0.24);
+  color: #fdba74;
 }
+
+/* Unread count badge — Chatwoot-style brand pill */
 .ci-unread-count {
-  min-width: 20px; height: 18px;
+  min-width: 19px; height: 18px;
   padding: 0 6px;
-  background: #b8bfc9;
+  background: var(--pilot-accent, var(--brand, #1786be));
   color: white;
-  font-size: 10px; font-weight: 700;
-  border-radius: 9px;
+  font-size: 10.5px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-radius: 999px;
   display: inline-flex; align-items: center; justify-content: center;
   line-height: 1;
 }
@@ -1499,7 +1664,11 @@ function onPatternLeave() {
 .engagement-badge.pattern-champion { background: #FFFBEB; }
 .engagement-badge.pattern-stable { background: #EFF6FF; }
 .engagement-badge.pattern-cooling { background: #FFF7ED; }
-.engagement-badge.pattern-cold { background: #F4F4F7; }
+.engagement-badge.pattern-cold { background: var(--surface-3, #F4F4F7); }
+:global([data-theme="dark"]) .engagement-badge.pattern-hot { background: rgba(248, 113, 113, 0.16); }
+:global([data-theme="dark"]) .engagement-badge.pattern-champion { background: rgba(245, 165, 36, 0.18); }
+:global([data-theme="dark"]) .engagement-badge.pattern-stable { background: rgba(59, 130, 246, 0.18); }
+:global([data-theme="dark"]) .engagement-badge.pattern-cooling { background: rgba(249, 115, 22, 0.18); }
 
 /* Teleport tooltip lives in body — use :global to escape scoped CSS */
 
@@ -1529,11 +1698,10 @@ function onPatternLeave() {
   position: relative;
 }
 .ci-name-row {
-  display: flex; align-items: center;
+  display: flex;
   height: 20px;
-  /* Giảm 50% padding-right (64px → 38px) để tăng width tên KH.
-     Time format ngắn: "DD/MM" (5 ký tự) hoặc "MM/YYYY" (7 ký tự) ~28px. */
-  padding-right: 38px;
+  gap: 8px;
+  align-items: flex-start;
 }
 .ci-name {
   font-size: 14px;
@@ -1543,15 +1711,15 @@ function onPatternLeave() {
   line-height: 20px;
 }
 .ci-name > * { flex-shrink: 0; }
-.ci-name :first-child + * { /* tên thật sự — cho phép shrink */
+.ci-name .ci-name-label {
+  min-width: 0; flex-shrink: 1;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .group-icon { font-size: 11px; }
 /* Theo dõi (anh chốt 2026-06-15) — chuông sau tên cho khách đang theo dõi */
 .ci-follow-bell { color: #f59e0b; flex-shrink: 0; }
-/* Meta-right float ra góc phải, không nằm trong flex flow → badge không phá height */
 .ci-meta-right {
-  position: absolute; top: 0; right: 0;
+  position: static; flex-shrink: 0;
   display: flex; flex-direction: column;
   align-items: flex-end;
   gap: 3px;
@@ -1602,17 +1770,17 @@ function onPatternLeave() {
  * Zalo-managed: icon + clean name. CRM: chỉ name. */
 .tag-mini.tag-zalo {
   --tag-color: #0068FF;
-  background: color-mix(in srgb, var(--tag-color) 12%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 70%, white);
-  color: color-mix(in srgb, var(--tag-color) 75%, black);
+  background: color-mix(in srgb, var(--tag-color) 14%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 70%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 76%, var(--mix-fg, black));
 }
 /* KHÔNG có "Zalo" text badge trong conv list — .ci-tag-row có overflow:hidden +
  * height:16px sẽ clip badge. Icon brand Zalo đứng trước tên đã đủ phân biệt. */
 .tag-mini.tag-crm {
   --tag-color: #546E7A;
-  background: color-mix(in srgb, var(--tag-color) 10%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 60%, white);
-  color: color-mix(in srgb, var(--tag-color) 80%, black);
+  background: color-mix(in srgb, var(--tag-color) 12%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 60%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 80%, var(--mix-fg, black));
 }
 /* Auto-tag (Friend.autoTags) — viền nét đứt để phân biệt với tag manual. */
 .tag-mini.tag-auto {
@@ -1642,10 +1810,11 @@ function onPatternLeave() {
   color: #fff;
 }
 .tag-overflow-popup {
-  background: #fff;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
   padding: 8px 10px;
   border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  box-shadow: var(--sh-md, 0 4px 16px rgba(0,0,0,0.12));
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
@@ -1664,9 +1833,9 @@ function onPatternLeave() {
 }
 .tag-popup-pill.tag-zalo {
   --tag-color: #0068FF;
-  background: color-mix(in srgb, var(--tag-color) 12%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 70%, white);
-  color: color-mix(in srgb, var(--tag-color) 75%, black);
+  background: color-mix(in srgb, var(--tag-color) 14%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 70%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 76%, var(--mix-fg, black));
   position: relative;
   margin-right: 5px;
 }
@@ -1687,9 +1856,9 @@ function onPatternLeave() {
 }
 .tag-popup-pill.tag-crm {
   --tag-color: #546E7A;
-  background: color-mix(in srgb, var(--tag-color) 10%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 60%, white);
-  color: color-mix(in srgb, var(--tag-color) 80%, black);
+  background: color-mix(in srgb, var(--tag-color) 12%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 60%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 80%, var(--mix-fg, black));
 }
 .status-pill {
   display: inline-flex; align-items: center; gap: 3px;
@@ -1707,7 +1876,8 @@ function onPatternLeave() {
 
 .empty-state {
   text-align: center; padding: 40px 13px;
-  color: var(--smax-grey-700); font-size: 12px;
+  background: transparent; border: 0; border-radius: 0;
+  color: var(--pilot-muted, var(--smax-grey-700)); font-size: 12.5px;
 }
 </style>
 
@@ -1728,10 +1898,11 @@ function onPatternLeave() {
 .del-card {
   width: 340px;
   max-width: calc(100vw - 32px);
-  background: #fff;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
   border-radius: 14px;
   padding: 22px 22px 16px;
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
+  box-shadow: var(--sh-pop, 0 18px 48px rgba(15, 23, 42, 0.28));
   text-align: center;
   font-family: inherit;
   animation: del-pop 0.14s ease-out;
@@ -1744,20 +1915,20 @@ function onPatternLeave() {
   width: 52px; height: 52px;
   margin: 0 auto 12px;
   border-radius: 50%;
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
+  background: var(--error-soft, rgba(239, 68, 68, 0.1));
+  color: var(--error, #ef4444);
   display: flex; align-items: center; justify-content: center;
 }
 .del-title {
   font-size: 16px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ink, #111827);
   margin-bottom: 6px;
 }
 .del-desc {
   font-size: 12.5px;
   line-height: 1.5;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
   margin-bottom: 18px;
 }
 .del-actions {
@@ -1776,10 +1947,10 @@ function onPatternLeave() {
   transition: background-color 0.12s ease, opacity 0.12s ease;
 }
 .del-btn--ghost {
-  background: #f3f4f6;
-  color: #374151;
+  background: var(--surface-3, #f3f4f6);
+  color: var(--ink-2, #374151);
 }
-.del-btn--ghost:hover { background: #e5e7eb; }
+.del-btn--ghost:hover { background: var(--line, #e5e7eb); }
 .del-btn--danger {
   background: #ef4444;
   color: #fff;
@@ -1793,8 +1964,8 @@ function onPatternLeave() {
   color: #9ca3af;
 }
 .del-hint kbd {
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
+  background: var(--surface-3, #f3f4f6);
+  border: 1px solid var(--line, #e5e7eb);
   border-radius: 4px;
   padding: 1px 5px;
   font-size: 10.5px;
@@ -1839,5 +2010,20 @@ function onPatternLeave() {
   color: #FBBF24;
   font-weight: 600;
   margin-top: 2px;
+}
+
+@media (max-width: 767px) {
+  .cl-title-row {
+    padding: 8px 10px 4px;
+    gap: 4px;
+  }
+  .cl-scope-pill {
+    max-width: 96px;
+  }
+}
+@media (max-width: 390px) {
+  .cl-new-msg span {
+    display: none;
+  }
 }
 </style>

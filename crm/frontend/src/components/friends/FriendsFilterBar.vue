@@ -119,7 +119,7 @@ function onCarePick(v: string) {
 .kind-tab.active { color: #fff; border-color: transparent; }
 .kind-tab.active .dot { display: none; }
 .kind-tab.active .num { background: rgba(255,255,255,.22); color: #fff; }
-.kind-tab.active[data-k="all"]               { background: var(--ink); }
+.kind-tab.active[data-k="all"]               { background: var(--brand, #1786be); }
 .kind-tab.active[data-k="none"]              { background: var(--chip-purple, #8b5cf6); }
 .kind-tab.active[data-k="friend"]            { background: var(--success); }
 .kind-tab.active[data-k="pending_friend"]    { background: var(--warning); }
@@ -178,4 +178,11 @@ function onCarePick(v: string) {
 .dropdown.care-dd button.active { background: var(--brand-soft); color: var(--brand-700); font-weight: 600; }
 .dropdown.care-dd .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .care-empty { padding: 8px 11px; font-size: 12px; color: var(--ink-4); }
+
+@media (max-width: 767px) {
+  .filter-bar { padding: 8px 12px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .filter-bar::-webkit-scrollbar { display: none; }
+  .kind-tabs { flex-wrap: nowrap; }
+  .kind-tab, .chip { white-space: nowrap; flex-shrink: 0; padding: 5px 10px; font-size: 12px; }
+}
 </style>

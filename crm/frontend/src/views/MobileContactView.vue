@@ -1,32 +1,37 @@
 <template>
   <div class="mobile-contacts pa-3">
-    <!-- Search bar -->
-    <v-text-field
-      v-model="filters.search"
-      placeholder="Tìm khách hàng..."
-      prepend-inner-icon="mdi-magnify"
-      variant="outlined"
-      density="compact"
-      hide-details
-      clearable
-      rounded="xl"
-      class="mb-3"
-      @update:model-value="onSearch"
-    />
+    <PilotPageHeader title="Khách hàng">
+      <template #meta>{{ total }} khách</template>
+      <template #actions><v-btn color="primary" size="small" aria-label="Thêm khách hàng" @click="openCreate">+ Thêm khách</v-btn></template>
+    </PilotPageHeader>
+    <section aria-label="Công cụ khách hàng" class="mobile-toolbar">
+      <!-- Search bar -->
+      <v-text-field
+        v-model="filters.search"
+        aria-label="Tìm khách hàng" placeholder="Tìm khách hàng..."
+        prepend-inner-icon="mdi-magnify"
+        variant="outlined"
+        density="compact"
+        hide-details
+        clearable
+        rounded="xl"
+        class="mb-3"
+        @update:model-value="onSearch"
+      />
 
-    <!-- Filter chips -->
-    <div class="d-flex gap-2 mb-3 overflow-x-auto" style="flex-wrap: nowrap;">
-      <v-chip
-        v-for="status in STATUS_OPTIONS"
-        :key="status.value"
-        :color="filters.status === status.value ? statusColor(status.value) : undefined"
-        :variant="filters.status === status.value ? 'flat' : 'outlined'"
-        size="small"
-        @click="toggleStatus(status.value)"
-      >
-        {{ status.text }}
-      </v-chip>
-    </div>
+      <div class="mobile-create-actions">
+        <button type="button" class="mobile-filter-toggle" aria-controls="mobile-contacts-filters" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
+          <v-icon size="16">mdi-filter-variant</v-icon> Bộ lọc {{ filters.status ? '(1)' : '' }}
+        </button>
+        <v-btn size="small" variant="text" aria-label="Thêm khách hàng nhanh" @click="showQuick = true">Thêm nhanh</v-btn>
+      </div>
+      <div v-show="filtersOpen" id="mobile-contacts-filters">
+        <select v-model="filters.status" aria-label="Trạng thái khách hàng" @change="fetchContacts()">
+          <option value="">Tất cả trạng thái</option>
+          <option v-for="status in STATUS_OPTIONS" :key="status.value" :value="status.value">{{ status.text }}</option>
+        </select>
+      </div>
+    </section>
 
     <!-- Loading -->
     <div v-if="loading" class="d-flex justify-center py-8">
@@ -38,9 +43,11 @@
       <v-card
         v-for="contact in contacts"
         :key="contact.id"
-        variant="tonal"
-        rounded="xl"
-        class="pa-3"
+        tag="button"
+        type="button"
+        variant="outlined"
+        rounded="lg"
+        class="pa-3 contact-card"
         @click="openContact(contact)"
       >
         <div class="d-flex align-center">
@@ -49,7 +56,7 @@
             <v-icon v-else size="20">mdi-account</v-icon>
           </v-avatar>
           <div style="flex: 1; min-width: 0;">
-            <div class="text-body-2 font-weight-medium text-truncate">{{ contact.fullName }}</div>
+            <div class="text-body-2 font-weight-medium text-truncate">{{ contact.crmName || contact.fullName || '—' }}</div>
             <div class="text-caption text-medium-emphasis">{{ contact.phone || 'Chưa có SĐT' }}</div>
           </div>
           <v-chip v-if="contact.status" :color="statusColor(contact.status)" size="x-small" variant="tonal">
@@ -63,17 +70,7 @@
       </div>
     </div>
 
-    <!-- FAB: add contact -->
-    <v-btn
-      icon
-      color="primary"
-      size="large"
-      style="position: fixed; bottom: 88px; right: 16px; z-index: 50;"
-      @click="openCreate"
-    >
-      <v-icon>mdi-plus</v-icon>
-    </v-btn>
-
+    <AddCustomerQuickDialog v-model="showQuick" lead-source="contacts_quick" @created="onSaved" />
     <!-- Detail dialog -->
     <ContactDetailDialog
       v-model="showDialog"
@@ -85,15 +82,31 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
+import AddCustomerQuickDialog from '@/components/contacts/AddCustomerQuickDialog.vue';
 import ContactDetailDialog from '@/components/contacts/ContactDetailDialog.vue';
 import { useContacts, STATUS_OPTIONS } from '@/composables/use-contacts';
 import type { Contact } from '@/composables/use-contacts';
 
-const { contacts, loading, filters, fetchContacts } = useContacts();
+const props = defineProps<{ focusContact?: Contact | null }>();
+const emit = defineEmits<{ 'focus-handled': [] }>();
+const { contacts, total, loading, filters, fetchContacts } = useContacts();
 
+const showQuick = ref(false);
 const showDialog = ref(false);
 const selectedContact = ref<Contact | null>(null);
+
+let dialogTrigger: HTMLElement | null = null;
+watch(() => showDialog.value || showQuick.value, async (open) => {
+  if (open) {
+    dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  } else {
+    await nextTick();
+    dialogTrigger?.focus({ preventScroll: true });
+    dialogTrigger = null;
+  }
+});
 
 function statusColor(status: string) {
   const map: Record<string, string> = {
@@ -107,10 +120,7 @@ function statusLabel(value: string) {
   return STATUS_OPTIONS.find(o => o.value === value)?.text ?? value;
 }
 
-function toggleStatus(value: string) {
-  filters.status = filters.status === value ? '' : value;
-  fetchContacts();
-}
+const filtersOpen = ref(false);
 
 let searchTimeout: ReturnType<typeof setTimeout>;
 function onSearch() {
@@ -123,6 +133,13 @@ function openContact(contact: Contact) {
   showDialog.value = true;
 }
 
+watch(() => props.focusContact, (contact) => {
+  if (contact) {
+    openContact(contact);
+    emit('focus-handled');
+  }
+}, { immediate: true });
+
 function openCreate() {
   selectedContact.value = null;
   showDialog.value = true;
@@ -134,3 +151,40 @@ function onDeleted() { fetchContacts(); }
 onMounted(() => fetchContacts());
 onUnmounted(() => clearTimeout(searchTimeout));
 </script>
+
+<style scoped>
+.mobile-contacts {
+  min-width: 0;
+  padding: 12px !important;
+  background: var(--pilot-surface-muted, rgb(var(--v-theme-background)));
+  color: var(--pilot-ink, rgb(var(--v-theme-on-background)));
+}
+.mobile-toolbar { margin: 12px 0; }
+.mobile-filter-toggle, #mobile-contacts-filters select {
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 12px;
+  border-radius: var(--ui-r-ctrl, 8px);
+  border: 1px solid var(--pilot-border, var(--line));
+  background: var(--pilot-surface, var(--surface));
+  color: var(--pilot-ink, var(--ink));
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#mobile-contacts-filters select { margin-top: 8px; width: 100%; }
+.mobile-create-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mobile-contacts > .d-flex.flex-column { gap: 8px; }
+.mobile-create-actions .mobile-create-primary {
+  background: var(--pilot-accent, var(--brand));
+  color: white;
+}
+.contact-card {
+  text-align: start;
+  background: var(--pilot-surface, rgb(var(--v-theme-surface)));
+  color: var(--pilot-ink, rgb(var(--v-theme-on-surface)));
+  border-color: var(--pilot-border, rgba(var(--v-border-color), var(--v-border-opacity))) !important;
+  border-radius: var(--ui-r-card, 12px) !important;
+}
+</style>

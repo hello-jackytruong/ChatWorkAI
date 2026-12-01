@@ -146,7 +146,8 @@ async function handleLogin() {
   max-width: 880px;
   min-height: 460px;
   margin: 0 16px;
-  background: #fff;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
   border-radius: 20px;
   overflow: hidden;
   box-shadow: 0 24px 60px -12px rgba(6, 34, 47, 0.28), 0 8px 24px -8px rgba(6, 34, 47, 0.18);
@@ -164,11 +165,11 @@ async function handleLogin() {
 }
 .form-inner { width: 100%; max-width: 340px; }
 .form-title {
-  font-size: 24px; font-weight: 700; color: #0e445a;
+  font-size: 24px; font-weight: 700; color: var(--ink, #0e445a);
   margin: 0 0 4px;
 }
 .form-sub {
-  font-size: 13.5px; color: #6b7884;
+  font-size: 13.5px; color: var(--ink-3, #6b7884);
   margin: 0 0 26px;
 }
 .login-btn { font-weight: 600; letter-spacing: 0.3px; margin-top: 2px; }
@@ -188,9 +189,7 @@ async function handleLogin() {
   .form-sub { margin-bottom: 20px; }
 }
 
-/* Phòng hờ: ép màu chữ input đọc được trên card trắng, kể cả khi thiết bị dark-mode
-   (đi cùng color-scheme:light ở style.css). */
 .login-card :deep(.v-field__input),
-.login-card :deep(input) { color: #0e445a; }
-.login-card :deep(.v-field__input::placeholder) { color: #94a3b0; opacity: 1; }
+.login-card :deep(input) { color: var(--ink, #0e445a); }
+.login-card :deep(.v-field__input::placeholder) { color: var(--ink-4, #94a3b0); opacity: 1; }
 </style>

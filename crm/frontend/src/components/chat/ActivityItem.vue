@@ -437,9 +437,9 @@ const autoTagContext = computed<string>(() => {
 }
 .act-details :deep(.inline-tag.tag-zalo) {
   --tag-color: #0068FF;
-  background: color-mix(in srgb, var(--tag-color) 12%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 80%, white);
-  color: color-mix(in srgb, var(--tag-color) 75%, black);
+  background: color-mix(in srgb, var(--tag-color) 14%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 70%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 76%, var(--mix-fg, black));
   position: relative;
   margin-right: 6px; /* chừa cho Zalo badge nhô ra phải */
 }
@@ -468,9 +468,9 @@ const autoTagContext = computed<string>(() => {
 }
 .act-details :deep(.inline-tag.tag-crm) {
   --tag-color: #546E7A;
-  background: color-mix(in srgb, var(--tag-color) 8%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 70%, white);
-  color: color-mix(in srgb, var(--tag-color) 80%, black);
+  background: color-mix(in srgb, var(--tag-color) 12%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 65%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 80%, var(--mix-fg, black));
 }
 
 /* Auto-tag diff block — chip giống TagCrmBar.tag-auto (tonal + AUTO badge) */
@@ -510,9 +510,9 @@ const autoTagContext = computed<string>(() => {
   font-size: 10.5px;
   font-weight: 600;
   border: 1px solid;
-  background: color-mix(in srgb, var(--tag-color) 10%, white);
-  border-color: color-mix(in srgb, var(--tag-color) 60%, white);
-  color: color-mix(in srgb, var(--tag-color) 85%, black);
+  background: color-mix(in srgb, var(--tag-color) 12%, var(--surface, white));
+  border-color: color-mix(in srgb, var(--tag-color) 60%, var(--surface, white));
+  color: color-mix(in srgb, var(--tag-color) 82%, var(--mix-fg, black));
   cursor: help;
   position: relative;
   white-space: nowrap;

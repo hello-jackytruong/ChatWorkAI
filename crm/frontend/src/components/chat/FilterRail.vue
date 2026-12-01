@@ -711,7 +711,7 @@ watch(() => filters.unreadOnTop, () => { /* triggers via toggleFilter */ });
   position: absolute;
   width: 10px; height: 10px;
   border-radius: 50%;
-  background: white;
+  background: var(--surface, #fff);
   top: 2px; left: 2px;
   transition: left 0.15s;
 }

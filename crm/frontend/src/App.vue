@@ -1,5 +1,5 @@
 <template>
-  <component :is="layout">
+  <component :is="layout" v-bind="layout === MobileLayout ? { pilot: isPilot } : {}" :class="{ 'crm-pilot': isPilot }">
     <router-view />
   </component>
   <!-- 2026-06-16 — hộp xác nhận HS theme global (thay window.confirm toàn app) -->
@@ -22,6 +22,8 @@ const { isMobile } = useMobile();
 const auth = useAuthStore();
 const privacy = usePrivacyStore();
 
+const isPilot = computed(() => (route.meta?.layout as string) !== 'auth');
+
 const layout = computed(() => {
   const name = (route.meta?.layout as string) || 'default';
   if (name === 'auth') return AuthLayout;
@@ -38,3 +40,5 @@ watch(
   { immediate: true },
 );
 </script>
+
+<style src="./assets/crm-pilot.css"></style>

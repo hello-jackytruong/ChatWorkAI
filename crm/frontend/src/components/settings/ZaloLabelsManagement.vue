@@ -237,11 +237,12 @@ onBeforeUnmount(() => { if (refreshInterval) clearInterval(refreshInterval); });
 }
 
 .account-card {
-  background: #fff;
-  border: 1px solid var(--smax-grey-200);
-  border-radius: 12px;
+  background: var(--smax-bg, #fff);
+  border: 1px solid var(--line, var(--smax-grey-200));
+  border-radius: var(--ui-r-card, 12px);
   margin-bottom: 18px;
-  overflow: hidden;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .account-head {
   padding: 12px 16px;
@@ -285,17 +286,20 @@ onBeforeUnmount(() => { if (refreshInterval) clearInterval(refreshInterval); });
 .acc-status.disconnected { color: #c62828; }
 
 .sync-btn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-ctrl, 34px);
   background: var(--smax-primary);
   color: #fff;
   border: none;
-  border-radius: 8px;
-  padding: 7px 14px;
-  font-size: 12.5px;
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 0 14px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 .sync-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.sync-btn:hover:not(:disabled) { background: #1e4cc7; }
+.sync-btn:hover:not(:disabled) { background: var(--smax-primary-hover); }
 
 .labels-table {
   width: 100%;
@@ -303,12 +307,12 @@ onBeforeUnmount(() => { if (refreshInterval) clearInterval(refreshInterval); });
   font-size: 13px;
 }
 .labels-table th, .labels-table td {
-  padding: 8px 12px;
+  padding: 9px 12px;
   text-align: left;
-  border-bottom: 1px solid var(--smax-grey-100);
+  border-bottom: 1px solid var(--line-2, var(--smax-grey-100));
 }
 .labels-table th {
-  background: #fafbfc;
+  background: var(--smax-grey-50);
   font-weight: 600;
   font-size: 11px;
   color: var(--smax-grey-600);

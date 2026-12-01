@@ -1,8 +1,8 @@
 <template>
-  <aside class="info-panel">
+  <aside class="info-panel" aria-label="Thông tin khách hàng">
     <!-- ════════ HEADER: Phase 8.C Score Banner (3 stat cards + avatar below) ════════ -->
     <header class="ip-header">
-      <button class="ip-close" title="Đóng" @click="$emit('close')">×</button>
+      <button class="ip-close" aria-label="Đóng thông tin khách hàng" title="Đóng" @click="$emit('close')">×</button>
       <ScoreBanner :scores="scoreData">
         <template #avatar>
           <Avatar
@@ -1348,8 +1348,8 @@ async function onRegenerateHandoff() {
   position: absolute;
   bottom: -3px;
   right: -8px;
-  background: var(--smax-bg, #fff);
-  border: 2px solid #fff;
+  background: var(--surface, var(--smax-bg, #fff));
+  border: 2px solid var(--surface, #fff);
   border-radius: 11px;
   padding: 1px 7px 1px 6px;
   font-size: 11px;
@@ -1832,8 +1832,8 @@ async function onRegenerateHandoff() {
   gap: 10px;
 }
 .crm-widget {
-  background: #fff;
-  border: 1px solid var(--smax-grey-200);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, var(--smax-grey-200));
   border-radius: 10px;
   padding: 10px 12px;
   display: flex;
@@ -1896,24 +1896,24 @@ async function onRegenerateHandoff() {
   font-weight: 600;
 }
 .getfly-pill.ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
-.getfly-pill.off { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+.getfly-pill.off { background: var(--surface-3, #f1f5f9); color: var(--ink-3, #475569); border: 1px solid var(--line, #e2e8f0); }
 .crm-btn-ghost {
-  background: #fff;
-  border: 1px solid var(--smax-grey-300);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, var(--smax-grey-300));
   border-radius: 7px;
   padding: 4px 10px;
   font-size: 11.5px;
   cursor: pointer;
-  color: var(--smax-grey-700);
+  color: var(--ink-2, var(--smax-grey-700));
 }
 .crm-btn-ghost:hover:not(:disabled) { background: var(--smax-grey-100); }
 .crm-btn-ghost:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ── Widget 2: AI suggest ── */
 .crm-suggest-box {
-  background: linear-gradient(180deg, #faf5ff, #f5f3ff);
-  border: 1px solid #ddd6fe;
-  border-radius: 8px;
+  background: var(--brand-softer, linear-gradient(180deg, #faf5ff, #f5f3ff));
+  border: 1px solid rgba(99, 102, 241, 0.3);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
@@ -1922,22 +1922,22 @@ async function onRegenerateHandoff() {
 .crm-suggest-text {
   font-size: 12px;
   line-height: 1.45;
-  color: #312e81;
+  color: var(--ink, #312e81);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .crm-btn-primary {
-  background: #4f46e5;
+  background: var(--brand, #1385bd);
   color: #fff;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 5px 10px;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   align-self: flex-start;
 }
-.crm-btn-primary:hover { background: #4338ca; }
+.crm-btn-primary:hover { background: var(--brand-600, #0f6fa0); }
 
 /* ── Widget 3: Nhiệt KH ── */
 .heat-stack {
@@ -2036,8 +2036,8 @@ async function onRegenerateHandoff() {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  background: #fafbfc;
-  border: 1px solid var(--smax-grey-200);
+  background: var(--surface-2, #fafbfc);
+  border: 1px solid var(--line, var(--smax-grey-200));
   border-radius: 6px;
 }
 .cc-avatar-circle {
@@ -2087,13 +2087,13 @@ async function onRegenerateHandoff() {
   margin-top: 1px;
 }
 .team-card {
-  border: 1px solid var(--smax-grey-200);
+  border: 1px solid var(--line, var(--smax-grey-200));
   border-radius: 8px;
   padding: 8px 9px;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  background: #fafafa;
+  background: var(--surface-2, #fafafa);
 }
 .team-card-head {
   display: flex; align-items: center; gap: 8px;
@@ -2142,12 +2142,12 @@ async function onRegenerateHandoff() {
 
 /* ── Widget 7: Push Getfly ── */
 .crm-btn-push {
-  background: #f8fafc;
-  border: 1px dashed #94a3b8;
-  border-radius: 8px;
+  background: var(--surface-2, #f8fafc);
+  border: 1px dashed var(--line, #94a3b8);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 10px;
   font-size: 12px;
-  color: var(--smax-grey-600);
+  color: var(--ink-3, var(--smax-grey-600));
   cursor: not-allowed;
   width: 100%;
 }
@@ -2161,8 +2161,8 @@ async function onRegenerateHandoff() {
 /* ═════════ 2026-06-01: Bottom 4-tab strip + placeholder panels ═════════ */
 .bottom-tabs {
   display: flex;
-  border-top: 1px solid #dddddd;
-  background: white;
+  border-top: 1px solid var(--line, #dddddd);
+  background: var(--surface, #fff);
   flex-shrink: 0;
   margin-top: auto;
 }
@@ -2176,16 +2176,16 @@ async function onRegenerateHandoff() {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
   transition: all 0.15s;
   border-top: 3px solid transparent;
   margin-top: -1px;
   font-family: inherit;
 }
-.bottom-tab:hover { background: #fafbfc; }
+.bottom-tab:hover { background: var(--surface-3, #fafbfc); }
 .bottom-tab.active {
-  color: #0068FF;
-  border-top-color: #0068FF;
+  color: var(--brand, #0068FF);
+  border-top-color: var(--brand, #0068FF);
 }
 .bottom-tab svg {
   width: 20px;
@@ -2226,20 +2226,20 @@ async function onRegenerateHandoff() {
 .main-tab-placeholder h3 {
   font-size: 16px;
   font-weight: 700;
-  color: #181d26;
+  color: var(--ink, #181d26);
   margin: 0 0 6px;
 }
 .main-tab-placeholder p {
   font-size: 13px;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   line-height: 1.5;
   margin: 0 0 16px;
 }
 .mtp-coming {
   display: inline-block;
   padding: 6px 12px;
-  background: #FFF4E6;
-  border: 1px solid #FFA726;
+  background: var(--warning-soft, #FFF4E6);
+  border: 1px solid rgba(245, 165, 36, 0.45);
   color: #E65100;
   font-size: 11px;
   border-radius: 6px;
@@ -2250,12 +2250,52 @@ async function onRegenerateHandoff() {
   display: inline-block;
   margin-top: 8px;
   padding: 8px 16px;
-  background: #0068FF;
+  background: var(--brand, #0068FF);
   color: white;
   text-decoration: none;
-  border-radius: 6px;
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12px;
   font-weight: 600;
 }
-.mtp-link:hover { background: #0050cc; }
+.mtp-link:hover { background: var(--brand-600, #0050cc); }
+:global([data-theme="dark"]) .mtp-coming,
+:global([data-theme="dark"]) .heat-stuck,
+:global([data-theme="dark"]) .cc-role-primary,
+:global([data-theme="dark"]) .tab-badge-score,
+:global([data-theme="dark"]) .lead-score-badge.tier-warm { color: #fcd34d !important; background: rgba(245, 165, 36, 0.18) !important; border-color: rgba(251, 191, 36, 0.35) !important; }
+:global([data-theme="dark"]) .getfly-pill.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(74, 222, 128, 0.35); }
+:global([data-theme="dark"]) .cc-role-collab,
+:global([data-theme="dark"]) .lead-score-badge.tier-cool { background: rgba(59, 130, 246, 0.18); color: #93c5fd; border-color: rgba(96, 165, 250, 0.35); }
+:global([data-theme="dark"]) .lead-score-badge.tier-hot { background: rgba(248, 113, 113, 0.18); color: #fca5a5; border-color: rgba(248, 113, 113, 0.35); }
+:global([data-theme="dark"]) .lead-score-badge.tier-cold { background: var(--surface-3); color: var(--ink-3); border-color: var(--line); }
+:global([data-theme="dark"]) .crm-suggest-box {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(129, 140, 248, 0.35);
+}
+:global([data-theme="dark"]) .crm-suggest-text { color: #c7d2fe; }
+:global([data-theme="dark"]) .team-banner {
+  background: rgba(6, 182, 212, 0.14);
+  border-color: rgba(34, 211, 238, 0.35);
+  color: #a5f3fc;
+}
+:global([data-theme="dark"]) .getfly-pill.ok {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(74, 222, 128, 0.35);
+  color: #86efac;
+}
+:global([data-theme="dark"]) .getfly-pill.off {
+  background: var(--surface-3, #22262e);
+  border-color: var(--line, #2a2f3a);
+  color: var(--ink-3, #94a3b8);
+}
+:global([data-theme="dark"]) .cc-role-primary {
+  background: rgba(245, 165, 36, 0.18);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fcd34d;
+}
+:global([data-theme="dark"]) .cc-role-collab {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.38);
+  color: #93c5fd;
+}
 </style>

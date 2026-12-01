@@ -127,5 +127,13 @@ void ONE_WEEK_AGO;
 .hint-chip.danger:hover { background: #fecaca; }
 .hint-chip.info { background: #dbeafe; color: #1e40af; border-color: #60a5fa; }
 .hint-chip.info:hover { background: #bfdbfe; }
+:global([data-theme="dark"]) .hint-chip { color: #fcd34d; border-color: rgba(251, 191, 36, 0.4); }
+:global([data-theme="dark"]) .hint-chip:hover { background: rgba(245, 165, 36, 0.24); }
+:global([data-theme="dark"]) .hint-chip.success { color: #86efac; border-color: rgba(74, 222, 128, 0.4); }
+:global([data-theme="dark"]) .hint-chip.success:hover { background: rgba(34, 197, 94, 0.24); }
+:global([data-theme="dark"]) .hint-chip.danger { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); }
+:global([data-theme="dark"]) .hint-chip.danger:hover { background: rgba(248, 113, 113, 0.24); }
+:global([data-theme="dark"]) .hint-chip.info { background: rgba(59, 130, 246, 0.16); color: #93c5fd; border-color: rgba(96, 165, 250, 0.4); }
+:global([data-theme="dark"]) .hint-chip.info:hover { background: rgba(59, 130, 246, 0.24); }
 .hint-chip .x { opacity: .5; margin-left: 2px; }
 </style>

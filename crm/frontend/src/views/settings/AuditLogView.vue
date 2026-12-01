@@ -22,29 +22,31 @@
 
     <div v-if="loading" class="al-loading">Đang tải nhật ký…</div>
     <div v-else-if="logs.length === 0" class="al-empty">
-      <span class="al-empty-icon">📋</span>
+      <v-icon size="36" class="al-empty-icon">mdi-clipboard-text-outline</v-icon>
       <p>Chưa có thao tác nào được ghi lại.</p>
     </div>
-    <table v-else class="al-table">
-      <thead>
-        <tr>
-          <th class="al-th-time">Thời gian</th>
-          <th class="al-th-actor">Người thực hiện</th>
-          <th class="al-th-action">Hành động</th>
-          <th class="al-th-target">Đối tượng</th>
-          <th class="al-th-detail">Chi tiết</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="log in logs" :key="log.id">
-          <td class="al-time">{{ fmtTime(log.createdAt) }}</td>
-          <td class="al-actor">{{ log.actor?.name || '(hệ thống)' }}</td>
-          <td><span class="al-badge" :class="badgeClass(log.action)">{{ actionLabel(log.action) }}</span></td>
-          <td class="al-target">{{ log.target?.name || '—' }}</td>
-          <td class="al-detail">{{ detailText(log) }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-else class="al-table-wrap">
+      <table class="al-table">
+        <thead>
+          <tr>
+            <th class="al-th-time">Thời gian</th>
+            <th class="al-th-actor">Người thực hiện</th>
+            <th class="al-th-action">Hành động</th>
+            <th class="al-th-target">Đối tượng</th>
+            <th class="al-th-detail">Chi tiết</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="log in logs" :key="log.id">
+            <td class="al-time">{{ fmtTime(log.createdAt) }}</td>
+            <td class="al-actor">{{ log.actor?.name || '(hệ thống)' }}</td>
+            <td><span class="al-badge" :class="badgeClass(log.action)">{{ actionLabel(log.action) }}</span></td>
+            <td class="al-target">{{ log.target?.name || '—' }}</td>
+            <td class="al-detail">{{ detailText(log) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <div v-if="!loading && total > limit" class="al-pager">
       <button class="al-page-btn" :disabled="offset === 0" @click="prevPage">← Trước</button>
@@ -136,43 +138,58 @@ onMounted(load);
 </script>
 
 <style scoped>
-.al-wrap { padding: 20px 24px; max-width: 1366px; }
+.al-wrap { padding: 4px 0; max-width: 1366px; }
 .al-head { margin-bottom: 16px; }
-.al-title { font-size: 22px; font-weight: 700; color: #0e445a; margin: 0 0 4px; }
-.al-sub { font-size: 13.5px; color: #6b7280; margin: 0; }
+.al-title { font-size: 19px; font-weight: 700; color: var(--ink, #141a24); margin: 0 0 4px; }
+.al-sub { font-size: 13px; color: var(--ink-3, #6b7488); margin: 0; }
 .al-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .al-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .al-chip {
-  font-size: 12.5px; font-weight: 500; color: #41454d; background: #f0f1f3;
-  border: 1px solid transparent; padding: 6px 13px; border-radius: 9999px; cursor: pointer;
+  font-size: 12.5px; font-weight: 550; color: var(--ink-2, #475066); background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e7eaf0); height: var(--ui-h-sm, 30px); padding: 0 12px;
+  border-radius: 9999px; cursor: pointer; font-family: inherit;
 }
-.al-chip:hover { background: #e4e6e9; }
-.al-chip.active { background: #e4f1f8; border-color: #1786be; color: #1786be; font-weight: 600; }
-.al-count { font-size: 12px; color: #6b7280; margin-left: auto; }
-.al-loading, .al-empty { text-align: center; padding: 48px; color: #6b7280; }
-.al-empty-icon { font-size: 36px; display: block; margin-bottom: 8px; }
-.al-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.al-chip:hover { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
+.al-chip.active { background: var(--brand-soft, #e4f1f8); border-color: var(--brand, #1786be); color: var(--brand, #1786be); font-weight: 600; }
+.al-count { font-size: 12px; color: var(--ink-3, #6b7488); margin-left: auto; font-variant-numeric: tabular-nums; }
+.al-loading, .al-empty {
+  text-align: center; padding: 48px 20px; color: var(--ink-3, #6b7488);
+  background: var(--surface, #ffffff); border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-card, 12px);
+}
+.al-empty-icon { display: block; margin: 0 auto 8px; color: var(--ink-4, #97a0b3); }
+.al-table-wrap {
+  width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  background: var(--surface, #ffffff); border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
+}
+.al-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 13px; }
 .al-table th {
-  text-align: left; padding: 9px 12px; background: #f7f8fa; color: #6b7280;
-  font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.3px;
-  border-bottom: 1px solid #e4e5e9;
+  text-align: left; padding: 10px 14px; background: var(--surface-2, #f7f9fc); color: var(--ink-3, #6b7488);
+  font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--line, #e7eaf0); white-space: nowrap;
 }
-.al-table td { padding: 10px 12px; border-bottom: 1px solid #f0f1f3; color: #2b2f36; }
-.al-table tr:hover td { background: #fafbfc; }
-.al-time { color: #6b7280; white-space: nowrap; }
-.al-actor { font-weight: 600; }
-.al-badge { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 6px; white-space: nowrap; }
-.b-handoff { background: #e4f1f8; color: #0e6491; }
-.b-reset { background: #fef3c7; color: #92400e; }
-.b-danger { background: #fee2e2; color: #b91c1c; }
-.b-default { background: #f0f1f3; color: #41454d; }
-.al-detail { color: #6b7280; font-size: 12.5px; }
-.al-pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 18px; }
+.al-table td { padding: 10px 14px; border-bottom: 1px solid var(--line-2, #eef1f6); color: var(--ink-2, #475066); }
+.al-table tbody tr:last-child td { border-bottom: none; }
+.al-table tbody tr:hover td { background: var(--surface-3, #f1f4f9); }
+.al-time { color: var(--ink-3, #6b7488); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.al-actor, .al-target { font-weight: 600; color: var(--ink, #141a24); }
+.al-badge { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 6px; white-space: nowrap; }
+.b-handoff { background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #0b5880); }
+.b-reset { background: var(--warning-soft, #fdf3e2); color: #92400e; }
+.b-danger { background: var(--error-soft, #fdeceb); color: #b91c1c; }
+.b-default { background: var(--surface-3, #f1f4f9); color: var(--ink-2, #475066); }
+.al-detail { color: var(--ink-3, #6b7488); font-size: 12.5px; }
+.al-pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 16px; }
 .al-page-btn {
-  background: #fff; border: 1px solid #d4d6db; color: #41454d; padding: 6px 14px;
-  border-radius: 8px; cursor: pointer; font-size: 13px;
+  background: var(--surface, #ffffff); border: 1px solid var(--line, #e7eaf0); color: var(--ink-2, #475066);
+  height: var(--ui-h-ctrl, 34px); padding: 0 14px; border-radius: var(--ui-r-ctrl, 8px);
+  cursor: pointer; font-size: 13px; font-weight: 600; font-family: inherit;
 }
-.al-page-btn:hover:not(:disabled) { background: #f0f1f3; }
+.al-page-btn:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
 .al-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.al-page-info { font-size: 12.5px; color: #6b7280; }
+.al-page-info { font-size: 12.5px; color: var(--ink-3, #6b7488); font-variant-numeric: tabular-nums; }
+
+:global([data-theme="dark"]) .al-wrap .b-handoff { color: #7dd3fc; }
+:global([data-theme="dark"]) .al-wrap .b-reset { color: #fcd34d; }
+:global([data-theme="dark"]) .al-wrap .b-danger { color: #fca5a5; }
 </style>

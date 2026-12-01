@@ -159,7 +159,8 @@ function avatarColor(name: string): string {
 
 <style scoped>
 .reaction-popup {
-  background: white;
+  background: var(--surface, white);
+  color: var(--ink, #181d26);
   border-radius: 12px;
   overflow: hidden;
   display: flex;
@@ -171,13 +172,13 @@ function avatarColor(name: string): string {
   justify-content: space-between;
   align-items: center;
   padding: 14px 18px;
-  border-bottom: 1px solid #f0f1f3;
+  border-bottom: 1px solid var(--line, #f0f1f3);
 }
 .popup-head h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: #181d26;
+  color: var(--ink, #181d26);
 }
 .close-btn {
   background: none;
@@ -186,12 +187,12 @@ function avatarColor(name: string): string {
   height: 30px;
   border-radius: 6px;
   cursor: pointer;
-  color: #6B7280;
+  color: var(--ink-3, #6B7280);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.close-btn:hover { background: #f0f1f3; color: #181d26; }
+.close-btn:hover { background: var(--surface-3, #f0f1f3); color: var(--ink, #181d26); }
 
 .popup-body {
   display: grid;
@@ -200,8 +201,8 @@ function avatarColor(name: string): string {
   max-height: 460px;
 }
 .popup-sidebar {
-  background: #f8fafc;
-  border-right: 1px solid #f0f1f3;
+  background: var(--surface-2, #f8fafc);
+  border-right: 1px solid var(--line, #f0f1f3);
   padding: 8px;
   overflow-y: auto;
   min-height: 0;
@@ -217,16 +218,16 @@ function avatarColor(name: string): string {
   border: 0;
   cursor: pointer;
   font-size: 13px;
-  color: #41454d;
+  color: var(--ink-2, #41454d);
   margin-bottom: 2px;
   transition: background 0.1s;
 }
-.tab-item:hover { background: #f0f1f3; }
+.tab-item:hover { background: var(--surface-3, #f0f1f3); }
 .tab-item.active {
-  background: white;
-  color: #181d26;
+  background: var(--surface, white);
+  color: var(--ink, #181d26);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  box-shadow: var(--sh-xs, 0 1px 3px rgba(0,0,0,0.06));
 }
 .tab-label, .tab-emoji {
   display: inline-flex;
@@ -236,10 +237,10 @@ function avatarColor(name: string): string {
 .tab-emoji { font-size: 18px; }
 .tab-count {
   font-size: 12px;
-  color: #6B7280;
+  color: var(--ink-3, #6B7280);
   font-weight: 600;
 }
-.tab-item.active .tab-count { color: #181d26; }
+.tab-item.active .tab-count { color: var(--ink, #181d26); }
 
 .popup-main {
   padding: 8px;
@@ -251,7 +252,7 @@ function avatarColor(name: string): string {
 .popup-empty {
   padding: 40px 24px;
   text-align: center;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   font-size: 13px;
   font-style: italic;
 }
@@ -263,7 +264,7 @@ function avatarColor(name: string): string {
   border-radius: 8px;
   margin-bottom: 4px;
 }
-.user-row:hover { background: #f8fafc; }
+.user-row:hover { background: var(--surface-3, #f8fafc); }
 .user-avatar {
   width: 36px;
   height: 36px;
@@ -285,14 +286,14 @@ function avatarColor(name: string): string {
 .user-name {
   font-size: 13px;
   font-weight: 500;
-  color: #181d26;
+  color: var(--ink, #181d26);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .user-source {
   font-size: 10px;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   margin-top: 2px;
 }
 .user-emojis {
@@ -305,7 +306,7 @@ function avatarColor(name: string): string {
 .user-emoji-count {
   font-size: 12px;
   font-weight: 700;
-  color: #181d26;
+  color: var(--ink, #181d26);
   margin-left: 2px;
   font-variant-numeric: tabular-nums;
 }

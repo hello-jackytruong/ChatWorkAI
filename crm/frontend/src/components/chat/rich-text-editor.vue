@@ -769,10 +769,10 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
 
 <style scoped>
 .rich-text-editor {
-  border: 1.5px solid var(--smax-grey-200, #ebedf0);
+  border: 1px solid var(--pilot-border, var(--smax-grey-200, #e7eaf0));
   border-radius: 9px;
-  background: var(--smax-bg, #fff);
-  transition: border-color 0.2s, box-shadow 0.2s;
+  background: var(--pilot-surface, var(--smax-bg, #fff));
+  transition: border-color 0.16s, box-shadow 0.16s;
   position: relative;
   /* Anh chốt 2026-05-22 (issue 1): overflow:hidden để border-radius CLIP content
      (toolbar bg) theo bo viền → 2 góc trên không bị "đứt nét" khi focus. */
@@ -780,8 +780,8 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
 }
 .rich-text-editor.focused,
 .rich-text-editor:focus-within {
-  border-color: var(--smax-primary, #2962ff);
-  box-shadow: 0 0 0 3px rgba(33, 150, 243, 0.10);
+  border-color: var(--pilot-accent, var(--smax-primary, #1786be));
+  box-shadow: 0 0 0 3px var(--pilot-accent-soft, #e4f1f8);
 }
 
 .editor-toolbar {
@@ -820,9 +820,10 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
 
 /* Color palette v2 */
 .color-palette-v2 {
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgba(0,0,0,0.14);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.18);
   padding: 10px 12px;
   min-width: 200px;
 }
@@ -877,9 +878,10 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
 /* Size dropdown */
 .size-menu {
   display: flex; flex-direction: column;
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgba(0,0,0,0.14);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.18);
   padding: 8px;
   min-width: 150px;
 }
@@ -935,11 +937,22 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
   min-height: 60px;
   max-height: var(--editor-max-h, 320px);
   overflow-y: auto;
-  outline: none;
+  outline: none !important;
   font-size: 14px;
   line-height: 1.5;
   color: var(--smax-text, #212121);
   box-sizing: border-box;
+}
+@media (max-width: 767px) {
+  .editor-content :deep(.tiptap-input) {
+    min-height: 38px;
+    padding: 7px 10px;
+    font-size: 13.5px;
+  }
+}
+.editor-content :deep(.tiptap-input:focus),
+.editor-content :deep(.tiptap-input:focus-visible) {
+  outline: none !important;
 }
 .editor-content :deep(.tiptap-input p) { margin: 0; }
 .editor-content :deep(.tiptap-input ul),
@@ -994,9 +1007,10 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
   max-width: 280px;
   max-height: 240px;
   overflow-y: auto;
-  background: #fff;
-  border-radius: 10px;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.16);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-card, 12px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.2);
   padding: 4px;
 }
 .mention-popup .mention-item {
@@ -1011,17 +1025,17 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
   cursor: pointer;
   text-align: left;
   font-size: 13px;
-  color: #212121;
+  color: var(--ink, #212121);
   transition: background 0.1s ease;
 }
 .mention-popup .mention-item.active,
 .mention-popup .mention-item:hover {
-  background: #e3f2fd;
+  background: var(--brand-soft, #e3f2fd);
 }
 .mention-popup .mention-avatar-fallback {
   font-size: 11px;
   font-weight: 700;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
 }
 .mention-popup .mention-name {
   overflow: hidden;

@@ -677,21 +677,21 @@ async function onOpenChat() {
 
 <style scoped>
 /* Wedge A 2026-05-28: Header sáng trắng (anh chốt 2026-05-28 lần 2) */
-.nmd-card { overflow: hidden; border-radius: 12px !important; }
+.nmd-card { overflow: hidden; border-radius: 12px !important; background: var(--surface, #ffffff); color: var(--ink, #141a24); }
 .nmd-header {
   display: flex; align-items: center; gap: 12px;
   padding: 14px 18px 12px;
-  background: #ffffff;
-  color: #181d26;
-  border-bottom: 1px solid #e5e7eb;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #181d26);
+  border-bottom: 1px solid var(--line, #e5e7eb);
   position: relative;
 }
 .nmd-source-pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 4px 10px;
-  background: #f8fafc;
-  border: 1px solid #e5e7eb;
-  color: #41454d;
+  background: var(--surface-2, #f8fafc);
+  border: 1px solid var(--line, #e5e7eb);
+  color: var(--ink-2, #41454d);
   border-radius: 9999px;
   font-size: 11.5px;
   font-weight: 600;
@@ -704,52 +704,52 @@ async function onOpenChat() {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.005em;
-  color: #181d26;
+  color: var(--ink, #181d26);
 }
 .nmd-subtitle {
   font-size: 11.5px;
   font-weight: 400;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   margin-top: 2px;
 }
 .nmd-close {
-  background: #f8fafc;
-  border: 1px solid #e5e7eb;
-  color: #41454d;
+  background: var(--surface-2, #f8fafc);
+  border: 1px solid var(--line, #e5e7eb);
+  color: var(--ink-2, #41454d);
   width: 30px; height: 30px;
   border-radius: 50%;
   font-size: 14px; line-height: 1;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
-.nmd-close:hover { background: #e5e7eb; color: #181d26; }
+.nmd-close:hover { background: var(--surface-3, #e5e7eb); color: var(--ink, #181d26); }
 
 /* Nick selector row */
 .nmd-nick-row {
   padding: 12px 18px 10px;
   display: flex; flex-direction: column; gap: 6px;
-  border-bottom: 1px solid #e5e7eb;
-  background: #f8fafc;
+  border-bottom: 1px solid var(--line, #e5e7eb);
+  background: var(--surface-2, #f8fafc);
   position: relative; /* anchor cho NickPickerPopup dropdown */
 }
 .nmd-pick-caret {
   margin-left: auto;
   font-size: 11px;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   flex-shrink: 0;
 }
 .nmd-row-label {
   font-size: 11.5px; font-weight: 600;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   text-transform: uppercase; letter-spacing: 0.04em;
 }
 .nmd-pick-cta {
   display: inline-flex; align-items: center; gap: 10px;
   padding: 10px 14px;
-  background: #ffffff;
-  border: 1px dashed #181d26;
+  background: var(--surface, #ffffff);
+  border: 1px dashed var(--ink-3, #181d26);
   border-radius: 8px;
-  color: #181d26;
+  color: var(--ink, #181d26);
   font-family: inherit;
   font-size: 13.5px;
   font-weight: 500;
@@ -757,15 +757,16 @@ async function onOpenChat() {
   transition: background 0.15s, border-color 0.15s;
 }
 .nmd-pick-cta:hover:not(:disabled) {
-  background: #181d26;
+  background: var(--brand, #1786be);
+  border-color: var(--brand, #1786be);
   color: #ffffff;
 }
 .nmd-pick-cta:disabled {
   cursor: not-allowed;
   opacity: 0.6;
   border-style: solid;
-  border-color: #e5e7eb;
-  color: #41454d;
+  border-color: var(--line, #e5e7eb);
+  color: var(--ink-3, #41454d);
 }
 .nmd-pick-icon {
   font-size: 18px; line-height: 1;
@@ -774,21 +775,21 @@ async function onOpenChat() {
 .nmd-nick-picked {
   display: inline-flex; align-items: center; gap: 10px;
   padding: 8px 12px 8px 8px;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e5e7eb);
   border-radius: 8px;
   cursor: pointer;
   transition: border-color 0.15s;
 }
-.nmd-nick-picked:hover { border-color: #181d26; }
+.nmd-nick-picked:hover { border-color: var(--brand, #1786be); }
 .nmd-nick-picked-avatar {
   width: 32px; height: 32px;
   border-radius: 50%;
-  background: #e0e2e6;
+  background: var(--surface-3, #e0e2e6);
   overflow: hidden;
   display: inline-flex;
   align-items: center; justify-content: center;
-  font-weight: 600; color: #181d26; font-size: 13px;
+  font-weight: 600; color: var(--ink, #181d26); font-size: 13px;
   flex-shrink: 0;
 }
 .nmd-nick-picked-avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -805,23 +806,23 @@ async function onOpenChat() {
   font-size: 12px;
 }
 .nmd-nick-picked-owner {
-  font-size: 11px; color: #41454d;
+  font-size: 11px; color: var(--ink-3, #41454d);
   margin-top: 1px;
 }
 .nmd-nick-change {
   background: transparent;
-  border: 1px solid #e5e7eb;
-  border-radius: 7px;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 5px 10px;
   font-family: inherit;
   font-size: 12px;
-  color: #181d26;
+  color: var(--ink, #181d26);
   white-space: nowrap;
   margin-left: auto;
   pointer-events: none; /* click bubble lên parent div */
   display: inline-flex; align-items: center; gap: 4px;
 }
-.nmd-nick-picked:hover .nmd-nick-change { background: #f8fafc; border-color: #181d26; }
+.nmd-nick-picked:hover .nmd-nick-change { background: var(--surface-3, #f8fafc); border-color: var(--brand, #1385bd); }
 
 /* Section 1: nick selector — chip group cho compact + visual */
 .section-nick { padding: 12px 16px 8px; }
@@ -1032,15 +1033,16 @@ async function onOpenChat() {
 .quick-add-trigger {
   display: block; width: 100%;
   padding: 12px 14px;
-  background: #fff8e6;
-  color: #181d26;
-  border: 1px dashed #d97706;
-  border-radius: 8px;
+  background: var(--warning-soft, #fff8e6);
+  color: var(--ink, #181d26);
+  border: 1px dashed var(--warning, #d97706);
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 13px; font-weight: 600;
   cursor: pointer; font-family: inherit;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
   text-align: left;
 }
+:global([data-theme="dark"]) .quick-add-trigger { color: #fcd34d; }
 .quick-add-trigger:hover {
   background: #d97706;
   color: #ffffff;

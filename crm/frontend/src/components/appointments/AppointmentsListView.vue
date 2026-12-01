@@ -320,15 +320,16 @@ const grouped = computed(() => {
    Border-left vẫn giữ saleColor (do inline style override), trừ overdue được override
    thành đỏ ở template để cảnh báo mạnh hơn. */
 .row.overdue {
-  background: #fef2f2;
-  border-color: #fecaca;
+  background: var(--error-soft, #fef2f2);
+  border-color: rgba(240, 68, 56, 0.35);
 }
-.row.overdue .col-time { color: #dc2626; font-weight: 600; }
+.row.overdue .col-time { color: var(--error, #dc2626); font-weight: 600; }
 .row.done {
   opacity: 0.65;
-  background: #f8fafc;
+  background: var(--at-surface-soft, var(--surface-2, #f8fafc));
 }
-.row.done .col-time { text-decoration: line-through; color: #64748b; }
+.row.done .col-time { text-decoration: line-through; color: var(--at-muted, #64748b); }
+:global([data-theme="dark"]) .row.overdue .col-time { color: #fca5a5; }
 .row.done .col-title .title-text { color: var(--at-muted); }
 .row .col { padding: 0 4px; min-width: 0; }
 .col-time { display: flex; flex-direction: column; gap: 2px; }

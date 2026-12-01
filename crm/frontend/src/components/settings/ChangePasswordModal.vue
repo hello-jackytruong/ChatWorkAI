@@ -119,8 +119,8 @@ async function onSubmit() {
   display: flex; align-items: center; justify-content: center; z-index: 1000;
 }
 .modal {
-  background: #fff; border-radius: var(--r-lg, 14px);
-  box-shadow: var(--sh-lg, 0 12px 32px rgba(20,26,36,.18));
+  background: var(--surface, #fff); border: 1px solid var(--line, transparent); border-radius: var(--ui-r-modal, 14px);
+  box-shadow: var(--sh-lg, 0 12px 32px rgba(20,26,36,.24));
   width: 440px; max-width: 92vw; overflow: hidden;
 }
 .modal-head {
@@ -139,8 +139,9 @@ async function onSubmit() {
   text-transform: uppercase; letter-spacing: .04em; margin-bottom: 5px;
 }
 .mfield input {
-  width: 100%; padding: 9px 12px; font-size: 14px;
-  border: 1px solid var(--line, #e7eaf0); border-radius: var(--r-sm, 8px);
+  width: 100%; height: var(--ui-h-ctrl, 34px); padding: 0 12px; font-size: 14px;
+  background: var(--surface-2, #fff); color: var(--ink, #141a24);
+  border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-ctrl, 8px);
   outline: none; font-family: inherit;
 }
 .mfield input:focus { border-color: var(--brand, #1786be); box-shadow: 0 0 0 3px rgba(23,134,190,.12); }
@@ -175,9 +176,9 @@ async function onSubmit() {
   margin: 16px -22px -20px;
 }
 .btn {
-  padding: 9px 18px; font-size: 13px; font-weight: 600;
-  border-radius: var(--r-sm, 8px); border: 1px solid var(--line, #e7eaf0);
-  background: #fff; color: var(--ink, #141a24); cursor: pointer; font-family: inherit;
+  height: var(--ui-h-ctrl, 34px); padding: 0 18px; font-size: 13px; font-weight: 600;
+  border-radius: var(--ui-r-ctrl, 8px); border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #fff); color: var(--ink, #141a24); cursor: pointer; font-family: inherit;
 }
 .btn:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); }
 .btn:disabled { opacity: .55; cursor: default; }

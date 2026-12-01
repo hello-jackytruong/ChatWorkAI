@@ -1,8 +1,8 @@
 <template>
-  <div style="max-width: 700px;">
-    <h1 class="text-h5 mb-4">
-      <v-icon class="mr-2" style="color: #00F2FF;">mdi-api</v-icon>
-      API & Webhook
+  <div class="api-wrap">
+    <h1 class="text-h6 font-weight-bold mb-4 d-flex align-center gap-2">
+      <v-icon color="primary">mdi-api</v-icon>
+      API &amp; Webhook
     </h1>
 
     <!-- API Key section -->
@@ -228,3 +228,8 @@ onMounted(async () => {
   await Promise.all([loadApiKey(), loadWebhook(), loadAiConfig()]);
 });
 </script>
+
+<style scoped>
+.api-wrap { max-width: 720px; }
+.api-wrap :deep(.v-card) { border-radius: var(--ui-r-card, 12px) !important; }
+</style>

@@ -80,14 +80,14 @@ function onSubmit() {
 .invite-title .ic { font-size: 20px; }
 .invite-body { padding: 8px 20px 4px; }
 .receiver {
-  color: #475569;
+  color: var(--ink-2, #475569);
   font-size: 13px;
   margin-bottom: 10px;
 }
 .msg-label {
   display: block;
   font-size: 12px;
-  color: #64748b;
+  color: var(--ink-3, #64748b);
   font-weight: 500;
   margin-bottom: 6px;
 }
@@ -101,16 +101,16 @@ function onSubmit() {
 .hint-chip {
   font-size: 11px;
   padding: 4px 8px;
-  border: 1px solid rgba(0,0,0,0.12);
+  border: 1px solid var(--line, rgba(0,0,0,0.12));
   border-radius: 999px;
-  background: #f8fafc;
-  color: #475569;
+  background: var(--surface-2, #f8fafc);
+  color: var(--ink-2, #475569);
   cursor: pointer;
   transition: all 0.15s;
 }
 .hint-chip:hover {
-  background: #e2e8f0;
-  border-color: rgba(0,0,0,0.2);
+  background: var(--surface-3, #e2e8f0);
+  border-color: var(--ink-4, rgba(0,0,0,0.2));
 }
 .invite-actions { padding: 8px 20px 16px; }
 </style>

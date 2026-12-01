@@ -12,7 +12,10 @@
 
       <main class="main">
         <header class="page-head">
-          <h1>👥 Bạn bè</h1>
+          <div class="ph-title-wrap">
+            <v-icon size="20" class="ph-icon">mdi-account-multiple-outline</v-icon>
+            <h1>Bạn bè</h1>
+          </div>
 
           <span v-if="activeAccount" class="active-nick">
             <span class="av" :class="nickAvatarClass(activeAccount.id)">{{ nickInitials(activeAccount.displayName) }}</span>
@@ -28,16 +31,25 @@
           </span>
 
           <div class="spacer" />
-          <input
-            v-model="searchInput"
-            class="head-search"
-            placeholder="🔍 Tìm KH theo tên / SĐT / nick Zalo..."
-            @input="debouncedFetch"
-          />
-          <button class="btn" title="Xuất CSV (chưa làm)" @click="onExportCsv">⬇ Xuất CSV</button>
-          <v-menu :close-on-content-click="false">
+          <div class="head-search-wrap">
+            <v-icon size="16" class="hs-icon">mdi-magnify</v-icon>
+            <input
+              v-model="searchInput"
+              class="head-search"
+              placeholder="Tìm KH theo tên / SĐT / nick Zalo..."
+              @input="debouncedFetch"
+            />
+          </div>
+          <button class="btn" title="Xuất CSV (chưa làm)" @click="onExportCsv">
+            <v-icon size="15">mdi-download-outline</v-icon>
+            <span>Xuất CSV</span>
+          </button>
+          <v-menu :close-on-content-click="false" :offset="6">
             <template #activator="{ props: act }">
-              <button v-bind="act" class="btn" title="Bật/tắt cột tuỳ chọn">⚙ Cột</button>
+              <button v-bind="act" class="btn" title="Bật/tắt cột tuỳ chọn">
+                <v-icon size="15">mdi-view-column-outline</v-icon>
+                <span>Cột</span>
+              </button>
             </template>
             <v-list density="compact" min-width="280">
               <v-list-subheader>Cột mặc định (luôn hiện)</v-list-subheader>
@@ -71,8 +83,33 @@
             :disabled="syncing"
             title="Auto-sync mỗi 15 phút. Click để refresh ngay lập tức."
             @click="onSync"
-          >{{ syncing ? '↻ Đang làm mới…' : '↻ Làm mới ngay' }}</button>
+          >
+            <v-icon size="15" :class="{ 'spin-anim': syncing }">mdi-refresh</v-icon>
+            <span>{{ syncing ? 'Đang làm mới…' : 'Làm mới ngay' }}</span>
+          </button>
         </header>
+
+        <!-- Mobile quick nick selector (hidden on desktop where NickSidebar is visible) -->
+        <div class="mobile-nick-strip">
+          <button
+            type="button"
+            class="mns-pill"
+            :class="{ active: effectiveNickId === 'all' }"
+            @click="onSelectNick('all')"
+          >
+            Tất cả ({{ totalAcrossAllNicks }})
+          </button>
+          <button
+            v-for="acc in accounts"
+            :key="acc.id"
+            type="button"
+            class="mns-pill"
+            :class="{ active: effectiveNickId === acc.id }"
+            @click="onSelectNick(acc.id)"
+          >
+            {{ acc.displayName || 'Nick' }} ({{ countByNick[acc.id] ?? 0 }})
+          </button>
+        </div>
 
         <FriendsSmartHints :friends="friendsDb" @apply="onApplyHint" />
 
@@ -547,13 +584,22 @@ onMounted(async () => {
 }
 
 .page-head {
-  padding: 12px 22px 8px;
+  padding: var(--ui-pad-bar, 10px 20px);
+  min-height: 54px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 10px;
   flex-wrap: wrap;
 }
-.page-head h1 { margin: 0; font-size: 18px; font-weight: 800; color: var(--ink); }
+.ph-title-wrap {
+  display: inline-flex; align-items: center; gap: 7px;
+}
+.ph-icon { color: var(--brand); }
+.page-head h1 { margin: 0; font-size: 17px; font-weight: 750; color: var(--ink); letter-spacing: -0.02em; }
+
+.mobile-nick-strip {
+  display: none;
+}
 
 .active-nick {
   display: inline-flex; align-items: center; gap: 6px;
@@ -573,34 +619,58 @@ onMounted(async () => {
 
 .spacer { flex: 1; }
 
+.head-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 268px;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  transition: border-color .12s, box-shadow .12s, background-color .12s;
+}
+.head-search-wrap:focus-within {
+  background: var(--surface);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.hs-icon { color: var(--ink-4); flex-shrink: 0; }
 .head-search {
-  padding: 8px 12px;
-  border: 1px solid var(--line); border-radius: var(--r-sm);
-  width: 280px; font-size: 13px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  font-size: 13px;
   color: var(--ink);
   font-family: inherit;
-  transition: border-color .12s, box-shadow .12s;
 }
-.head-search:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+.head-search::placeholder { color: var(--ink-4); }
+.spin-anim { animation: fspin 0.9s linear infinite; }
+@keyframes fspin { to { transform: rotate(360deg); } }
 
 .btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 13px; border-radius: var(--r-sm); border: 1px solid var(--line);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 13px; border-radius: var(--ui-r-ctrl, 8px); border: 1px solid var(--line);
   background: var(--surface); color: var(--ink-2);
-  font-weight: 600; font-size: 12.5px;
-  cursor: pointer; font-family: inherit;
-  transition: all .12s;
+  font-weight: 600; font-size: 13px;
+  cursor: pointer; font-family: inherit; white-space: nowrap;
+  transition: background-color .14s, border-color .14s, color .14s;
 }
 .btn:hover { background: var(--surface-3); color: var(--ink); }
 .btn.primary { background: var(--brand); color: #fff; border-color: var(--brand); box-shadow: var(--sh-xs); }
-.btn.primary:hover:not(:disabled) { background: var(--brand-600); }
+.btn.primary:hover:not(:disabled) { background: var(--brand-600); border-color: var(--brand-600); }
 .btn:disabled { opacity: .6; cursor: not-allowed; }
 
 .stats {
-  padding: 9px 22px;
+  padding: 9px 20px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  display: flex; gap: 16px; align-items: center;
+  display: flex; gap: 14px; align-items: center;
   font-size: 12.5px; color: var(--ink-2);
 }
 .stats .stat { display: inline-flex; align-items: center; gap: 6px; }
@@ -619,11 +689,14 @@ onMounted(async () => {
 .density-label { font-size: 11px; color: var(--ink-3); }
 .density-toggle {
   display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-sm, 30px);
   background: var(--surface-3); border: 1px solid var(--line);
-  border-radius: var(--r-sm); padding: 2px;
+  border-radius: var(--ui-r-ctrl, 8px); padding: 2px;
 }
 .density-toggle button {
-  padding: 4px 9px;
+  height: 24px;
+  padding: 0 9px;
   background: transparent; border: none;
   border-radius: 6px;
   font-size: 11.5px; font-weight: 600; color: var(--ink-3);
@@ -634,19 +707,20 @@ onMounted(async () => {
 }
 
 .pag {
-  padding: 9px 22px;
+  padding: 9px 20px;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; gap: 6px;
   font-size: 12.5px; color: var(--ink-2);
 }
 .pag button {
-  padding: 5px 11px;
+  height: var(--ui-h-sm, 30px);
+  padding: 0 11px;
   border: 1px solid var(--line); background: var(--surface);
-  border-radius: var(--r-sm); cursor: pointer; font-size: 12.5px; font-weight: 600;
+  border-radius: var(--ui-r-ctrl, 8px); cursor: pointer; font-size: 12.5px; font-weight: 600;
   color: var(--ink-2);
   font-family: inherit;
-  transition: all .12s;
+  transition: background-color .12s, border-color .12s;
 }
 .pag button:hover:not(:disabled) { background: var(--surface-3); }
 .pag button.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
@@ -682,4 +756,55 @@ onMounted(async () => {
 .av-c5 { background: linear-gradient(135deg, #db2777, #be185d); }
 .av-c6 { background: linear-gradient(135deg, #0891b2, #0e7490); }
 .av-c7 { background: linear-gradient(135deg, #ea580c, #c2410c); }
+
+@media (max-width: 800px) {
+  .friends-page {
+    height: auto;
+    min-height: calc(100dvh - 48px - 56px - env(safe-area-inset-bottom, 0px));
+    overflow: visible;
+  }
+  .main { overflow: visible; }
+  .page-head { padding: 10px 12px; gap: 8px; }
+  .spacer { display: none; }
+  .head-search-wrap { order: 10; width: 100%; }
+  .mobile-nick-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mobile-nick-strip::-webkit-scrollbar { display: none; }
+  .mns-pill {
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mns-pill.active {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: #fff;
+  }
+  .stats {
+    padding: 8px 12px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .density-label { display: none; }
+  .pag {
+    padding: 9px 12px;
+    flex-wrap: wrap;
+  }
+}
 </style>

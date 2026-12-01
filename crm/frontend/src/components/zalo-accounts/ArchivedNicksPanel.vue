@@ -186,15 +186,17 @@ function fmtDate(iso: string | null): string {
 
 .anp-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .anp-badge.ok { background: #dcfce7; color: #15803d; }
-.anp-badge.ghost { background: #f3f4f6; color: #6b7280; }
+.anp-badge.ghost { background: var(--surface-3, #f3f4f6); color: var(--ink-3, #6b7280); }
+:global([data-theme="dark"]) .anp-badge.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 
 .anp-btn {
-  font-size: 12px; font-family: inherit; border-radius: 7px; padding: 4px 10px; cursor: pointer; margin-left: 6px;
-  border: 1px solid var(--line, #e5e7eb); background: var(--surface, #fff);
+  font-size: 12px; font-family: inherit; border-radius: var(--ui-r-ctrl, 8px); padding: 4px 10px; cursor: pointer; margin-left: 6px;
+  border: 1px solid var(--line, #e5e7eb); background: var(--surface, #fff); color: var(--ink-2, #374151);
 }
 .anp-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .anp-btn.restore { border-color: var(--brand, #1786be); color: var(--brand, #1786be); }
-.anp-btn.restore:hover:not(:disabled) { background: #eaf6fb; }
-.anp-btn.purge { border-color: #fca5a5; color: #dc2626; }
-.anp-btn.purge:hover:not(:disabled) { background: #fef2f2; }
+.anp-btn.restore:hover:not(:disabled) { background: var(--brand-soft, #eaf6fb); }
+.anp-btn.purge { border-color: rgba(240, 68, 56, 0.45); color: var(--error, #dc2626); }
+.anp-btn.purge:hover:not(:disabled) { background: var(--error-soft, #fef2f2); }
+:global([data-theme="dark"]) .anp-btn.purge { color: #fca5a5; }
 </style>

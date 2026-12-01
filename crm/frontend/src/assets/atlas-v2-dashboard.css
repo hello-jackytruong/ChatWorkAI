@@ -10,8 +10,64 @@
 .airtable-scope.dh-v4 {
   --at-dash-gap: 12px;
   --at-bar-track: var(--at-surface-soft, #f1f4f9);
-  --at-border-strong: #cdd4e0;
-  background: var(--at-bg, #f1f5f9);
+  --at-border-strong: var(--ink-4, #cdd4e0);
+  background: var(--surface-2, var(--at-bg, #f1f5f9));
+}
+
+:root[data-theme="dark"] .airtable-scope.dh-v4 {
+  --at-bg: var(--surface-2, #111317);
+  --at-action: var(--brand, #299bd6);
+  --at-action-soft: var(--brand-soft, rgba(41, 155, 214, 0.16));
+  --at-hint: var(--ink-3, #94a3b8);
+}
+:root[data-theme="dark"] .at-banner-priv {
+  color: #fde68a;
+  border-color: rgba(245, 165, 36, 0.35);
+}
+:root[data-theme="dark"] .at-table .at-split-priv {
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .at-kpi-priv,
+:root[data-theme="dark"] .at-card__badge--w,
+:root[data-theme="dark"] .at-locknote {
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .at-card__badge--g,
+:root[data-theme="dark"] .at-rowpill--reply {
+  color: #86efac;
+}
+
+@media (max-width: 767px) {
+  .at-roletabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+    height: 42px;
+    padding: 0 8px;
+  }
+  .at-roletabs::-webkit-scrollbar { display: none; }
+  .at-roletab { white-space: nowrap; padding: 0 11px; font-size: 13px; flex-shrink: 0; }
+  .at-dash-body { padding: 10px 12px; }
+  .at-greet {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .at-greet__r {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .at-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .at-kpi-value { font-size: 20px; }
+  .at-dash-grid-2,
+  .at-dash-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .at-ministats { flex-wrap: wrap; }
+  .at-ministat { min-width: 33.33%; }
+  .at-card__body { overflow-x: auto; }
 }
 
 /* ─── Role-tab strip ──────────────────────────────────────────────────── */
@@ -45,20 +101,20 @@
 .at-roletabs__scope.is-locked { background: var(--at-surface-soft); color: var(--at-body); cursor: default; }
 
 /* ─── Greeting strip ──────────────────────────────────────────────────── */
-.at-greet { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; }
-.at-greet__h { font-size: 16px; font-weight: 700; color: var(--at-ink); display: inline-flex; align-items: center; gap: 7px; }
-.at-greet__s { font-size: 12px; color: var(--at-body); margin-top: 1px; }
-.at-greet__r { display: flex; gap: 8px; flex-shrink: 0; }
+.at-greet { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 12px; }
+.at-greet__h { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: var(--at-ink); display: inline-flex; align-items: center; gap: 7px; }
+.at-greet__s { font-size: 12.5px; color: var(--at-body); margin-top: 2px; }
+.at-greet__r { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
 
 /* ─── KPI grid + tile v2 ──────────────────────────────────────────────── */
-.at-kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 9px; margin-bottom: 13px; }
+.at-kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 14px; }
 @media (max-width: 1280px) { .at-kpi-grid { grid-template-columns: repeat(3, 1fr); } }
 
 .at-kpi-tile {
   background: var(--at-canvas);
   border: 1px solid var(--at-hairline);
-  border-radius: var(--at-r-md, 9px);
-  padding: 9px 11px;
+  border-radius: var(--ui-r-card, 12px);
+  padding: 11px 13px;
 }
 .at-kpi-tile.at-kpi--clickable { cursor: pointer; border-left: 3px solid var(--at-border-strong); }
 .at-kpi-tile.at-kpi--clickable:hover { box-shadow: var(--at-shadow-card-hover); }
@@ -82,8 +138,8 @@
 }
 
 /* ─── Card head/body (bổ sung cho .at-card v1) ────────────────────────── */
-.at-card { background: var(--at-canvas); border: 1px solid var(--at-hairline); border-radius: var(--at-r-md, 9px); overflow: hidden; }
-.at-card__head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--at-hairline); }
+.at-card { background: var(--at-canvas); border: 1px solid var(--at-hairline); border-radius: var(--ui-r-card, 12px); overflow: hidden; }
+.at-card__head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--at-hairline); }
 .at-card__title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--at-ink); }
 .at-card__link { font-size: 11.5px; color: var(--at-action); cursor: pointer; font-weight: 600; }
 .at-card__badge { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: var(--at-r-pill, 999px); }
@@ -159,7 +215,7 @@
 .at-banner-audit__link { margin-left: auto; color: var(--at-action); cursor: pointer; font-weight: 600; white-space: nowrap; }
 
 /* ─── Dashboard layout grids ──────────────────────────────────────────── */
-.at-dash-body { padding: 12px 14px; }
+.at-dash-body { padding: var(--ui-pad-page, 16px 20px); }
 .at-dash-grid-2 { display: grid; grid-template-columns: 1fr 372px; gap: var(--at-dash-gap); }
 .at-dash-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--at-dash-gap); }
 .at-dash-col { display: flex; flex-direction: column; gap: var(--at-dash-gap); }

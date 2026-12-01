@@ -193,11 +193,11 @@ const bullets = computed(() => meta.value.bullets);
 <style scoped>
 .coming-soon {
   max-width: 560px;
-  margin: 40px auto;
-  background: white;
-  border-radius: 12px;
-  border: 1px solid #E4E5E9;
-  padding: 40px 32px;
+  margin: 28px auto;
+  background: var(--surface, #ffffff);
+  border-radius: var(--ui-r-card, 12px);
+  border: 1px solid var(--line, #e7eaf0);
+  padding: 36px 28px;
   text-align: center;
   font-family: inherit;
 }
@@ -207,40 +207,40 @@ const bullets = computed(() => meta.value.bullets);
   opacity: 0.85;
 }
 .cs-title {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
-  color: #1F2D3D;
+  color: var(--ink, #141a24);
   margin: 0 0 8px;
 }
 .cs-desc {
   font-size: 13.5px;
-  color: #6B7785;
+  color: var(--ink-3, #6b7488);
   margin: 0 0 16px;
   line-height: 1.55;
 }
 .cs-tag {
   display: inline-block;
   padding: 4px 12px;
-  background: linear-gradient(135deg, #EEF0FF 0%, #F4F4FE 100%);
-  border: 1px solid rgba(94, 106, 210, 0.3);
+  background: var(--brand-soft, #e4f1f8);
+  border: 1px solid color-mix(in srgb, var(--brand, #1786be) 32%, transparent);
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  color: #5E6AD2;
+  color: var(--brand, #1786be);
   margin-bottom: 24px;
 }
 .cs-roadmap {
   text-align: left;
-  background: #FAFAFC;
-  border: 1px solid #E4E5E9;
-  border-radius: 8px;
+  background: var(--surface-2, #f7f9fc);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 16px 20px;
   margin-bottom: 20px;
 }
 .cs-roadmap-label {
   font-size: 11px;
   font-weight: 700;
-  color: #6B7785;
+  color: var(--ink-3, #6b7488);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin-bottom: 10px;
@@ -254,7 +254,7 @@ const bullets = computed(() => meta.value.bullets);
   padding: 4px 0 4px 22px;
   position: relative;
   font-size: 12.5px;
-  color: #1F2D3D;
+  color: var(--ink, #141a24);
   line-height: 1.55;
 }
 .cs-roadmap li::before {
@@ -262,7 +262,7 @@ const bullets = computed(() => meta.value.bullets);
   position: absolute;
   left: 0;
   top: 4px;
-  color: #5E6AD2;
+  color: var(--brand, #1786be);
   font-weight: 700;
 }
 .cs-actions {
@@ -271,7 +271,7 @@ const bullets = computed(() => meta.value.bullets);
 .cs-link {
   display: inline-block;
   font-size: 12.5px;
-  color: #5E6AD2;
+  color: var(--brand, #1786be);
   text-decoration: none;
   font-weight: 600;
 }

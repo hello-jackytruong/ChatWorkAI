@@ -1,128 +1,131 @@
 <template>
-  <MobileContactView v-if="isMobile" />
+  <MobileContactView v-if="isMobile" :focus-contact="selectedContact" @focus-handled="selectedContact = null" />
   <div v-else class="smax-contacts-page">
-    <!-- ════════ Page header (2026-06-05 Anh chốt: bỏ mô tả + legend) ════════ -->
-    <header class="page-header">
-      <div class="page-header-row">
-        <div class="ph-title">
-          <h1>Khách hàng</h1>
-          <span class="count-pill"><svg class="lc" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>{{ total }} khách</span>
-        </div>
-        <!-- Hàng 1: action căn lề phải -->
-        <div class="header-actions">
-          <button class="btn btn-primary" @click="openCreate">
-            <svg class="lc" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg> Thêm Khách Hàng
-          </button>
-          <div class="seg-cluster">
-          <button class="seg-btn" :class="{ on: showAdvanced }" @click="showAdvanced = !showAdvanced">
-            <svg class="lc" viewBox="0 0 24 24"><path d="M3 6h18M7 12h10M11 18h2"/></svg> Lọc nâng cao
-            <span v-if="advancedActiveCount > 0" class="btn-badge">{{ advancedActiveCount }}</span>
-          </button>
-          <!-- Công cụ -->
-          <v-menu :close-on-content-click="false" location="bottom end">
-            <template #activator="{ props: act }">
-              <button v-bind="act" class="seg-btn" title="Công cụ dữ liệu & tùy chọn cột">
-                <svg class="lc" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg> Công cụ
-                <span v-if="toolsBadgeTotal > 0" class="btn-badge">{{ toolsBadgeTotal }}</span>
-              </button>
-            </template>
-            <v-list density="compact" min-width="300">
-              <v-list-subheader>Công cụ dữ liệu</v-list-subheader>
-              <v-list-item @click="showDuplicateDialog = true">
-                <template #prepend><span class="tools-emoji">⊜</span></template>
-                <v-list-item-title>Quét khách trùng lặp</v-list-item-title>
-                <template #append><span v-if="duplicateTotal > 0" class="btn-badge">{{ duplicateTotal }}</span></template>
-              </v-list-item>
-              <v-list-item @click="showCandidateDialog = true">
-                <template #prepend><span class="tools-emoji">💡</span></template>
-                <v-list-item-title>Gợi ý gộp KH Cha</v-list-item-title>
-                <template #append><span v-if="candidateCount > 0" class="btn-badge">{{ candidateCount }}</span></template>
-              </v-list-item>
-              <v-list-item :disabled="runningDetector" @click="onRunDetector">
-                <template #prepend><span class="tools-emoji">🔄</span></template>
-                <v-list-item-title>{{ runningDetector ? 'Đang quét…' : 'Quét lại ngay' }}</v-list-item-title>
-              </v-list-item>
-              <v-list-item @click="onExport">
-                <template #prepend><span class="tools-emoji">⬇</span></template>
-                <v-list-item-title>Xuất danh sách</v-list-item-title>
-              </v-list-item>
-              <v-divider class="my-1" />
-              <v-list-subheader>Cột hiển thị — KH Cha</v-list-subheader>
-              <v-list-item v-for="c in OPTIONAL_COLUMNS" :key="c.key" @click="toggleColumn(c.key)">
-                <template #prepend>
-                  <v-icon size="18" :color="visibleCols[c.key] ? 'primary' : ''">
-                    {{ visibleCols[c.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
-                  </v-icon>
-                </template>
-                <v-list-item-title>{{ c.label }}</v-list-item-title>
-              </v-list-item>
-              <v-list-subheader>Cột hiển thị — KH Con (mở ▸)</v-list-subheader>
-              <v-list-item v-for="c in CHILD_OPTIONAL_COLUMNS" :key="c.key" @click="toggleChildColumn(c.key)">
-                <template #prepend>
-                  <v-icon size="18" :color="visibleChildCols[c.key] ? 'primary' : ''">
-                    {{ visibleChildCols[c.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
-                  </v-icon>
-                </template>
-                <v-list-item-title>{{ c.label }}</v-list-item-title>
-              </v-list-item>
-            </v-list>
-          </v-menu>
-          <!-- Bảng / Chi tiết -->
-          <div class="view-toggle" role="radiogroup" aria-label="View mode">
-            <button class="view-btn" :class="{ active: viewMode === 'm1' }" @click="setViewMode('m1')" title="Bảng đầy đủ — click row mở Friend rows inline"><svg class="lc" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 9h18M3 15h18"/></svg> Bảng</button>
-            <button class="view-btn" :class="{ active: viewMode === 'm2' }" @click="setViewMode('m2')" title="Chi tiết bên — click row mở panel chi tiết bên phải"><svg class="lc" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM15 3v18"/></svg> Chi tiết</button>
-          </div>
-          </div><!-- /seg-cluster -->
-        </div>
-      </div>
-    </header>
+    <PilotPageHeader title="Khách hàng">
+      <template #meta><span class="count-pill">{{ total }} khách</span></template>
+      <template #actions>
+      <button class="btn btn-quick-add" @click="showAddCustomerDialog = true" title="Thêm khách hàng nhanh">
+        Thêm nhanh
+      </button>
+      <button class="btn btn-primary" @click="openCreate">
+        <svg class="lc" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg> Thêm khách hàng
+      </button>
+      </template>
+    </PilotPageHeader>
 
-    <!-- ════════ Toolbar Row 2: search + filter + Thêm KH Nhanh ════════ -->
-    <div class="toolbar toolbar-primary">
+    <section class="contact-metrics" aria-label="Thống kê khách hàng">
+      <component v-for="stat in statBoxes" :key="stat.key" :is="stat.filter ? 'button' : 'div'"
+        class="contact-metric" :class="{ 'metric-active': stat.filter && activeStatKey === stat.key }"
+        :aria-pressed="stat.filter ? activeStatKey === stat.key : undefined"
+        @click="stat.filter && toggleStatFilter(stat)">
+        <span class="metric-label">{{ stat.label }}</span>
+        <strong>{{ stat.value ?? 0 }}</strong>
+      </component>
+    </section>
+
+    <section class="toolbar toolbar-primary" aria-label="Công cụ khách hàng">
       <div class="tb-search">
         <svg class="lc" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <input
           v-model="filters.search"
           class="toolbar-search"
-          name="contacts-search"
+          name="contacts-search" aria-label="Tìm khách hàng"
           autocomplete="off"
-          placeholder="Tìm tên / SĐT / UID / @username / globalId…"
+          placeholder="Tìm khách theo tên, số điện thoại hoặc ID"
           @input="debouncedFetch"
         />
       </div>
-      <select v-model="filters.threadType" @change="fetchContacts" title="Loại khách: cá nhân (người có SĐT) hay nhóm Zalo">
+      <div class="seg-cluster">
+        <button class="seg-btn" aria-controls="contacts-filters" :aria-expanded="showAdvanced" :class="{ on: showAdvanced }" @click="showAdvanced = !showAdvanced">
+          <svg class="lc" viewBox="0 0 24 24"><path d="M3 6h18M7 12h10M11 18h2"/></svg> Bộ lọc
+          <span v-if="activeFilterCount > 0" class="btn-badge">{{ activeFilterCount }}</span>
+        </button>
+        <!-- Công cụ -->
+        <v-menu :close-on-content-click="false" :offset="6" location="bottom end">
+          <template #activator="{ props: act }">
+            <button v-bind="act" class="seg-btn" title="Công cụ dữ liệu & tùy chọn cột">
+              <svg class="lc" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg> Công cụ
+              <span v-if="toolsBadgeTotal > 0" class="btn-badge">{{ toolsBadgeTotal }}</span>
+            </button>
+          </template>
+          <v-list density="compact" min-width="300">
+            <v-list-subheader>Công cụ dữ liệu</v-list-subheader>
+            <v-list-item @click="showDuplicateDialog = true">
+              <template #prepend><v-icon size="18">mdi-content-duplicate</v-icon></template>
+              <v-list-item-title>Quét khách trùng lặp</v-list-item-title>
+              <template #append><span v-if="duplicateTotal > 0" class="btn-badge">{{ duplicateTotal }}</span></template>
+            </v-list-item>
+            <v-list-item @click="showCandidateDialog = true">
+              <template #prepend><v-icon size="18">mdi-lightbulb-outline</v-icon></template>
+              <v-list-item-title>Gợi ý gộp KH Cha</v-list-item-title>
+              <template #append><span v-if="candidateCount > 0" class="btn-badge">{{ candidateCount }}</span></template>
+            </v-list-item>
+            <v-list-item :disabled="runningDetector" @click="onRunDetector">
+              <template #prepend><v-icon size="18">mdi-refresh</v-icon></template>
+              <v-list-item-title>{{ runningDetector ? 'Đang quét…' : 'Quét lại ngay' }}</v-list-item-title>
+            </v-list-item>
+            <v-list-item @click="onExport">
+              <template #prepend><v-icon size="18">mdi-download-outline</v-icon></template>
+              <v-list-item-title>Xuất danh sách</v-list-item-title>
+            </v-list-item>
+            <v-divider class="my-1" />
+            <v-list-subheader>Cột hiển thị — KH Cha</v-list-subheader>
+            <v-list-item v-for="c in OPTIONAL_COLUMNS" :key="c.key" @click="toggleColumn(c.key)">
+              <template #prepend>
+                <v-icon size="18" :color="visibleCols[c.key] ? 'primary' : ''">
+                  {{ visibleCols[c.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
+                </v-icon>
+              </template>
+              <v-list-item-title>{{ c.label }}</v-list-item-title>
+            </v-list-item>
+            <v-list-subheader>Cột hiển thị — KH Con (mở ▸)</v-list-subheader>
+            <v-list-item v-for="c in CHILD_OPTIONAL_COLUMNS" :key="c.key" @click="toggleChildColumn(c.key)">
+              <template #prepend>
+                <v-icon size="18" :color="visibleChildCols[c.key] ? 'primary' : ''">
+                  {{ visibleChildCols[c.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
+                </v-icon>
+              </template>
+              <v-list-item-title>{{ c.label }}</v-list-item-title>
+            </v-list-item>
+          </v-list>
+        </v-menu>
+      </div>
+        <div class="view-toggle" role="group" aria-label="Chế độ hiển thị">
+          <button class="view-btn" :class="{ active: viewMode === 'm1' }" :aria-pressed="viewMode === 'm1'" @click="setViewMode('m1')" title="Bảng đầy đủ — click row mở Friend rows inline"><svg class="lc" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 9h18M3 15h18"/></svg> Bảng</button>
+          <button class="view-btn" :class="{ active: viewMode === 'm2' }" :aria-pressed="viewMode === 'm2'" @click="setViewMode('m2')" title="Chi tiết bên — click row mở panel chi tiết bên phải"><svg class="lc" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM15 3v18"/></svg> Chi tiết</button>
+        </div>
+    </section>
+
+    <!-- Advanced filter panel (collapsible) — 2026-06-03 fix UI gọn -->
+    <div id="contacts-filters" v-show="showAdvanced" class="advanced-panel">
+      <label class="adv-group"><span>Loại khách</span>
+        <select v-model="filters.threadType" @change="fetchContacts" title="Loại khách: cá nhân (người có SĐT) hay nhóm Zalo">
         <option value="">Tất cả</option>
         <option value="user">👤 Cá nhân</option>
         <option value="group">👥 Nhóm</option>
       </select>
-      <!-- Filter Zalo (2026-06-05 Anh chốt: label "Zalo", options Có/Không/Tất cả/Chưa tìm) -->
-      <select v-model="filters.hasZalo" @change="fetchContacts" title="Zalo">
+      </label>
+      <label class="adv-group"><span>Zalo</span>
+        <select v-model="filters.hasZalo" @change="fetchContacts" title="Zalo">
         <option value="">Zalo: Tất cả</option>
         <option value="true">🟢 Có</option>
         <option value="false">🔴 Không</option>
         <option value="unknown">⚪ Chưa tìm</option>
       </select>
-      <select v-model="filters.statusId" @change="fetchContacts" title="Trạng thái KH">
+      </label>
+      <label class="adv-group"><span>Trạng thái khách hàng</span>
+        <select v-model="filters.statusId" @change="fetchContacts" title="Trạng thái KH">
         <option value="">Trạng thái KH</option>
         <option v-for="s in allMasterStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
       </select>
-      <select v-model="filters.assignedUserId" @change="fetchContacts" title="Sale phụ trách KH">
+      </label>
+      <label class="adv-group"><span>Sale phụ trách</span>
+        <select v-model="filters.assignedUserId" @change="fetchContacts" title="Sale phụ trách KH">
         <option value="">Tất cả sale</option>
         <option v-for="u in allUsers" :key="u.id" :value="u.id">{{ u.fullName }}</option>
       </select>
+      </label>
 
-      <!-- Thêm KH Nhanh (2026-06-05 Anh chốt: đưa từ FAB góc phải lên đây) -->
-      <button class="btn btn-quick-add" @click="showAddCustomerDialog = true" title="Thêm khách hàng nhanh">
-        ⚡ Thêm KH Nhanh
-      </button>
-      <button v-if="hasAnyFilter" class="btn-clear" @click="clearAllFilters" title="Xoá tất cả bộ lọc">
-        × Xoá lọc
-      </button>
-    </div>
-
-    <!-- Advanced filter panel (collapsible) — 2026-06-03 fix UI gọn -->
-    <div v-if="showAdvanced" class="advanced-panel">
-      <div class="adv-panel-title">🔎 Bộ lọc nâng cao</div>
       <!-- 2026-06-03: Nguồn khách ẩn vào đây (đổi chỗ với Trạng thái Zalo) -->
       <div class="adv-group">
         <label>Nguồn khách</label>
@@ -176,25 +179,14 @@
           <input type="date" v-model="filters.dateTo" class="date-input" @change="fetchContacts" />
         </div>
       </div>
-    </div>
-
-    <!-- ════════ Stats row (2026-06-03: fix fallback ?? 0 + bấm để lọc) ════════ -->
-    <div class="stats-row">
-      <div
-        v-for="s in statBoxes" :key="s.key"
-        class="stat-box"
-        :class="{ clickable: !!s.filter, active: s.filter && activeStatKey === s.key }"
-        :title="s.filter ? 'Bấm để lọc theo ' + s.label : ''"
-        @click="s.filter && toggleStatFilter(s)"
-      >
-        <span class="sdot" :style="{ background: STAT_DOT[s.key] || 'var(--ink-4)' }"></span>
-        {{ s.label }}: <span class="stat-num">{{ s.value ?? 0 }}</span>
-      </div>
+      <button v-if="hasAnyFilter" class="btn-clear" @click="clearAllFilters" title="Xoá tất cả bộ lọc">
+        × Xoá lọc
+      </button>
     </div>
 
     <!-- ════════ Master/child table + Detail pane (Phase Dual View 2026-05-28) ════════ -->
     <div class="dual-pane" :class="{ 'detail-open': viewMode === 'm2' && selectedContact }">
-    <div class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
+    <div ref="listEl" class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
       <table class="smax-table" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
         <!-- colgroup: pin width cứng cho mọi cột → hàng con (row-child) có colspan
              vẫn gióng chính xác theo cột cha. (2026-06-04) -->
@@ -202,8 +194,8 @@
           <col style="width:26px">   <!-- 1 caret -->
           <col style="width:188px">  <!-- 2 Tên (gộp avatar+tên, KHÔNG colspan) -->
           <col style="width:100px">  <!-- 3 SĐT -->
-          <col style="width:68px">   <!-- 4 Tỉnh/Quận -->
-          <col style="width:54px">   <!-- 5 Nguồn -->
+          <col v-show="visibleCols.location" style="width:68px">   <!-- 4 Tỉnh/Quận -->
+          <col v-show="visibleCols.source" style="width:54px">   <!-- 5 Nguồn -->
           <col style="width:72px">   <!-- 6 Trạng thái KH -->
           <col style="width:42px">   <!-- 7 Score -->
           <col style="width:112px">  <!-- 8 Nick chăm -->
@@ -212,9 +204,9 @@
                Trước: flex auto (~chiếm phần lớn không gian còn lại). Nay width cứng 150px
                (giảm ~30% so với ~210px auto @1366) → text wrap 2 dòng tận dụng dòng dưới. -->
           <col style="width:150px">  <!-- 10 KH nhắn cuối -->
-          <col style="width:150px">  <!-- 11 Sale nhắn cuối -->
-          <col style="width:54px">   <!-- 12 Tin in/out -->
-          <col style="width:78px">   <!-- 13 Tags CRM -->
+          <col v-show="visibleCols.outbound" style="width:150px">  <!-- 11 Sale nhắn cuối -->
+          <col v-show="visibleCols.volume" style="width:54px">   <!-- 12 Tin in/out -->
+          <col v-show="visibleCols.tags" style="width:78px">   <!-- 13 Tags CRM -->
           <col style="width:60px">   <!-- 14 Có Zalo? -->
           <col v-if="visibleChildCols.zaloUid" style="width:120px">
           <col v-if="visibleCols.zaloGlobalId" style="width:130px">
@@ -225,26 +217,26 @@
         <thead>
           <tr>
             <th></th>
-            <th>Tên CRM / Zalo (KH)</th>
-            <th>SĐT</th>
-            <th>Tỉnh/Quận</th>
-            <th>Nguồn</th>
-            <th>Trạng thái KH</th>
+            <th>Khách hàng</th>
+            <th>Điện thoại</th>
+            <th v-show="visibleCols.location">Tỉnh/Quận</th>
+            <th v-show="visibleCols.source">Nguồn</th>
+            <th>Trạng thái</th>
             <th class="th-sort" title="Bấm để sắp theo điểm cao → thấp" @click="toggleScoreSort">
               Score <span class="sort-ind">{{ filters.sort === 'score' ? '▼' : '⇅' }}</span>
             </th>
             <th>Nick chăm</th>
-            <th>Sale chính / hỗ trợ</th>
-            <th>KH nhắn cuối</th>
-            <th>Sale nhắn cuối</th>
-            <th>Tin in/out</th>
-            <th>Tags CRM</th>
+            <th>Phụ trách</th>
+            <th>Khách nhắn gần nhất</th>
+            <th v-show="visibleCols.outbound">Sale nhắn cuối</th>
+            <th v-show="visibleCols.volume">Tin in/out</th>
+            <th v-show="visibleCols.tags">Tags CRM</th>
             <th>Có Zalo?</th>
             <th v-if="visibleChildCols.zaloUid" class="w-120 c-extra" title="UID per-nick (Cha không có UID) — giá trị ở dòng con">UID (nick)</th>
             <th v-if="visibleCols.zaloGlobalId" class="w-130 c-extra" title="Zalo globalId toàn cục (dedup cross-account)">Global ID</th>
             <th v-if="visibleCols.zaloUsername" class="w-130 c-extra" title="Zalo username (handle t_xxx)">Username</th>
             <th v-if="visibleCols.lookupState" class="w-100 c-extra" title="Trạng thái tra Zalo qua SĐT">Lookup</th>
-            <th class="w-80 c-extra">Action</th>
+            <th class="w-80 c-extra">Hồ sơ</th>
           </tr>
         </thead>
         <tbody>
@@ -258,17 +250,19 @@
                 'row-no-zalo': zaloDisplay(contact) !== 'yes',
               }"
               :data-contact-id="contact.id"
+              tabindex="0"
+              @keydown.enter.self.prevent="onRowClick($event, contact.id)"
               @click="onRowClick($event, contact.id)"
             >
               <!-- col1: caret -->
               <td class="cl-caret-cell">
-                <button class="cl-caret" @click.stop="toggleExpand(contact.id)">
+                <button class="cl-caret" aria-label="Nick đang chăm" :aria-expanded="expandedId === contact.id" @click.stop="toggleExpand(contact.id)">
                   {{ expandedId === contact.id ? '▾' : '▸' }}
                 </button>
               </td>
               <!-- col2 Tên (gộp avatar + tên trong 1 ô flex — avatar luôn thẳng dòng tên đầu,
                    kể cả tên nhiều dòng — fix tận gốc "avatar đè tên" + "tên nhảy lên") -->
-              <td class="cl-name">
+              <td class="cl-name"><div class="contact-identity">
                 <span class="av-slot">
                   <Avatar
                     :src="contact.avatarUrl"
@@ -283,7 +277,7 @@
                      Dòng 3 = chip Cùng chăm (nếu có) -->
                 <div class="cl-name-stack cl-name-stack--master">
                   <div class="cl-name-line">
-                    <span class="cl-nm">{{ contact.crmName || contact.fullName || '—' }}</span>
+                    <span class="cl-nm" :title="contact.crmName || contact.fullName || undefined">{{ contact.crmName || contact.fullName || '—' }}</span>
                     <span v-if="contact.gender === 'male'" class="gtag gtag-male" :title="genderLabel(contact.gender)">♂</span>
                     <span v-else-if="contact.gender === 'female'" class="gtag gtag-female" :title="genderLabel(contact.gender)">♀</span>
                     <span v-if="ageOf(contact)" class="age-inline">{{ ageOf(contact) }}t</span>
@@ -299,7 +293,7 @@
                     <span class="chip chip-fi" :title="`Đã gửi lời mời kết bạn ${contact.friendInviteSentCount} lần cho SĐT này (cộng dồn mọi chiến dịch)`">📨 {{ contact.friendInviteSentCount }} lần kết bạn</span>
                   </div>
                 </div>
-              </td>
+              </div></td>
               <td>
                 <!-- 2026-06-03: SĐT multi-line — số chính đậm + số phụ nhãn -->
                 <div class="phones-cell">
@@ -310,13 +304,13 @@
                   >{{ formatVnPhone(p.phone) }}<span v-if="p.label" class="phone-lbl">{{ p.label }}</span></span>
                 </div>
               </td>
-              <td>
+              <td v-show="visibleCols.location">
                 <template v-if="contact.province || contact.district">
                   {{ [contact.province, contact.district].filter(Boolean).join(' / ') }}
                 </template>
                 <span v-else class="empty">—</span>
               </td>
-              <td>
+              <td v-show="visibleCols.source">
                 <span v-if="contact.source" class="chip chip-grey">{{ sourceLabel(contact.source) }}</span>
                 <span v-else class="empty">—</span>
               </td>
@@ -356,11 +350,12 @@
                   </span>
                   <span class="ccs-count">{{ contact.contactAccess?.length ?? 0 }} sale</span>
                 </div>
-                <div v-else class="nick-count-grid">
+                <div v-else-if="hasAnyFriend(contact) || Object.values(contact.nicksByKind || {}).some(Boolean)" class="nick-count-grid">
                   <span v-for="b in nickCountChips(contact)" :key="b.kind" :class="['chip', 'nick-mini', b.cls]" :title="b.title">
                     {{ b.icon }} {{ b.count }}
                   </span>
                 </div>
+                <span v-else class="contact-muted">Chưa có</span>
               </td>
               <td>
                 <div class="assigned-cell">
@@ -399,7 +394,7 @@
                 </template>
                 <span v-else class="empty">—</span>
               </td>
-              <td>
+              <td v-show="visibleCols.outbound">
                 <template v-if="contact.lastOutboundAt">
                   <div class="cell-strong">{{ formatRecentDateTime(contact.lastOutboundAt) }}</div>
                   <div class="cell-preview" :title="(contact as any).redacted ? '' : (contact.lastOutboundPreview || '')">
@@ -409,10 +404,10 @@
                 </template>
                 <span v-else class="empty">—</span>
               </td>
-              <td>
+              <td v-show="visibleCols.volume">
                 <strong>{{ contact.totalInbound ?? 0 }}</strong> / {{ contact.totalOutbound ?? 0 }}
               </td>
-              <td>
+              <td v-show="visibleCols.tags">
                 <div class="tag-cell">
                   <span v-for="tag in (contact.tags || []).slice(0, 2)" :key="tag" class="chip chip-grey">{{ tag }}</span>
                   <span v-if="(contact.tags || []).length > 2" class="chip chip-grey">
@@ -449,7 +444,7 @@
               </td>
               <td class="c-extra">
                 <div class="cl-action">
-                  <button class="cl-btn cl-btn-profile" @click.stop="openProfile(contact)" title="Xem & sửa hồ sơ khách hàng">👤 Hồ sơ</button>
+                  <button class="cl-btn cl-btn-profile" @click.stop="openProfile(contact)" title="Xem & sửa hồ sơ khách hàng">Hồ sơ</button>
                   <!-- 💬 bỏ khỏi dòng KH Cha (chốt 2026-06-04): chat mở từ friend row,
                        vì 1 KH Cha có thể nhiều nick → chọn nick cụ thể ở row con. -->
                 </div>
@@ -497,8 +492,8 @@
                   <!-- col3 SĐT → trống (2026-06-05 Anh chốt: bỏ icon ⇄ Zalo, anh tự hiểu) -->
                   <td></td>
                   <!-- col5 Tỉnh, col6 Nguồn → trống -->
-                  <td></td>
-                  <td></td>
+                  <td v-show="visibleCols.location"></td>
+                  <td v-show="visibleCols.source"></td>
                   <!-- col7 Trạng thái KH (per-nick, editable) -->
                   <td>
                     <button
@@ -534,7 +529,7 @@
                     <span v-else class="empty">—</span>
                   </td>
                   <!-- col12 Sale nhắn cuối -->
-                  <td>
+                  <td v-show="visibleCols.outbound">
                     <template v-if="row.lastOutboundAt">
                       <div class="cell-strong">{{ formatRecentDateTime(row.lastOutboundAt) }}</div>
                       <div class="cell-preview" :title="(row as any).redacted ? '' : (row.lastOutboundPreview || '')"><PrivateBlur v-if="(row as any).redacted && row.lastOutboundPreview" :redacted="true" mode="inline" /><template v-else>{{ row.lastOutboundPreview ? cleanPreview(row.lastOutboundPreview, row.lastOutboundType) : '(đã nhắn)' }}</template></div>
@@ -542,9 +537,9 @@
                     <span v-else class="empty">—</span>
                   </td>
                   <!-- col13 Tin in/out -->
-                  <td class="fr-io"><b>{{ row.totalInbound }}</b> / {{ row.totalOutbound }}</td>
+                  <td v-show="visibleCols.volume" class="fr-io"><b>{{ row.totalInbound }}</b> / {{ row.totalOutbound }}</td>
                   <!-- col14 Tags CRM (Friend Tag) -->
-                  <td>
+                  <td v-show="visibleCols.tags">
                     <div class="tag-cell">
                       <span v-for="t in friendTagsOf(row).slice(0, 2)" :key="t.key" class="ftag" :class="t.cls" :title="t.group">{{ t.label }}</span>
                       <span v-if="friendTagsOf(row).length > 2" class="chip chip-grey">+{{ friendTagsOf(row).length - 2 }}</span>
@@ -586,6 +581,7 @@
             </template>
           </template>
 
+          <tr v-if="loading && !contacts.length"><td :colspan="totalColumnsCount" class="empty-state" role="status">Đang tải khách hàng…</td></tr>
           <tr v-if="!loading && !contacts.length">
             <td :colspan="totalColumnsCount" class="empty-state">Không tìm thấy KH nào khớp bộ lọc.</td>
           </tr>
@@ -594,7 +590,7 @@
     </div>
 
     <!-- Phase Dual View 2026-05-28: Detail pane bên phải khi mode 2 + selected -->
-    <aside v-if="viewMode === 'm2' && selectedContact" class="detail-pane">
+    <aside v-if="viewMode === 'm2' && selectedContact" ref="detailEl" class="detail-pane" tabindex="-1" aria-label="Chi tiết khách hàng" @keydown.esc.stop="closeDetailPane">
       <ContactDetailPanel
         :contact="selectedContact"
         @close="closeDetailPane"
@@ -664,6 +660,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import ContactDetailPanel from '@/components/contacts/ContactDetailPanel.vue';
 import CustomerProfileDialog from '@/components/contacts/CustomerProfileDialog.vue';
 import PrivateBlur from '@/components/privacy/PrivateBlur.vue';
@@ -707,6 +704,11 @@ const toast = useToast();
 //  - Child (KH Con / Friend row): cột per-identity — mỗi row 1 giá trị riêng.
 // Persist localStorage. Default ẨN.
 const OPTIONAL_COLUMNS = [
+  { key: 'tags', label: 'Tags CRM' },
+  { key: 'volume', label: 'Tin in/out' },
+  { key: 'outbound', label: 'Sale nhắn cuối' },
+  { key: 'location', label: 'Tỉnh/Quận' },
+  { key: 'source', label: 'Nguồn' },
   // 2026-06-17 (anh chốt): KH Cha KHÔNG có UID (UID là per-nick) → chuyển UID xuống cột Con.
   // Cha chỉ định danh bằng Global ID + SĐT.
   { key: 'zaloGlobalId', label: 'Global ID (Cha)', hint: 'KH Cha: globalId chung khi tất cả con trùng, hoặc "đa N".' },
@@ -716,7 +718,7 @@ const OPTIONAL_COLUMNS = [
 type OptColKey = (typeof OPTIONAL_COLUMNS)[number]['key'];
 const LS_KEY_COLS = 'contactsview.visibleCols.v2';
 function loadVisibleCols(): Record<OptColKey, boolean> {
-  const def = { zaloGlobalId: false, zaloUsername: false, lookupState: false };
+  const def = { outbound: false, volume: false, tags: false, location: false, source: false, zaloGlobalId: false, zaloUsername: false, lookupState: false };
   try {
     const raw = localStorage.getItem(LS_KEY_COLS);
     if (raw) return { ...def, ...JSON.parse(raw) };
@@ -731,7 +733,7 @@ function toggleColumn(key: OptColKey) {
 const totalColumnsCount = computed(() =>
   // 2026-06-04: gộp avatar+tên thành 1 cột (caret riêng) → 15 cột cố định.
   // 2026-06-17: cột UID giờ thuộc child-toggle (per-nick) → cộng riêng.
-  15 + Object.values(visibleCols.value).filter(Boolean).length + (visibleChildCols.value.zaloUid ? 1 : 0),
+  10 + Object.values(visibleCols.value).filter(Boolean).length + (visibleChildCols.value.zaloUid ? 1 : 0),
 );
 
 // Child (KH Con) optional cols — riêng vì bản chất per-Friend chứ không aggregate.
@@ -842,20 +844,13 @@ const friendshipLoading = ref<Record<string, boolean>>({});
 
 // Advanced filter panel toggle (Lọc nâng cao: hasZalo / relationshipKind / multiNick / score)
 const showAdvanced = ref(false);
-const advancedActiveCount = computed(() => {
-  let n = 0;
-  if (filters.hasZalo) n++;
-  if (filters.relationshipKindAny) n++;
-  if (filters.multiNick) n++;
-  if (filters.scoreMin != null || filters.scoreMax != null) n++;
-  return n;
-});
-const hasAnyFilter = computed(() =>
-  !!(filters.search || filters.source || filters.statusId || filters.assignedUserId
-     || filters.threadType || filters.hasZalo || filters.multiNick
-     || filters.relationshipKindAny || filters.scoreMin != null || filters.scoreMax != null
-     || filters.dateFrom || filters.dateTo),
-);
+const activeFilterCount = computed(() => [
+  filters.threadType, filters.hasZalo, filters.statusId, filters.assignedUserId,
+  filters.source, filters.relationshipKindAny, filters.multiNick,
+  filters.scoreMin != null || filters.scoreMax != null, filters.dateFrom || filters.dateTo,
+  filters.sequenceAttachMin != null, filters.friendInviteMin != null,
+].filter(Boolean).length);
+const hasAnyFilter = computed(() => activeFilterCount.value > 0 || !!filters.search);
 function clearAllFilters() {
   filters.search = '';
   filters.source = '';
@@ -869,6 +864,9 @@ function clearAllFilters() {
   filters.scoreMax = null;
   filters.dateFrom = '';
   filters.dateTo = '';
+  filters.sequenceAttachMin = null;
+  filters.friendInviteMin = null;
+  activeStatKey.value = null;
   pagination.page = 1;
   fetchContacts();
 }
@@ -928,20 +926,16 @@ async function loadStats() {
 interface StatBox { key: string; icon: string; label: string; value: number | undefined; filter?: () => void }
 const activeStatKey = ref<string | null>(null);
 // Màu chấm KPI (thay emoji — line/dot HS theme).
-const STAT_DOT: Record<string, string> = {
-  total: 'var(--ink-3, #6b7488)', withNick: 'var(--success, #12b76a)', active7d: 'var(--warning, #f5a524)',
-  newToday: 'var(--brand, #1786be)', highScore: '#f5a524', multiClaim: 'var(--purple, #8b5cf6)', noZalo: 'var(--error, #f04438)',
-};
 const statBoxes = computed<StatBox[]>(() => [
-  { key: 'total', icon: '📋', label: 'Tổng KH', value: stats.value.total ?? total.value },
+  { key: 'total', icon: '📋', label: 'Tổng khách hàng', value: stats.value.total ?? total.value },
   { key: 'withNick', icon: '🟢', label: 'Có nick chăm', value: stats.value.withNick },
-  { key: 'active7d', icon: '🔥', label: 'Tương tác 7d', value: stats.value.activeRecently },
+  { key: 'active7d', icon: '🔥', label: 'Tương tác 7 ngày', value: stats.value.activeRecently },
   { key: 'newToday', icon: '🆕', label: 'Mới hôm nay', value: stats.value.newToday },
   { key: 'highScore', icon: '⭐', label: 'Score ≥50', value: stats.value.highScore,
     filter: () => { filters.scoreMin = 50; filters.scoreMax = null; } },
   { key: 'multiClaim', icon: '⚠', label: 'Đa nick (≥3)', value: stats.value.multiClaim,
     filter: () => { filters.multiNick = 'true'; } },
-  { key: 'noZalo', icon: '📵', label: 'No Zalo', value: stats.value.noZalo,
+  { key: 'noZalo', icon: '📵', label: 'Chưa có Zalo', value: stats.value.noZalo,
     filter: () => { filters.hasZalo = 'false'; } },
 ]);
 function toggleStatFilter(s: StatBox) {
@@ -986,12 +980,19 @@ function toggleExpand(id: string) {
 //   - Mode 1: toggle expand inline Friend rows (giữ behavior cũ)
 //   - Mode 2: open detail pane bên phải (list shrink)
 // Skip nếu click vào button / input / link bên trong.
-function onRowClick(e: MouseEvent, id: string) {
+function onRowClick(e: Event, id: string) {
   const t = e.target as HTMLElement;
   if (t.closest('button, input, select, textarea, a, .v-menu, .cl-action')) return;
   if (viewMode.value === 'm2') {
     const c = contacts.value.find((x) => x.id === id);
-    if (c) selectedContact.value = c;
+    if (c) {
+      if (!selectedContact.value && listEl.value) {
+        listPosition = { top: listEl.value.scrollTop, left: listEl.value.scrollLeft };
+      }
+      detailTrigger = e.currentTarget as HTMLElement;
+      selectedContact.value = c;
+      nextTick(() => detailEl.value?.focus({ preventScroll: true }));
+    }
   } else {
     toggleExpand(id);
   }
@@ -1290,8 +1291,21 @@ function ageOf(c: Contact): number | null {
 function openCreate() {
   showCreateProfile.value = true;
 }
-function closeDetailPane() {
+const detailEl = ref<HTMLElement | null>(null);
+const listEl = ref<HTMLElement | null>(null);
+let detailTrigger: HTMLElement | null = null;
+let listPosition: { top: number; left: number } | null = null;
+
+async function closeDetailPane() {
   selectedContact.value = null;
+  await nextTick();
+  if (listPosition && listEl.value) {
+    listEl.value.scrollTop = listPosition.top;
+    listEl.value.scrollLeft = listPosition.left;
+  }
+  detailTrigger?.focus({ preventScroll: true });
+  detailTrigger = null;
+  listPosition = null;
 }
 // M53 2026-05-30: KH no-Zalo (hasZalo=null/false) → mở virtual chat ngay,
 // KHÔNG dùng query.contactId vì conversations list không chắc có virtual conv
@@ -1506,6 +1520,20 @@ function onDuplicateMerged() {
   fetchContacts();
   fetchDuplicateGroups();
 }
+
+let dialogTrigger: HTMLElement | null = null;
+watch(() => showCreateProfile.value || showProfileDialog.value || showAddCustomerDialog.value
+    || showCandidateDialog.value || showDuplicateDialog.value || !!statusEditTarget.value,
+  async (open) => {
+    if (open) {
+      dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else {
+      await nextTick();
+      dialogTrigger?.focus({ preventScroll: true });
+      dialogTrigger = null;
+    }
+  },
+);
 
 onMounted(() => {
   fetchContacts();
@@ -2373,7 +2401,7 @@ watch(
   grid-template-columns: 1fr 0;
   flex: 1;
   min-height: 0;
-  transition: grid-template-columns 0.25s ease;
+  position: relative;
 }
 .dual-pane.detail-open {
   /* HD: list 560px (4 cột Tên 200 + SĐT 110 + TT 110 + Zalo 110 + padding) / detail rest. */
@@ -2753,40 +2781,99 @@ watch(
 
 /* Header actions: 1 primary + segmented utility cluster */
 .header-actions { gap: 10px; }
-.header-actions .btn-primary { display: inline-flex; align-items: center; gap: 7px; height: 38px;
-  padding: 0 16px; border-radius: var(--r-sm, 8px); background: var(--brand); border: 1px solid var(--brand);
-  color: #fff; font-weight: 700; font-size: 13px; box-shadow: 0 1px 2px rgba(16,24,40,.06); cursor: pointer; }
-.header-actions .btn-primary:hover { background: var(--brand-600); border-color: var(--brand-600); }
+.pilot-heading .btn-primary { display: inline-flex; align-items: center; gap: 7px; height: var(--ui-h-ctrl, 34px);
+  padding: 0 14px; border-radius: var(--ui-r-ctrl, 8px); background: var(--brand); border: 1px solid var(--brand);
+  color: #fff; font-weight: 600; font-size: 13px; box-shadow: var(--sh-xs); cursor: pointer; }
+.pilot-heading .btn-primary:hover { background: var(--brand-600); border-color: var(--brand-600); }
 .seg-cluster { display: inline-flex; align-items: stretch; border: 1px solid var(--line);
-  border-radius: var(--r-sm, 8px); overflow: hidden; background: var(--surface); }
-.seg-btn { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 13px;
+  border-radius: var(--ui-r-ctrl, 8px); overflow: hidden; background: var(--surface); }
+.seg-btn { display: inline-flex; align-items: center; gap: 7px; height: var(--ui-h-ctrl, 34px); padding: 0 12px;
   border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink-2);
-  font-weight: 600; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+  font-weight: 600; font-size: 13px; cursor: pointer; font-family: inherit; }
 .seg-btn:hover { background: var(--surface-3); color: var(--ink); }
 .seg-btn.on { background: var(--brand-soft); color: var(--brand-700); }
 .seg-cluster .view-toggle { display: inline-flex; align-items: stretch; background: transparent;
   border: 0; padding: 0; margin: 0; border-radius: 0; }
-.seg-cluster .view-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 13px;
+.view-toggle .view-btn { display: inline-flex; align-items: center; gap: 6px; height: var(--ui-h-ctrl, 34px); padding: 0 12px;
   border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink-3);
-  font-weight: 600; font-size: 12.5px; cursor: pointer; font-family: inherit; }
-.seg-cluster .view-btn:last-child { border-right: 0; }
-.seg-cluster .view-btn.active { background: var(--brand); color: #fff; }
+  font-weight: 600; font-size: 13px; cursor: pointer; font-family: inherit; }
+.view-toggle .view-btn:last-child { border-right: 0; }
+.view-toggle .view-btn.active { background: var(--brand); color: #fff; }
 .seg-btn .btn-badge, .seg-cluster .btn-badge { background: var(--brand); color: #fff; }
 
 /* Filter toolbar → search box + pill selects */
 .toolbar.toolbar-primary { gap: 9px; align-items: center; }
 .tb-search { display: flex; align-items: center; gap: 8px; background: var(--surface-2);
-  border: 1px solid var(--line); border-radius: var(--r-pill, 999px); padding: 0 14px;
-  flex: 1 1 240px; min-width: 200px; max-width: 440px; color: var(--ink-4); height: 38px;
+  border: 1px solid var(--line); border-radius: var(--ui-r-ctrl, 8px); padding: 0 12px;
+  flex: 1 1 240px; min-width: 200px; max-width: 440px; color: var(--ink-4); height: var(--ui-h-ctrl, 34px);
   transition: border-color .12s, box-shadow .12s; }
 .tb-search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); color: var(--brand); }
 .tb-search .toolbar-search { border: 0 !important; background: none !important; outline: none;
   flex: 1; min-width: 0; font-size: 13px; color: var(--ink); height: 100%; padding: 0; max-width: none; }
-.toolbar.toolbar-primary select { height: 36px; border: 1px solid var(--line); border-radius: var(--r-pill, 999px);
-  background: var(--surface); color: var(--ink-2); font-weight: 600; font-size: 12.5px; padding: 0 14px; cursor: pointer; }
+.toolbar.toolbar-primary select { height: var(--ui-h-ctrl, 34px); border: 1px solid var(--line); border-radius: var(--ui-r-ctrl, 8px);
+  background: var(--surface); color: var(--ink-2); font-weight: 600; font-size: 12.5px; padding: 0 12px; cursor: pointer; }
 .toolbar.toolbar-primary select:hover { border-color: var(--brand); color: var(--ink); }
 
 /* KPI stats — colored dot instead of emoji */
 .sdot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
 .stat-box .sdot { margin-right: 1px; }
+.smax-contacts-page { min-width: 0; }
+.smax-contacts-page > .pilot-heading { flex-shrink: 0; margin-bottom: 12px; }
+.toolbar.toolbar-primary, .scroll-wrap {
+  background: var(--pilot-surface);
+  border: 1px solid var(--pilot-border);
+}
+.cl-name-stack--master > * { max-width: 100%; }
+.smax-table tbody tr.master-row.detail-active { background: var(--brand-soft); }
+.master-row:focus-visible { outline: 2px solid var(--pilot-accent); outline-offset: -2px; }
+@media (min-width: 768px) and (max-width: 1100px) {
+  .dual-pane.detail-open { grid-template-columns: minmax(0, 1fr); }
+  .detail-pane { position: absolute; inset: 0 0 0 auto; width: min(100%, 560px);
+    z-index: 4; box-shadow: -8px 0 28px rgba(0,0,0,.14); }
+  .advanced-panel { max-height: 30vh; overflow-y: auto; }
+}
+.smax-contacts-page { padding: var(--ui-pad-page, 16px 20px) 12px; }
+.smax-contacts-page > .pilot-heading { margin-bottom: 14px; }
+.pilot-heading .btn-quick-add { background: var(--pilot-surface); color: var(--ink-2); border: 1px solid var(--pilot-border); height: var(--ui-h-ctrl, 34px); padding: 0 13px; border-radius: var(--ui-r-ctrl, 8px); font-weight: 600; font-size: 13px; cursor: pointer; }
+.pilot-heading .btn-quick-add:hover { background: var(--surface-3); color: var(--ink); }
+.contact-metrics {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin-bottom: 14px; flex: none;
+  background: var(--pilot-surface); border: 1px solid var(--pilot-border);
+  border-radius: var(--ui-r-card, 12px); overflow: hidden;
+}
+.contact-metric { appearance: none; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; padding: 10px 14px; text-align: left; border-inline-start: 1px solid var(--pilot-border); cursor: pointer; }
+.contact-metric:first-child { border: 0; }
+.metric-label { display: block; color: var(--pilot-muted); font-size: 11.5px; font-weight: 600; }
+.contact-metric strong { display: block; font-size: 21px; font-weight: 700; line-height: 1.35; font-variant-numeric: tabular-nums; }
+button.contact-metric:hover, .metric-active { background: var(--brand-soft); color: var(--brand-700); }
+.toolbar.toolbar-primary { margin: 0; padding: 10px 12px; border-radius: var(--ui-r-card, 12px) var(--ui-r-card, 12px) 0 0; box-shadow: none; }
+.toolbar .tb-search { max-width: none; min-width: 165px; border-radius: var(--ui-r-ctrl, 8px); }
+.toolbar .view-toggle { margin: 0; }
+.advanced-panel { margin: 0; max-height: 35vh; overflow: auto; }
+.adv-group > span { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.scroll-wrap { border-radius: 0 0 var(--ui-r-card, 12px) var(--ui-r-card, 12px); border-top: 0; box-shadow: none; }
+.smax-table:not(.mode-shrunk) { min-width: 1020px; }
+.smax-table > thead > tr > th { text-transform: none; letter-spacing: normal; font-size: 12px; padding-block: 12px; }
+.smax-table tbody tr.master-row > td { vertical-align: middle; height: 58px; }
+.smax-table .master-row .empty { display: inline; padding: 0; }
+.smax-table tbody tr.master-row.row-no-zalo { background: var(--pilot-surface); }
+.smax-table tbody tr.master-row:hover { background: var(--surface-2); }
+.smax-table tbody tr.master-row.detail-active, .smax-table tbody tr.master-row.open { background: var(--brand-soft); }
+.smax-table .master-row .cl-name { display: table-cell; }
+.contact-identity { display: flex; align-items: center; gap: 9px; text-align: left; }
+.contact-identity .cl-nm { font-size: 13px; font-weight: 650; }
+.contact-muted { color: var(--pilot-muted); }
+.adv-group select,
+.score-input-mini,
+.adv-group .date-input { color: var(--ink); }
+:global([data-theme="dark"]) .fr-row .ft-zalo { background: rgba(245, 165, 36, 0.16); border-color: rgba(245, 165, 36, 0.4); color: #fcd34d; }
+:global([data-theme="dark"]) .fr-row .ft-manual { background: rgba(41, 155, 214, 0.16); border-color: rgba(41, 155, 214, 0.4); color: #93c5fd; }
+:global([data-theme="dark"]) .fr-row .ft-auto { background: rgba(168, 85, 247, 0.16); border-color: rgba(192, 132, 252, 0.4); color: #d8b4fe; }
+@media(max-width: 900px) {
+  .contact-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .contact-metric { padding: 8px 10px; }
+  .metric-label { font-size: 11px; }
+  .contact-metric strong { font-size: 19px; }
+}
 </style>

@@ -19,37 +19,54 @@ html, body {
 
 #app { height: 100%; }
 
-/* ════════ Smax light theme — defaults for v-* components ════════ */
+/* ════════ HS Light & Dark themes — defaults for v-* components ════════ */
+.v-theme--hsLight .v-card,
+.v-theme--hsDark .v-card,
 .v-theme--smax-light .v-card {
-  background: var(--smax-bg) !important;
-  border: 1px solid var(--smax-grey-200) !important;
+  background: var(--surface, var(--smax-bg)) !important;
+  border: 1px solid var(--line, var(--smax-grey-200)) !important;
   backdrop-filter: none;
 }
 
+.v-theme--hsLight ::-webkit-scrollbar,
 .v-theme--smax-light ::-webkit-scrollbar { width: 8px; height: 8px; }
+.v-theme--hsLight ::-webkit-scrollbar-track,
 .v-theme--smax-light ::-webkit-scrollbar-track { background: transparent; }
+.v-theme--hsLight ::-webkit-scrollbar-thumb,
 .v-theme--smax-light ::-webkit-scrollbar-thumb {
   background: var(--smax-grey-300);
   border-radius: 4px;
 }
+.v-theme--hsLight ::-webkit-scrollbar-thumb:hover,
 .v-theme--smax-light ::-webkit-scrollbar-thumb:hover { background: var(--smax-grey-700); }
 
+.v-theme--hsLight .v-list-item:hover,
+.v-theme--hsDark .v-list-item:hover,
 .v-theme--smax-light .v-list-item:hover {
-  background: var(--smax-grey-50) !important;
+  background: var(--surface-3, var(--smax-grey-50)) !important;
 }
+.v-theme--hsLight .v-list-item--active,
+.v-theme--hsDark .v-list-item--active,
 .v-theme--smax-light .v-list-item--active {
-  background: var(--smax-primary-soft) !important;
-  color: var(--smax-primary);
+  background: var(--brand-soft, var(--smax-primary-soft)) !important;
+  color: var(--brand, var(--smax-primary));
+}
+.v-theme--hsLight .v-list-item > .v-list-item__overlay,
+.v-theme--hsDark .v-list-item > .v-list-item__overlay {
+  opacity: 0 !important;
 }
 
-/* Form fields — light, square corners (mockup uses 7-9px radius) */
-.v-theme--smax-light .v-field { border-radius: 7px !important; }
-.v-theme--smax-light .v-field--focused {
-  border-color: var(--smax-primary) !important;
-  box-shadow: 0 0 0 3px rgba(33,150,243,0.10);
+/* Form fields — Chatwoot single crisp border (no colliding outer halo over SVG outline) */
+.v-theme--hsLight .v-field,
+.v-theme--hsDark .v-field,
+.v-theme--smax-light .v-field {
+  border-radius: var(--ui-r-ctrl, 8px) !important;
+  background: var(--surface, #ffffff);
 }
 
 /* Buttons — flat, no animation */
+.v-theme--hsLight .v-btn--variant-flat,
+.v-theme--hsDark .v-btn--variant-flat,
 .v-theme--smax-light .v-btn--variant-flat {
   border-radius: 7px !important;
   text-transform: none;
@@ -57,17 +74,23 @@ html, body {
 }
 
 /* Chips — pill */
+.v-theme--hsLight .v-chip,
+.v-theme--hsDark .v-chip,
 .v-theme--smax-light .v-chip {
   border-radius: 12px !important;
   font-weight: 500;
 }
 
 /* Data table — flat surface */
+.v-theme--hsLight .v-data-table,
+.v-theme--hsDark .v-data-table,
 .v-theme--smax-light .v-data-table { background: transparent !important; }
+.v-theme--hsLight .v-data-table .v-table__wrapper,
+.v-theme--hsDark .v-data-table .v-table__wrapper,
 .v-theme--smax-light .v-data-table .v-table__wrapper {
-  background: var(--smax-bg);
+  background: var(--surface, var(--smax-bg));
   border-radius: 7px;
-  border: 1px solid var(--smax-grey-200);
+  border: 1px solid var(--line, var(--smax-grey-200));
 }
 
 /* Status dot animation */

@@ -1,5 +1,5 @@
 <template>
-  <v-app class="smax-app">
+  <v-app :theme="vuetifyThemeName" class="smax-app">
     <!-- ════════ TOP NAV — HS Holding teal-navy shell (redesign 2026-06-05, đảo lock Variant A) ════════ -->
     <!-- Gradient teal-navy + monogram HS + wordmark · 7 tab + Báo cáo + Cài đặt · MDI line icon · active HS -->
     <header class="smax-topnav">
@@ -27,10 +27,12 @@
              open-on-hover → CLICK + v-model điều khiển. Hover race + click item bị
              chặn quyền làm overlay (z-index 2000) kẹt mở, phủ lên nav nuốt click.
              router.afterEach đóng hết menu. -->
-        <v-menu v-if="authStore.canAccess('engagement_score')" v-model="reportsMenu" :close-on-content-click="true">
+        <v-menu v-if="authStore.canAccess('engagement_score')" v-model="reportsMenu" :offset="6" :close-on-content-click="true">
           <template #activator="{ props: act }">
-            <button class="nav-tab" :class="{ active: isReportsActive }" v-bind="act">
-              <v-icon icon="mdi-chart-box-outline" size="16" class="ic-svg" />Báo cáo<span class="caret">▾</span>
+            <button type="button" class="nav-tab" :class="{ active: isReportsActive }" v-bind="act">
+              <v-icon icon="mdi-chart-box-outline" size="16" class="ic-svg" />
+              <span>Báo cáo</span>
+              <v-icon icon="mdi-chevron-down" size="14" class="caret-ic" />
             </button>
           </template>
           <!-- Module Báo cáo 7 màn (2026-06-17) — liệt kê trực tiếp cho dễ vào. -->
@@ -51,10 +53,12 @@
         </v-menu>
 
         <!-- Cài đặt dropdown -->
-        <v-menu v-model="settingsMenu" :close-on-content-click="true">
+        <v-menu v-model="settingsMenu" :offset="6" :close-on-content-click="true">
           <template #activator="{ props: act }">
-            <button class="nav-tab" :class="{ active: isSettingsActive }" v-bind="act">
-              <v-icon icon="mdi-cog-outline" size="16" class="ic-svg" />Cài đặt<span class="caret">▾</span>
+            <button type="button" class="nav-tab" :class="{ active: isSettingsActive }" v-bind="act">
+              <v-icon icon="mdi-cog-outline" size="16" class="ic-svg" />
+              <span>Cài đặt</span>
+              <v-icon icon="mdi-chevron-down" size="14" class="caret-ic" />
             </button>
           </template>
           <!-- Dropdown = LỐI TẮT (2026-06-10 CEO-review): 7 mục hay dùng, route mới
@@ -85,29 +89,47 @@
       <!-- Global search trigger -->
       <GlobalSearch class="topnav-search" />
 
-      <!-- Right icon buttons -->
-      <!-- 2026-06-13 (anh chốt): nút này trỏ về trang quản lý nick Zalo (trước trỏ /groups). -->
-      <RouterLink to="/settings/channels/zalo" class="icon-btn" title="Quản lý nick Zalo">
-        <v-icon size="18">mdi-cellphone-link</v-icon>
-      </RouterLink>
+      <div class="topnav-actions">
+        <!-- Chuyển giao diện Sáng / Tối -->
+        <button
+          type="button"
+          class="icon-btn theme-toggle-btn"
+          :title="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
+          :aria-label="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
+          @click="toggleTheme"
+        >
+          <v-icon size="18">{{ isDark ? 'mdi-weather-sunny' : 'mdi-weather-night' }}</v-icon>
+        </button>
 
-      <NotificationBell class="icon-btn-wrap" />
+        <!-- Quản lý nick Zalo -->
+        <RouterLink to="/settings/channels/zalo" class="icon-btn" title="Quản lý nick Zalo" aria-label="Quản lý nick Zalo">
+          <v-icon size="18">mdi-cellphone-link</v-icon>
+        </RouterLink>
 
-      <v-menu v-model="userMenu" :close-on-content-click="true">
-        <template #activator="{ props: act }">
-          <button class="user-avatar" v-bind="act" :title="authStore.user?.fullName || 'Tài khoản'">
-            <Avatar :src="authStore.user?.avatarUrl" :name="authStore.user?.fullName || 'U'" :size="32" :platform="null" />
-          </button>
-        </template>
-        <v-list density="compact" min-width="200">
-          <v-list-item :title="authStore.user?.fullName || ''" :subtitle="authStore.user?.email || ''" />
-          <v-divider />
-          <!-- 2026-06-13 (anh chốt): Hồ sơ trỏ về trang gom "Tài khoản của tôi". Bỏ nút Theme tối. -->
-          <v-list-item to="/settings/personal/profile" title="Hồ sơ" prepend-icon="mdi-account-circle-outline" />
-          <v-divider />
-          <v-list-item @click="logout" title="Đăng xuất" prepend-icon="mdi-logout" />
-        </v-list>
-      </v-menu>
+        <NotificationBell class="icon-btn-wrap" />
+
+        <v-menu v-model="userMenu" :offset="6" :close-on-content-click="true">
+          <template #activator="{ props: act }">
+            <button type="button" class="user-trigger" v-bind="act" :title="authStore.user?.fullName || 'Tài khoản'">
+              <Avatar :src="authStore.user?.avatarUrl" :name="authStore.user?.fullName || 'U'" :size="28" :platform="null" />
+              <span v-if="authStore.user?.fullName" class="user-short-name">{{ authStore.user.fullName.split(' ').pop() }}</span>
+              <v-icon size="14" class="user-caret">mdi-chevron-down</v-icon>
+            </button>
+          </template>
+          <v-list density="compact" min-width="210">
+            <v-list-item :title="authStore.user?.fullName || ''" :subtitle="authStore.user?.email || ''" />
+            <v-divider />
+            <v-list-item to="/settings/personal/profile" title="Hồ sơ" prepend-icon="mdi-account-circle-outline" />
+            <v-list-item
+              :title="isDark ? 'Giao diện sáng' : 'Giao diện tối'"
+              :prepend-icon="isDark ? 'mdi-weather-sunny' : 'mdi-weather-night'"
+              @click="toggleTheme"
+            />
+            <v-divider />
+            <v-list-item @click="logout" title="Đăng xuất" prepend-icon="mdi-logout" />
+          </v-list>
+        </v-menu>
+      </div>
     </header>
 
     <!-- Phase Internal Contact 2-method 2026-05-23 — banner persistent nếu sale chưa setup -->
@@ -138,8 +160,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from 'vue';
+import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import { useTheme } from 'vuetify';
+import { useAppTheme } from '@/composables/use-app-theme';
 import { useRoute, RouterLink } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { isExtension } from '@ee/edition';
@@ -155,6 +178,10 @@ import { eeTopNavShortcuts } from '@ee/nav';
 // LeadFloatingButton moved to ConversationFilterSidebar 2026-06-01
 // 2026-06-08: gỡ import api — banner "BỎ LỠ thông báo" đã tắt (checkInternalContactSetup no-op).
 const theme = useTheme();
+const { isDark, vuetifyThemeName, toggleTheme } = useAppTheme();
+watch(vuetifyThemeName, (name) => {
+  theme.change(name);
+}, { immediate: true });
 const route = useRoute();
 const authStore = useAuthStore();
 const router = useRouter();
@@ -245,11 +272,6 @@ function onLogoError() {
 }
 
 onMounted(() => {
-  // 2026-06-13 (anh chốt): app LUÔN theme sáng 'hsLight', bỏ chọn theme tối. Ép cứng +
-  // dọn giá trị 'legacy-dark'/'smax-light' cũ trong localStorage để user nào đang kẹt
-  // dark cũng về sáng.
-  theme.global.name.value = 'hsLight';
-  localStorage.setItem('theme', 'hsLight');
   void checkInternalContactSetup();
 
   fetchPublicBranding()
@@ -380,136 +402,192 @@ function logout() {
 }
 .ic-banner-dismiss:hover { color: #78350F; }
 
-/* HS Holding shell — teal-navy gradient nav (redesign 2026-06-05, đảo lock Variant A sáng) */
+/* Clean Chatwoot-aligned light top bar with HS Holding identity */
 .smax-topnav {
-  background: linear-gradient(180deg, var(--nav-grad-a, #0e445a) 0%, var(--nav-grad-b, #06222f) 100%);
-  color: rgba(255, 255, 255, 0.85);
-  height: 48px;
-  display: flex; align-items: center;
-  padding: 0 14px; gap: 4px;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+  height: 50px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  gap: 6px;
   flex-shrink: 0;
-  position: sticky; top: 0; z-index: 100;
-  box-shadow: 0 1px 0 rgba(255,255,255,.06), 0 2px 8px rgba(0,0,0,.18);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  border-bottom: 1px solid var(--line, #e7eaf0);
+  box-shadow: 0 1px 2px rgba(20, 26, 36, 0.03);
 }
 
-/* Brand lockup — monogram HS + wordmark "HS Holding / CRM" */
+/* Brand lockup — monogram HS + wordmark */
 .hs-brand {
-  display: flex; align-items: center; gap: 10px;
-  margin-right: 14px; flex: none; text-decoration: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-right: 10px;
+  flex: none;
+  text-decoration: none;
+  padding: 4px 6px 4px 2px;
+  border-radius: 8px;
+}
+.hs-brand:hover {
+  background: var(--surface-2, #f7f9fc);
 }
 .hs-bbox {
-  width: 34px; height: 34px; border-radius: 9px;
-  display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, #1786be 0%, #0b5880 100%);
-  box-shadow: inset 0 1px 1px rgba(255,255,255,.18), 0 1px 2px rgba(0,0,0,.25);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #0e445a 0%, #1786be 100%);
+  box-shadow: 0 1px 2px rgba(14, 68, 90, 0.22);
   flex: none;
 }
-.hs-bbox img { width: 24px; height: auto; display: block; filter: drop-shadow(0 1px 1px rgba(0,0,0,.3)); }
+.hs-bbox img { width: 20px; height: auto; display: block; }
 .hs-bwm { display: flex; flex-direction: column; line-height: 1.08; white-space: nowrap; }
-.hs-b1 { font-size: 13.5px; font-weight: 800; color: #fff; letter-spacing: .01em; }
-.hs-b2 { font-size: 9.5px; font-weight: 700; letter-spacing: .26em; color: var(--nav-accent, #5bb8e5); text-transform: uppercase; }
+.hs-b1 { font-size: 13px; font-weight: 750; color: var(--ink, #141a24); letter-spacing: -0.015em; }
+.hs-b2 { font-size: 9px; font-weight: 700; letter-spacing: 0.22em; color: var(--brand, #1786be); text-transform: uppercase; }
 
 .nav-tabs {
-  display: flex; align-items: center; gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   flex-wrap: nowrap;
   flex-shrink: 0;
 }
 .nav-tab {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 0 12px; border-radius: var(--r-sm, 8px);
-  cursor: pointer;
-  color: var(--shell-ink, #cfe2ec);
-  font-size: 13px; font-weight: 600;
-  background: transparent; border: none;
-  white-space: nowrap;
-  text-decoration: none;
-  height: 36px;
-  line-height: 1.2;
-  position: relative;
-}
-.nav-tab .ic-svg { color: var(--shell-ink-2, #7fa6b8); transition: color .14s; }
-.nav-tab .caret { font-size: 9px; opacity: 0.55; margin-left: -2px; }
-.nav-tab:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
-.nav-tab:hover .ic-svg { color: var(--shell-ink, #cfe2ec); }
-.nav-tab.active {
-  background: rgba(91, 184, 229, 0.16);
-  color: #fff;
-  font-weight: 700;
-  box-shadow: inset 0 -2px 0 var(--nav-accent, #5bb8e5);
-}
-.nav-tab.active .ic-svg { color: var(--nav-accent, #5bb8e5); }
-
-/* HD compact — chỉ kick in khi viewport < 1280 (rất hiếm với HD-first target) */
-@media (max-width: 1280px) {
-  .nav-tab { padding: 7px 9px; font-size: 12px; gap: 5px; }
-}
-@media (max-width: 1100px) {
-  .nav-tab { padding: 6px 7px; gap: 4px; }
-}
-
-.topnav-spacer { flex: 1; min-width: 0; }
-
-.topnav-search {
-  max-width: 240px;
-  flex-shrink: 1;
-}
-@media (max-width: 1500px) {
-  .topnav-search { max-width: 200px; }
-}
-@media (max-width: 1280px) {
-  .topnav-search { max-width: 160px; }
-}
-@media (max-width: 1100px) {
-  .topnav-search { display: none; }
-}
-.topnav-search :deep(.v-field) {
-  background: rgba(255, 255, 255, 0.08) !important;
-  color: white;
-  border-radius: 7px !important;
-}
-.topnav-search :deep(input) { color: white !important; }
-.topnav-search :deep(input::placeholder) { color: rgba(255, 255, 255, 0.5) !important; }
-
-.icon-btn,
-:deep(.icon-btn-wrap) > * {
-  width: 32px; height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
   border-radius: 7px;
   cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  color: rgba(255, 255, 255, 0.85);
-  position: relative;
-  font-size: 16px;
+  color: var(--ink-2, #475066);
+  font-size: 13px;
+  font-weight: 550;
+  background: transparent;
+  border: none;
+  white-space: nowrap;
   text-decoration: none;
-  background: transparent; border: none;
-  margin-left: 2px;
+  height: 32px;
+  line-height: 1;
+  position: relative;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
-.icon-btn:hover,
-:deep(.icon-btn-wrap) > *:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: white;
+.nav-tab .ic-svg { color: var(--ink-3, #6b7488); transition: color 0.14s ease; }
+.nav-tab .caret-ic { color: var(--ink-4, #97a0b3); margin-left: -2px; }
+.nav-tab:hover { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
+.nav-tab:hover .ic-svg { color: var(--ink-2, #475066); }
+.nav-tab.active {
+  background: var(--brand-soft, #e4f1f8);
+  color: var(--brand-700, #0b5880);
+  font-weight: 650;
+}
+.nav-tab.active .ic-svg { color: var(--brand, #1786be); }
+
+/* HD compact */
+@media (max-width: 1280px) {
+  .nav-tab { padding: 0 8px; font-size: 12.5px; gap: 5px; }
+}
+@media (max-width: 1100px) {
+  .nav-tab { padding: 0 7px; gap: 4px; }
 }
 
-.user-avatar {
-  width: 32px; height: 32px;
-  border-radius: 50%;
-  /* Module Cá nhân 2026-06-13 — bọc <Avatar/> (ảnh thật hoặc chữ cái gradient).
-     Bỏ background vàng cũ, để Avatar tự render; button chỉ là khung bấm mở menu. */
-  background: none; padding: 0;
-  border: none; cursor: pointer;
-  margin-left: 6px;
-  display: flex; align-items: center; justify-content: center;
+.topnav-spacer { flex: 1; min-width: 8px; }
+
+.topnav-search {
+  flex-shrink: 1;
+  margin-right: 4px;
 }
-.user-avatar :deep(.smax-av) { box-shadow: 0 0 0 2px rgba(255,255,255,.25); }
+@media (max-width: 1140px) {
+  .topnav-search { display: none; }
+}
+
+.topnav-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2, #475066);
+  text-decoration: none;
+  background: transparent;
+  border: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.icon-btn:hover {
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink, #141a24);
+}
+.icon-btn-wrap {
+  color: var(--ink-2, #475066);
+}
+
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 2px 8px 2px 4px;
+  margin-left: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface-2, #f7f9fc);
+  color: var(--ink, #141a24);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.user-trigger:hover {
+  background: var(--surface-3, #f1f4f9);
+  border-color: var(--ink-4, #97a0b3);
+}
+.user-short-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2, #475066);
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-caret {
+  color: var(--ink-4, #97a0b3);
+}
+@media (max-width: 1280px) {
+  .user-short-name { display: none; }
+  .user-trigger { padding: 2px 5px 2px 2px; }
+}
 
 .smax-main {
   background: var(--smax-grey-100);
 }
 .smax-main :deep(.v-main__wrap) { min-height: calc(100vh - var(--smax-topnav-h)); }
 
-/* Vuetify menus rendered from v-menu inherit theme automatically.
-   Force light surface in case parent has legacy-dark applied. */
+/* Vuetify menus rendered from v-menu follow active Light/Dark surface tokens. */
 :deep(.v-overlay__content > .v-list) {
-  background: var(--smax-bg);
-  color: var(--smax-text);
+  background: var(--surface, var(--smax-bg));
+  color: var(--ink, var(--smax-text));
+  border: 1px solid var(--line, #e7eaf0);
+}
+:global([data-theme="dark"]) .ic-banner {
+  background: linear-gradient(90deg, rgba(180, 83, 9, 0.25) 0%, rgba(217, 119, 6, 0.20) 100%);
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+:global([data-theme="dark"]) .ic-banner-text strong,
+:global([data-theme="dark"]) .ic-banner-sub,
+:global([data-theme="dark"]) .ic-banner-dismiss {
+  color: #fde68a;
 }
 </style>

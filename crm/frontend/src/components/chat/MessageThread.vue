@@ -1,6 +1,8 @@
 <template>
   <div
     class="message-thread"
+    role="region"
+    aria-label="Nội dung hội thoại"
     :class="{ 'drag-over': isDraggingFiles }"
     @dragenter="onDragEnter"
     @dragover="onDragOver"
@@ -9,8 +11,8 @@
   >
     <!-- Empty state -->
     <div v-if="!conversation" class="empty-state">
-      <v-icon icon="mdi-chat-outline" size="96" color="grey-lighten-2" />
-      <p class="text-h6 mt-4">Chọn cuộc trò chuyện</p>
+      <span class="empty-thread-icon"><v-icon icon="mdi-chat-outline" size="34" /></span>
+      <h2 class="empty-thread-title">Chọn cuộc trò chuyện</h2>
     </div>
 
     <template v-else>
@@ -34,7 +36,7 @@
           <Avatar
             :src="headerAvatarSrc"
             :name="headerName"
-            :size="46"
+            :size="38"
             :gender="contactGender"
             :is-group="conversation.threadType === 'group'"
             :gradient-seed="conversation.id"
@@ -300,6 +302,20 @@
           <!-- 2026-06-03 Anh chốt: ẩn Webhook button khỏi header (chưa cần).
                Function fireWebhook() + state webhookLoading vẫn giữ trong file
                để bật lại sau bằng cách un-comment block button trên. -->
+
+          <!-- Quick Contact Info Panel Toggle (Chatwoot-style) -->
+          <button
+            v-if="conversation.contact"
+            type="button"
+            class="icon-btn"
+            :class="{ on: showContactPanel }"
+            :title="showContactPanel ? 'Ẩn thông tin KH' : 'Hiện thông tin KH'"
+            :aria-label="showContactPanel ? 'Ẩn thông tin KH' : 'Hiện thông tin KH'"
+            :aria-pressed="showContactPanel"
+            @click="$emit('toggle-contact-panel')"
+          >
+            <PanelRightIcon :size="16" :stroke-width="2" />
+          </button>
 
           <!-- More dropdown: gộp Lịch sử / Tìm / Note -->
           <v-menu>
@@ -982,6 +998,7 @@ import {
   Flag as FlagIcon,
   Send as SendIcon,
   Download as DownloadIcon,
+  PanelRight as PanelRightIcon,
 } from 'lucide-vue-next';
 
 // Reaction detail popup state — anh chốt 2026-05-22: click reaction box → popup
@@ -2968,7 +2985,7 @@ watch(() => props.editingMessage?.id, async (id) => {
 .message-thread {
   display: flex; flex-direction: column;
   height: 100%;
-  background: var(--smax-grey-100);
+  background: var(--pilot-surface-muted, var(--smax-grey-100));
   overflow: hidden;
   position: relative;
 }
@@ -2987,8 +3004,9 @@ watch(() => props.editingMessage?.id, async (id) => {
   width: min(360px, calc(100% - 40px));
   padding: 18px 20px;
   border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.18);
+  background: var(--pilot-surface, var(--surface, #fff));
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  box-shadow: var(--sh-lg, 0 16px 38px rgba(15, 23, 42, 0.18));
   text-align: center;
 }
 .drop-title {
@@ -3029,12 +3047,12 @@ watch(() => props.editingMessage?.id, async (id) => {
 .msg-bubble-wrap.msg-privacy-locked.msg-wrap-self { justify-content: flex-end; }
 .msg-locked-placeholder {
   display: inline-flex; align-items: center; gap: 7px;
-  background: #F3F4F6; border: 1px dashed #D1D5DB; border-radius: 14px;
-  padding: 8px 14px; color: #9CA3AF; font-size: 13px; max-width: 70%;
+  background: var(--surface-3, #F3F4F6); border: 1px dashed var(--line, #D1D5DB); border-radius: 14px;
+  padding: 8px 14px; color: var(--ink-4, #9CA3AF); font-size: 13px; max-width: 70%;
 }
-.msg-locked-icon { font-size: 16px; color: #B45309; }
+.msg-locked-icon { font-size: 16px; color: var(--warning, #B45309); }
 .msg-locked-text { font-style: italic; }
-.msg-bubble-wrap.msg-privacy-locked:hover .msg-locked-placeholder { border-color: #B45309; color: #6B7280; }
+.msg-bubble-wrap.msg-privacy-locked:hover .msg-locked-placeholder { border-color: var(--warning, #B45309); color: var(--ink-3, #6B7280); }
 
 /* Blur CHỈ text/content/media bên trong bubble — KHÔNG blur .message-bubble (box) */
 .msg-privacy-blurred :deep(.text-content),
@@ -3104,7 +3122,7 @@ watch(() => props.editingMessage?.id, async (id) => {
 .editor-lock-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(15, 23, 42, 0.35);
   backdrop-filter: blur(2px);
   border-radius: 8px;
   display: flex;
@@ -3114,16 +3132,17 @@ watch(() => props.editingMessage?.id, async (id) => {
   z-index: 5;
 }
 .editor-lock-pill {
-  background: white;
-  color: #7a2000;
+  background: var(--surface, #fff);
+  color: var(--error, #7a2000);
   font-size: 12px;
   font-weight: 600;
   padding: 8px 18px;
   border-radius: 9999px;
-  border: 1px solid rgba(170, 45, 0, 0.3);
+  border: 1px solid rgba(240, 68, 56, 0.35);
   box-shadow: 0 2px 8px rgba(170, 45, 0, 0.15);
   white-space: nowrap;
 }
+:global([data-theme="dark"]) .editor-lock-pill { color: #fca5a5; }
 .editor-lock-overlay:hover .editor-lock-pill {
   background: #aa2d00;
   color: white;
@@ -3134,34 +3153,39 @@ watch(() => props.editingMessage?.id, async (id) => {
   display: flex; flex: 1;
   align-items: center; justify-content: center;
   flex-direction: column;
-  color: var(--smax-grey-700);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 24px;
+  color: var(--pilot-muted, var(--smax-grey-700));
 }
 
-/* ════════ Chat header (3-row layout — Anh chốt 2026-06-03) ════════
-   Row 1: Tên KH + Gender (ưu tiên, tên đọc rõ)
-   Row 2: Chips meta (Cùng-chăm + Giai đoạn + Phân loại)
-   Row 3: Nick + counts + Online — FULL-WIDTH lấn sang phải vùng actions
-   Actions absolute top-right để row 3 không bị nén. */
+.empty-thread-icon {
+  display: grid; place-items: center; width: 68px; height: 68px; border-radius: 20px;
+  color: var(--pilot-accent); background: color-mix(in srgb, var(--pilot-accent) 12%, var(--pilot-surface));
+  border: 1px solid var(--pilot-border);
+}
+.empty-thread-title { margin-top: 14px; font-weight: 650; font-size: 17px; color: var(--pilot-ink, var(--ink)); }
+
+/* ════════ Chat header (Chatwoot-style clean 2-row flex layout) ════════ */
 .chat-header {
   position: relative;
-  background: var(--smax-bg);
-  padding: 10px 17px;
-  border-bottom: 1px solid var(--smax-grey-200);
-  display: flex; align-items: flex-start; gap: 13px;
+  background: var(--pilot-surface, var(--smax-bg));
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--pilot-border, var(--smax-grey-200));
+  display: flex; align-items: center; gap: 11px;
   flex-shrink: 0;
 }
-.chat-header > .ch-avatar-wrap { align-self: center; }
+.chat-header > .ch-avatar-wrap { align-self: center; flex-shrink: 0; }
 .chat-header > .ch-actions {
-  position: absolute;
-  top: 8px;
-  right: 17px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  align-self: center;
 }
-/* Gom 2 dòng 2026-06-06 (Anh chốt):
-   Dòng 1 (.ch-row-1) = tên + gender + deal-stage, chừa chỗ phải cho actions cluster.
-   Dòng 2 (.ch-row-chips) = cùng-chăm + tag Zalo + nick + số tin + online — 1 hàng, wrap có kiểm soát. */
 .ch-row-1 {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding-right: 200px; /* chừa chỗ cho .ch-actions (friendship + ⋮ + ⓘ) */
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -3222,12 +3246,7 @@ watch(() => props.editingMessage?.id, async (id) => {
   .btn-action { padding: 5px 7px; }
 }
 
-/* Row 1: Tên KH + Gender icon — luôn 1 dòng */
-.ch-row-1 {
-  display: flex; align-items: center; gap: 8px;
-  min-width: 0;
-  flex-wrap: nowrap; overflow: hidden;
-}
+/* Row 1: Tên KH + Gender + Stage + Tag */
 .ch-row-1 .ch-gender-chip { flex-shrink: 0; }
 .ch-name {
   font-weight: 600; font-size: 16px;
@@ -3317,14 +3336,15 @@ watch(() => props.editingMessage?.id, async (id) => {
 .nick-switcher:hover .nick-caret { opacity: 1; }
 
 .nick-dd-panel {
-  background: #fff;
+  background: var(--pilot-surface, var(--surface, #fff));
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
   border-radius: 10px;
   min-width: 280px;
   max-width: 340px;
   max-height: 380px;
   overflow-y: auto;
   padding: 6px;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  box-shadow: var(--sh-lg, 0 8px 24px rgba(0,0,0,0.12));
 }
 .nick-dd-header {
   font-size: 11px; font-weight: 600;
@@ -3483,8 +3503,8 @@ watch(() => props.editingMessage?.id, async (id) => {
   align-items: center;
   padding: 1px 7px;
   border-radius: 9999px;
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--surface-3, #f3f4f6);
+  color: var(--ink-3, #6b7280);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.5;
@@ -3493,9 +3513,9 @@ watch(() => props.editingMessage?.id, async (id) => {
 
 /* M53 2026-05-30: virtual mode — bubble self border đứt nét */
 .chat-messages-area.is-virtual-mode :deep(.bubble.self) {
-  border: 1px dashed #94a3b8 !important;
-  background: #f3f4f6 !important;
-  color: #1f2937 !important;
+  border: 1px dashed var(--ink-4, #94a3b8) !important;
+  background: var(--surface-3, #f3f4f6) !important;
+  color: var(--ink, #1f2937) !important;
 }
 .chat-messages-area.is-virtual-mode :deep(.bubble.self::after) {
   content: '📝 nội bộ';
@@ -3591,16 +3611,16 @@ watch(() => props.editingMessage?.id, async (id) => {
 /* Secondary "Thu hồi" — neutral grey, không cảnh báo (rút lại action của chính mình).
    2026-06-23: giờ là popup xổ xuống (.fr-hover-pop) → thêm shadow toả xuống cho ra dáng dropdown. */
 .btn-cancel-invite {
-  background: #f8fafc;
-  color: #475569;
-  border-color: rgba(100, 116, 139, 0.30);
+  background: var(--surface-2, #f8fafc);
+  color: var(--ink-2, #475569);
+  border-color: var(--line, rgba(100, 116, 139, 0.30));
   font-weight: 500;
   box-shadow: 0 6px 12px -4px rgba(100, 116, 139, 0.22);
 }
 .btn-cancel-invite:hover:not(:disabled) {
-  background: rgba(100, 116, 139, 0.20);
-  border-color: rgba(100, 116, 139, 0.55);
-  color: #1e293b;
+  background: var(--surface-3, rgba(100, 116, 139, 0.20));
+  border-color: var(--ink-3, rgba(100, 116, 139, 0.55));
+  color: var(--ink, #1e293b);
 }
 /* Secondary "Từ chối" — đỏ nhạt, action destructive đối với KH */
 .btn-reject-invite {
@@ -3654,8 +3674,8 @@ watch(() => props.editingMessage?.id, async (id) => {
 }
 /* Màu riêng Huỷ KB (đỏ destructive) */
 .btn-remove-friend {
-  background: #fff5f5;
-  color: #b91c1c;
+  background: var(--error-soft, #fff5f5);
+  color: var(--error, #b91c1c);
   border-color: rgba(239, 68, 68, 0.4);
   font-weight: 500;
   /* Shadow chỉ tỏa XUỐNG DƯỚI (offset-y dương + spread âm) → KHÔNG lan lên đè row 1 */
@@ -3666,6 +3686,8 @@ watch(() => props.editingMessage?.id, async (id) => {
   border-color: rgba(239, 68, 68, 0.6);
   color: #991b1b;
 }
+:global([data-theme="dark"]) .btn-remove-friend,
+:global([data-theme="dark"]) .btn-reject-invite { color: #fca5a5; }
 .btn-action:disabled {
   opacity: 0.55;
   cursor: not-allowed;
@@ -3850,26 +3872,26 @@ watch(() => props.editingMessage?.id, async (id) => {
 }
 .album-actionbar .ab-count { font-size: 11.5px; color: var(--smax-grey-700); margin-right: auto; }
 .album-actionbar .ab-btn {
-  border: 1px solid #dddddd; background: #fff; color: #333840; border-radius: 6px;
+  border: 1px solid var(--pilot-border, var(--line, #dddddd)); background: var(--pilot-surface, var(--surface, #fff)); color: var(--pilot-ink-2, #333840); border-radius: 6px;
   padding: 4px 11px; font-size: 11.5px; cursor: pointer; font-weight: 500;
 }
-.album-actionbar .ab-btn.primary { background: #181d26; color: #fff; border-color: #181d26; }
+.album-actionbar .ab-btn.primary { background: var(--pilot-accent, #1786be); color: #fff; border-color: var(--pilot-accent, #1786be); }
 .album-actionbar .ab-btn.primary:disabled { opacity: .45; cursor: default; }
-.album-actionbar .ab-btn.ghost { border: none; color: var(--smax-grey-700); }
+.album-actionbar .ab-btn.ghost { border: none; color: var(--smax-grey-700); background: transparent; }
 .ctx-menu-overlay { position: fixed; inset: 0; z-index: 100; }
 .ctx-menu {
-  position: fixed; z-index: 101; background: #fff; border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(15,23,42,.18), 0 2px 6px rgba(15,23,42,.08);
-  border: 1px solid #e5e7eb; padding: 6px 0; animation: ctx-pop .12s ease-out;
+  position: fixed; z-index: 101; background: var(--pilot-surface, var(--surface, #fff)); border-radius: 10px;
+  box-shadow: var(--sh-lg, 0 10px 28px rgba(15,23,42,.18), 0 2px 6px rgba(15,23,42,.08));
+  border: 1px solid var(--pilot-border, var(--line, #e5e7eb)); padding: 6px 0; animation: ctx-pop .12s ease-out;
 }
 @keyframes ctx-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
 .album-ctx { min-width: 220px; }
 .album-ctx .ctx-item {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 14px;
-  font-size: 13.5px; color: #374151; background: transparent; border: 0; cursor: pointer;
+  font-size: 13.5px; color: var(--pilot-ink, #374151); background: transparent; border: 0; cursor: pointer;
   text-align: left;
 }
-.album-ctx .ctx-item:hover { background: #f3f4f6; }
+.album-ctx .ctx-item:hover { background: var(--pilot-surface-hover, #f3f4f6); }
 .album-ctx .ctx-ic { width: 18px; text-align: center; }
 .album-progress { font-size: 10px; padding: 5px 9px; opacity: 0.7; }
 .bubble-time {
@@ -3884,9 +3906,12 @@ watch(() => props.editingMessage?.id, async (id) => {
  * còn tối thiểu 55%. Editor max-height computed: container 45% - chrome (~110px)
  * cho tag bar + outer toolbar + send row + padding. Đảm bảo không che message list. */
 .input-area {
-  background: var(--smax-bg);
-  border-top: 1px solid var(--smax-grey-200);
-  padding: 7px 13px 9px;
+  background: var(--pilot-surface, var(--smax-bg));
+  border: 1px solid var(--pilot-border, var(--smax-grey-200));
+  border-radius: 12px;
+  margin: 0 14px 12px;
+  padding: 7px 12px 9px;
+  box-shadow: 0 1px 3px rgba(20, 26, 36, 0.04);
   flex-shrink: 0;
   flex-grow: 0;
   max-height: 45%;          /* Cap 45% chiều cao của .message-thread */
@@ -4076,10 +4101,11 @@ watch(() => props.editingMessage?.id, async (id) => {
   max-width: 320px;
   max-height: 480px;
   overflow-y: auto;
-  background: #fff;
+  background: var(--pilot-surface, var(--surface, #fff));
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
   padding: 6px 0;
   border-radius: 10px;
-  box-shadow: 0 6px 24px rgba(0,0,0,0.15);
+  box-shadow: var(--sh-lg, 0 6px 24px rgba(0,0,0,0.15));
 }
 .zlbl-loading,
 .zlbl-empty-state {
@@ -4167,4 +4193,127 @@ watch(() => props.editingMessage?.id, async (id) => {
 }
 .zlbl-manage:hover { background: var(--smax-grey-50); color: var(--smax-primary); }
 .manage-icon { font-size: 14px; }
+@media (max-width: 1199px) {
+  .chat-header { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .chat-header .ch-info { min-width: 200px; }
+  .chat-header .ch-row-1 { flex-wrap: wrap; row-gap: 4px; }
+  .chat-header .ch-name { max-width: 100%; }
+  .chat-header > .ch-actions { margin-left: auto; flex-wrap: wrap; }
+}
+@media (max-width: 767px) {
+  .message-thread {
+    height: auto;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  .chat-header {
+    flex-wrap: nowrap;
+    padding: 6px 10px;
+    gap: 8px;
+  }
+  .chat-header .ch-info {
+    min-width: 0;
+  }
+  .chat-header .ch-row-1 {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .chat-header .ch-name {
+    font-size: 14px;
+    max-width: 100%;
+  }
+  .chat-header .ch-row-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+  .chat-header .ch-row-chips::-webkit-scrollbar { display: none; }
+  .chat-header .ch-gender-chip .gender-label,
+  .chat-header .msg-counts .cnt-scope {
+    display: none;
+  }
+  .chat-header > .ch-avatar-wrap { transform: scale(0.88); transform-origin: left center; }
+  .chat-header > .ch-actions {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .messages { padding: 10px 10px; }
+  .msg-album-body { max-width: 82%; }
+  .input-area {
+    margin: 0 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-radius: 10px;
+    padding: 5px 8px 6px;
+  }
+  .input-toolbar-top {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-bottom: 4px;
+    padding: 0 0 4px;
+  }
+  .input-toolbar-top::-webkit-scrollbar { display: none; }
+  .input-row { gap: 6px; }
+  .nick-avatar-halo { width: 32px; height: 32px; }
+  .nick-avatar-btn { width: 26px; height: 26px; }
+  .emoji-trigger { width: 30px; height: 30px; }
+  .send-btn { width: 34px; height: 34px; }
+}
+
+/* Dark theme overrides for status banners, locked placeholders, and action chips */
+:global([data-theme="dark"]) .msg-locked-placeholder {
+  background: var(--surface-3, #22262e);
+  border-color: var(--line, #2a2f3a);
+  color: var(--ink-3, #94a3b8);
+}
+:global([data-theme="dark"]) .editor-lock-overlay {
+  background: rgba(17, 19, 23, 0.78);
+}
+:global([data-theme="dark"]) .editor-lock-pill {
+  background: var(--surface, #181b20);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+:global([data-theme="dark"]) .virtual-banner {
+  background: rgba(249, 115, 22, 0.14);
+  border-bottom-color: rgba(249, 115, 22, 0.3);
+  color: #fed7aa;
+}
+:global([data-theme="dark"]) .virtual-banner-sub { color: #fdba74; }
+:global([data-theme="dark"]) .archived-banner {
+  background: var(--surface-3, #22262e);
+  border-bottom-color: var(--line, #2a2f3a);
+  color: var(--ink-2, #cbd5e1);
+}
+:global([data-theme="dark"]) .archived-banner .virtual-banner-sub,
+:global([data-theme="dark"]) .nick-archived-chip {
+  background: var(--surface-3, #22262e);
+  color: var(--ink-3, #94a3b8);
+}
+:global([data-theme="dark"]) .chat-messages-area.is-virtual-mode :deep(.bubble.self) {
+  background: var(--surface-3, #22262e) !important;
+  color: var(--ink, #f1f5f9) !important;
+  border-color: var(--ink-4, #64748b) !important;
+}
+:global([data-theme="dark"]) .btn-cancel-invite {
+  background: var(--surface-3, #22262e);
+  color: var(--ink-2, #cbd5e1);
+  border-color: var(--line, #2a2f3a);
+}
+:global([data-theme="dark"]) .btn-cancel-invite:hover:not(:disabled) {
+  color: var(--ink, #f1f5f9);
+}
+:global([data-theme="dark"]) .btn-reject-invite,
+:global([data-theme="dark"]) .btn-remove-friend {
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.38);
+}
+:global([data-theme="dark"]) .btn-accept-friend {
+  background: rgba(245, 165, 36, 0.18);
+  color: #fcd34d;
+  border-color: rgba(245, 165, 36, 0.42);
+}
+:global([data-theme="dark"]) .btn-friend-already { color: #4ade80; }
+:global([data-theme="dark"]) .btn-pending { color: #fcd34d; }
 </style>

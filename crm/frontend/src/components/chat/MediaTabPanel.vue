@@ -450,9 +450,9 @@ onMounted(async () => {
 <style scoped>
 .mtp {
   display: flex; flex-direction: column; min-height: 0; height: 100%;
-  --at-action: #1786be; --at-action-soft: #e4f1f8; --at-ink: #141a24;
-  --at-body: #475066; --at-hint: #8b93a7; --at-hairline: #e7eaf0;
-  --at-canvas: #fff; --at-surface-soft: #f1f4f9; --mono: "Roboto Mono Variable", monospace;
+  --at-action: var(--brand, #1786be); --at-action-soft: var(--brand-soft, #e4f1f8); --at-ink: var(--ink, #141a24);
+  --at-body: var(--ink-2, #475066); --at-hint: var(--ink-4, #8b93a7); --at-hairline: var(--line, #e7eaf0);
+  --at-canvas: var(--surface, #fff); --at-surface-soft: var(--surface-3, #f1f4f9); --mono: "Roboto Mono Variable", monospace;
 }
 
 /* sub-tabs (kiểu .at-roletab) */
@@ -480,15 +480,15 @@ onMounted(async () => {
 .mtp-inp input { border: none; outline: none; font: inherit; font-size: 12px; flex: 1; min-width: 0; color: var(--at-ink); background: transparent; }
 /* Nút Sắp xếp: gọn, không xuống dòng, nhãn ngắn (Gửi nhiều/Gần nhất/Mới upload) */
 .mtp-sortbtn {
-  flex-shrink: 0; border: 1px solid var(--at-hairline); background: #fff; border-radius: 8px;
+  flex-shrink: 0; border: 1px solid var(--at-hairline); background: var(--at-canvas, #fff); border-radius: var(--ui-r-ctrl, 8px);
   padding: 6px 8px; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--at-body);
   white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; font-family: inherit;
 }
 .mtp-sortbtn:hover { border-color: var(--at-action); color: var(--at-action); }
 /* Nút Lọc: chỉ icon (vuông), tiết kiệm chỗ */
 .mtp-filtbtn {
-  flex-shrink: 0; width: 30px; height: 29px; border: 1px solid var(--at-hairline); background: #fff;
-  border-radius: 8px; cursor: pointer; color: var(--at-body); display: inline-flex;
+  flex-shrink: 0; width: 30px; height: 29px; border: 1px solid var(--at-hairline); background: var(--at-canvas, #fff);
+  border-radius: var(--ui-r-ctrl, 8px); cursor: pointer; color: var(--at-body); display: inline-flex;
   align-items: center; justify-content: center; font-family: inherit;
 }
 .mtp-filtbtn:hover { border-color: var(--at-action); color: var(--at-action); }
@@ -504,13 +504,13 @@ onMounted(async () => {
 .mtp-rdiv { flex-shrink: 0; width: 1px; height: 16px; background: var(--at-hairline); margin: 0 2px; }
 .mtp-seg { flex-shrink: 0; display: inline-flex; border: 1px solid var(--at-hairline); border-radius: 9999px; overflow: hidden; }
 .mtp-seg button {
-  border: none; background: #fff; font-family: inherit; font-size: 11px; padding: 4px 11px;
+  border: none; background: var(--at-canvas, #fff); font-family: inherit; font-size: 11px; padding: 4px 11px;
   cursor: pointer; color: var(--at-body); border-right: 1px solid var(--at-hairline); white-space: nowrap;
 }
 .mtp-seg button:last-child { border-right: none; }
 .mtp-seg button.on { background: var(--at-action-soft); color: var(--at-action); font-weight: 700; }
 .mtp-chip {
-  flex-shrink: 0; border: 1px solid var(--at-hairline); background: #fff; border-radius: 9999px;
+  flex-shrink: 0; border: 1px solid var(--at-hairline); background: var(--at-canvas, #fff); border-radius: 9999px;
   padding: 3px 10px; font-size: 11px; font-weight: 600; color: var(--at-body); cursor: pointer;
   white-space: nowrap; font-family: inherit;
 }
@@ -522,7 +522,7 @@ onMounted(async () => {
 /* Lọc sâu (Thời gian + Cỡ) */
 .mtp-filter { padding: 0 12px 8px; flex-shrink: 0; display: flex; flex-direction: column; gap: 7px; }
 .mtp-frow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.mtp-sel { border: 1px solid var(--at-hairline); border-radius: 6px; padding: 4px 8px; font-size: 11.5px; color: var(--at-ink); background: #fff; outline: none; font-family: inherit; }
+.mtp-sel { border: 1px solid var(--at-hairline); border-radius: 6px; padding: 4px 8px; font-size: 11.5px; color: var(--at-ink); background: var(--at-canvas, #fff); outline: none; font-family: inherit; }
 
 /* album bar */
 .mtp-album { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--at-ink);
@@ -541,7 +541,7 @@ onMounted(async () => {
 .mtp-body { flex: 1; overflow-y: auto; padding: 2px 12px 12px; }
 .mtp-empty { padding: 24px 12px; text-align: center; font-size: 12.5px; color: var(--at-hint); line-height: 1.5; }
 .mtp-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 0 2px; }
-.mtp-pg { border: 1px solid var(--at-line, #e3e6ea); background: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--at-ink, #141a24); }
+.mtp-pg { border: 1px solid var(--at-hairline, #e3e6ea); background: var(--at-canvas, #fff); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--at-ink, #141a24); }
 .mtp-pg:disabled { opacity: .4; cursor: default; }
 .mtp-pgnum { font-size: 11.5px; color: var(--at-hint, #8b93a7); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -549,13 +549,13 @@ onMounted(async () => {
 .mtp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
 .mtp-cell {
   position: relative; aspect-ratio: 1; border-radius: 9px; overflow: hidden; cursor: pointer;
-  border: 1.5px solid transparent; background: #e4e9f0; padding: 0;
+  border: 1.5px solid transparent; background: var(--surface-3, #e4e9f0); padding: 0;
 }
 .mtp-cell:hover { border-color: var(--at-action); }
 .mtp-cell:disabled { opacity: .6; }
 .mtp-cell.picked { border-color: var(--at-action); box-shadow: 0 0 0 2px var(--at-action-soft); }
 .mtp-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.mtp-ph { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #aab2c2; }
+.mtp-ph { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ink-4, #aab2c2); }
 .mtp-cname {
   position: absolute; left: 0; right: 0; bottom: 0; font-size: 9px; color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.72)); padding: 11px 5px 4px;
@@ -574,7 +574,7 @@ onMounted(async () => {
   background: var(--at-action); color: #fff; font-size: 11px; font-weight: 800; display: flex;
   align-items: center; justify-content: center; font-family: var(--mono);
 }
-.mtp-sending { position: absolute; inset: 0; background: rgba(255,255,255,.8); display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--at-ink); }
+.mtp-sending { position: absolute; inset: 0; background: var(--surface, rgba(255,255,255,.85)); opacity: 0.9; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--at-ink); }
 
 /* list tệp */
 .mtp-list { display: flex; flex-direction: column; }

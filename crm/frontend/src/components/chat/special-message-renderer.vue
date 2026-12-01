@@ -866,12 +866,12 @@ const linkDescription = computed<string>(() => {
 .profile-btn {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 5px 10px; border-radius: 6px;
-  border: 1px solid var(--smax-grey-300, #d1d5db);
-  background: white; color: var(--smax-text);
+  border: 1px solid var(--line, var(--smax-grey-300, #d1d5db));
+  background: var(--surface, #fff); color: var(--smax-text);
   font-size: 12px; font-weight: 500; cursor: pointer;
   transition: background 0.15s ease;
 }
-.profile-btn:hover { background: var(--smax-grey-100, #f3f4f6); }
+.profile-btn:hover { background: var(--surface-3, var(--smax-grey-100, #f3f4f6)); }
 .profile-btn.primary {
   border-color: var(--smax-primary, #2962ff);
   background: var(--smax-primary, #2962ff);
@@ -884,8 +884,8 @@ const linkDescription = computed<string>(() => {
   display: block;
   padding: 10px;
   border-radius: 10px;
-  background: white;
-  border: 1px solid var(--smax-grey-200, #e5e7eb);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, var(--smax-grey-200, #e5e7eb));
   max-width: 220px;
 }
 .qr-card-header {
@@ -1064,7 +1064,7 @@ const linkDescription = computed<string>(() => {
   padding: 5px 10px;
   border-radius: 6px;
   border: 1px solid var(--smax-primary, #2962ff);
-  background: white;
+  background: var(--surface, #fff);
   color: var(--smax-primary, #2962ff);
   font-size: 12px;
   font-weight: 600;
@@ -1264,10 +1264,10 @@ const linkDescription = computed<string>(() => {
   display: block;
   text-decoration: none;
   color: inherit;
-  border: 1px solid var(--smax-grey-200, #e0e0e0);
+  border: 1px solid var(--line, var(--smax-grey-200, #e0e0e0));
   border-radius: 12px;
   overflow: hidden;
-  background: white;
+  background: var(--surface, #fff);
   max-width: 220px;
   transition: box-shadow 0.15s ease;
 }
@@ -1276,20 +1276,20 @@ const linkDescription = computed<string>(() => {
   display: block;
   width: 100%;
   height: auto;
-  background: #f5f5f5;
+  background: var(--surface-3, #f5f5f5);
 }
 .qr-fallback {
   padding: 40px;
   text-align: center;
-  background: #f5f5f5;
+  background: var(--surface-3, #f5f5f5);
 }
 .qr-label {
   padding: 8px 10px;
   font-size: 12px;
   color: var(--smax-grey-700);
   display: flex; align-items: center;
-  background: rgba(0,0,0,0.02);
-  border-top: 1px solid var(--smax-grey-200);
+  background: var(--surface-2, rgba(0,0,0,0.02));
+  border-top: 1px solid var(--line, var(--smax-grey-200));
 }
 
 /* Link preview card */
@@ -1297,10 +1297,10 @@ const linkDescription = computed<string>(() => {
   display: flex;
   text-decoration: none;
   color: inherit;
-  border: 1px solid var(--smax-grey-200, #e0e0e0);
+  border: 1px solid var(--line, var(--smax-grey-200, #e0e0e0));
   border-radius: 12px;
   overflow: hidden;
-  background: white;
+  background: var(--surface, #fff);
   max-width: 320px;
   transition: box-shadow 0.15s ease;
 }
@@ -1310,7 +1310,7 @@ const linkDescription = computed<string>(() => {
   height: 80px;
   flex-shrink: 0;
   object-fit: cover;
-  background: #e9eef3;
+  background: var(--surface-3, #e9eef3);
 }
 .link-meta {
   padding: 8px 10px;

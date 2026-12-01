@@ -161,16 +161,19 @@ watch(open, watchOpen);
 
 .sticker-picker {
   width: 340px;
-  background: white;
-  border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-card, 12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   padding: 8px;
 }
 .sp-search {
   display: flex;
   align-items: center;
-  background: #f5f5f5;
-  border-radius: 8px;
+  background: var(--surface-3, #f5f5f5);
+  border: 1px solid var(--line-2, transparent);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 4px 8px;
   margin-bottom: 6px;
 }
@@ -178,6 +181,7 @@ watch(open, watchOpen);
   flex: 1;
   border: 0;
   background: transparent;
+  color: var(--ink, #141a24);
   outline: none;
   font-size: 12px;
 }
@@ -186,7 +190,7 @@ watch(open, watchOpen);
   border: 0;
   cursor: pointer;
   font-size: 16px;
-  color: #757575;
+  color: var(--ink-3, #757575);
   line-height: 1;
   padding: 0 4px;
 }
@@ -199,17 +203,18 @@ watch(open, watchOpen);
 .sp-chip {
   font-size: 11px;
   padding: 2px 8px;
-  background: #f0f0f0;
+  background: var(--surface-3, #f0f0f0);
+  color: var(--ink-2, #374151);
   border: 1px solid transparent;
   border-radius: 12px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.sp-chip:hover { background: #e3f2fd; }
+.sp-chip:hover { background: var(--brand-soft, #e3f2fd); color: var(--brand, #1385bd); }
 .sp-chip.active {
-  background: var(--smax-primary, #2962ff);
+  background: var(--brand, #1385bd);
   color: white;
-  border-color: var(--smax-primary, #2962ff);
+  border-color: var(--brand, #1385bd);
 }
 .sp-grid {
   display: grid;
@@ -220,9 +225,9 @@ watch(open, watchOpen);
   padding-right: 4px;
 }
 .sp-item {
-  background: #fafafa;
-  border: 1px solid #eee;
-  border-radius: 8px;
+  background: var(--surface-2, #fafafa);
+  border: 1px solid var(--line, #eee);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 4px;
   cursor: pointer;
   width: 100%;
@@ -231,8 +236,8 @@ watch(open, watchOpen);
   transition: all 0.15s ease;
 }
 .sp-item:hover {
-  background: #e3f2fd;
-  border-color: var(--smax-primary, #2962ff);
+  background: var(--brand-soft, #e3f2fd);
+  border-color: var(--brand, #1385bd);
   transform: scale(1.05);
 }
 .sp-item img {

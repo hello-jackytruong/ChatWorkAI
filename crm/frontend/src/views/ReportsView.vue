@@ -1,69 +1,72 @@
 <template>
-  <div>
-    <div class="d-flex align-center mb-4 flex-wrap gap-2">
-      <h1 class="text-h4">Báo cáo</h1>
-      <v-spacer />
-      <v-text-field
-        v-model="dateFrom"
-        label="Từ ngày"
-        type="date"
-        density="compact"
-        variant="outlined"
-        style="max-width: 180px;"
-        class="mr-2"
-        hide-details
-      />
-      <v-text-field
-        v-model="dateTo"
-        label="Đến ngày"
-        type="date"
-        density="compact"
-        variant="outlined"
-        style="max-width: 180px;"
-        class="mr-2"
-        hide-details
-      />
-      <v-btn color="primary" prepend-icon="mdi-refresh" :loading="loading" @click="fetchReport">Xem</v-btn>
-      <v-btn color="success" prepend-icon="mdi-file-excel" class="ml-2" :loading="exporting" @click="exportExcel">Xuất Excel</v-btn>
+  <div class="pilot-page">
+    <PilotPageHeader title="Báo cáo" icon="mdi-chart-box-outline" bar>
+      <template #actions>
+        <v-text-field
+          v-model="dateFrom"
+          label="Từ ngày"
+          type="date"
+          density="compact"
+          variant="outlined"
+          class="rv-date"
+          hide-details
+        />
+        <v-text-field
+          v-model="dateTo"
+          label="Đến ngày"
+          type="date"
+          density="compact"
+          variant="outlined"
+          class="rv-date"
+          hide-details
+        />
+        <v-btn color="primary" prepend-icon="mdi-refresh" :loading="loading" @click="fetchReport">Xem</v-btn>
+        <v-btn color="success" prepend-icon="mdi-file-excel" :loading="exporting" @click="exportExcel">Xuất Excel</v-btn>
+      </template>
+    </PilotPageHeader>
+
+    <div class="pilot-scroll-body">
+      <v-tabs v-model="tab" class="mb-4 rv-tabs" color="primary">
+        <v-tab value="messages">Tin nhắn</v-tab>
+        <v-tab value="contacts">Khách hàng</v-tab>
+        <v-tab value="appointments">Lịch hẹn</v-tab>
+      </v-tabs>
+
+      <div class="pilot-table-wrap">
+        <v-window v-model="tab">
+          <v-window-item value="messages">
+            <v-data-table
+              :headers="msgHeaders"
+              :items="msgData"
+              :loading="loading"
+              no-data-text="Không có dữ liệu"
+            />
+          </v-window-item>
+          <v-window-item value="contacts">
+            <v-data-table
+              :headers="contactHeaders"
+              :items="contactData"
+              :loading="loading"
+              no-data-text="Không có dữ liệu"
+            />
+          </v-window-item>
+          <v-window-item value="appointments">
+            <v-data-table
+              :headers="aptHeaders"
+              :items="aptData"
+              :loading="loading"
+              no-data-text="Không có dữ liệu"
+            />
+          </v-window-item>
+        </v-window>
+      </div>
     </div>
-
-    <v-tabs v-model="tab" class="mb-4">
-      <v-tab value="messages">Tin nhắn</v-tab>
-      <v-tab value="contacts">Khách hàng</v-tab>
-      <v-tab value="appointments">Lịch hẹn</v-tab>
-    </v-tabs>
-
-    <v-window v-model="tab">
-      <v-window-item value="messages">
-        <v-data-table
-          :headers="msgHeaders"
-          :items="msgData"
-          :loading="loading"
-          no-data-text="Không có dữ liệu"
-        />
-      </v-window-item>
-      <v-window-item value="contacts">
-        <v-data-table
-          :headers="contactHeaders"
-          :items="contactData"
-          :loading="loading"
-          no-data-text="Không có dữ liệu"
-        />
-      </v-window-item>
-      <v-window-item value="appointments">
-        <v-data-table
-          :headers="aptHeaders"
-          :items="aptData"
-          :loading="loading"
-          no-data-text="Không có dữ liệu"
-        />
-      </v-window-item>
-    </v-window>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import { api } from '@/api';
 
 // Date defaults: last 30 days
@@ -166,3 +169,10 @@ watch(tab, () => fetchReport());
 // Initial load
 fetchReport();
 </script>
+
+<style scoped>
+.rv-date { width: 152px; min-width: 136px; }
+@media (max-width: 767px) {
+  .rv-date { flex: 1 1 calc(50% - 6px); width: auto; min-width: 120px; }
+}
+</style>

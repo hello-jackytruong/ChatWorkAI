@@ -227,10 +227,10 @@ onMounted(async () => {
 <style scoped>
 .mr-overlay { position: fixed; inset: 0; z-index: 140; background: rgba(15,23,42,.42); display: flex; align-items: center; justify-content: center; }
 .mr-box {
-  /* Theme Atlas v2 chuẩn (khớp MediaTabPanel/màn chat HS Holding). */
-  --ink:#141a24; --body:#475066; --muted:#8b93a7; --hairline:#e7eaf0; --canvas:#fff;
-  --soft:#f1f4f9; --action:#1786be; --action-soft:#e4f1f8; --coral:#aa2d00;
-  width: 460px; max-width: 94vw; max-height: 88vh; background: var(--canvas); border-radius: 12px;
+  /* Theme Atlas v2 chuẩn (hỗ trợ Light & Dark theme). */
+  --ink: var(--ink, #141a24); --body: var(--ink-2, #475066); --muted: var(--ink-3, #8b93a7); --hairline: var(--line, #e7eaf0); --canvas: var(--surface, #fff);
+  --soft: var(--surface-2, #f1f4f9); --action: var(--brand, #1786be); --action-soft: var(--brand-soft, #e4f1f8); --coral: var(--error, #aa2d00);
+  width: 460px; max-width: 94vw; max-height: 88vh; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--ui-r-modal, 14px);
   box-shadow: 0 18px 56px rgba(15,23,42,.28); display: flex; flex-direction: column; overflow: hidden;
 }
 .mr-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--hairline); }

@@ -649,11 +649,9 @@ function onOutsideClick(e: MouseEvent) {
 
 <style scoped>
 .dh-v4 {
-  max-width: 1366px;
-  margin: 0 auto;
-  /* App khoá cuộn cấp trang (main.css overflow:hidden) → dashboard PHẢI tự cuộn,
-     không thì nội dung tràn không kéo xuống được (anh báo 2026-06-17). */
-  height: calc(100vh - var(--smax-topnav-h, 48px));
+  width: 100%;
+  /* App khoá cuộn cấp trang (main.css overflow:hidden) → dashboard PHẢI tự cuộn */
+  height: calc(100vh - var(--smax-topnav-h, 50px));
   overflow-y: auto;
   padding-bottom: 32px;
   /* Score line màu theo 3 hệ điểm */
@@ -668,16 +666,30 @@ function onOutsideClick(e: MouseEvent) {
 .dh-pdd {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
   width: 260px; max-height: 360px; overflow-y: auto;
-  background: #fff; border: 1px solid var(--at-hairline, #e2e8f0);
-  border-radius: 9px; box-shadow: 0 8px 28px rgba(15,23,42,0.16); padding: 6px;
+  background: var(--surface, #fff); border: 1px solid var(--at-hairline, #e2e8f0);
+  color: var(--ink, #141a24);
+  border-radius: 9px; box-shadow: var(--sh-lg, 0 8px 28px rgba(15,23,42,0.16)); padding: 6px;
 }
 .dh-pdd-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--at-hairline, #eef2f6); margin-bottom: 4px; color: var(--at-hint, #97a0b3); }
-.dh-pdd-search input { border: 0; outline: 0; flex: 1; font-size: 12.5px; font-family: inherit; }
+.dh-pdd-search input { border: 0; outline: 0; flex: 1; font-size: 12.5px; font-family: inherit; background: transparent; color: var(--ink, #141a24); }
 .dh-pdd-group { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--at-hint, #94a3b8); padding: 6px 8px 2px; letter-spacing: 0.3px; }
 .dh-pdd-item { padding: 6px 8px; font-size: 12.5px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
 .dh-pdd-item:hover { background: var(--at-surface-soft, #f8fafc); }
 .dh-pdd-item.active { background: var(--at-action-soft, #e4f1f8); color: var(--at-action, #1786be); font-weight: 600; }
 .dh-pdd-dept { font-size: 10.5px; color: var(--at-hint, #94a3b8); }
+
+@media (max-width: 767px) {
+  .dh-v4 {
+    height: auto;
+    overflow: visible;
+    padding-bottom: 12px;
+  }
+  .dh-pdd {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 24px);
+  }
+}
 
 /* ── Thẻ "Cần rep gấp" nâng cấp: avatar thật + preview tin + trạng thái KH ── */
 .at-urgent-row {

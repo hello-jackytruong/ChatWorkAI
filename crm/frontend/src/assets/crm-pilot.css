@@ -1,0 +1,334 @@
+/* Standardized UI/UX tokens & primitives (Chatwoot-inspired, HS Holding palette).
+   Used initially by Chat, Contacts, and OrgProfile to establish an app-wide standard. */
+.crm-pilot {
+  --pilot-accent: var(--brand, #1786be);
+  --pilot-accent-hover: var(--brand-600, #0f6fa0);
+  --pilot-accent-deep: var(--brand-700, #0b5880);
+  --pilot-accent-soft: var(--brand-soft, #e4f1f8);
+  --pilot-accent-softer: var(--brand-softer, #f2f8fc);
+  --pilot-border: var(--line, #e7eaf0);
+  --pilot-border-subtle: var(--line-2, #eef1f6);
+  --pilot-surface: var(--surface, #ffffff);
+  --pilot-surface-muted: var(--surface-2, #f7f9fc);
+  --pilot-surface-hover: var(--surface-3, #f1f4f9);
+  --pilot-ink: var(--ink, #141a24);
+  --pilot-ink-2: var(--ink-2, #475066);
+  --pilot-muted: var(--ink-3, #6b7488);
+  --pilot-subtle: var(--ink-4, #97a0b3);
+  --ui-h-ctrl: 34px;
+  --ui-h-sm: 30px;
+  --ui-r-ctrl: 8px;
+  --ui-r-card: 12px;
+  --ui-r-modal: 14px;
+  --ui-pad-bar: 10px 20px;
+  --ui-pad-page: 16px 20px;
+  font-family: 'Plus Jakarta Sans Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+@media (max-width: 767px) {
+  .crm-pilot {
+    --ui-pad-bar: 10px 12px;
+    --ui-pad-page: 12px 12px;
+  }
+}
+#app:has(.crm-pilot) { min-width: 0; }
+/* Keyboard focus indicator only for buttons/links — never double-outline custom-styled inputs */
+.crm-pilot :is(button, a, [role="button"]):focus-visible {
+  outline: 2px solid var(--pilot-accent);
+  outline-offset: 1px;
+}
+.crm-pilot :is(input, select, textarea):focus-visible {
+  outline: none;
+}
+
+/* Shared Chatwoot-style icon button & underline tab primitives */
+.crm-pilot .cw-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pilot-muted);
+  cursor: pointer;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.crm-pilot .cw-icon-btn:hover {
+  background: var(--pilot-surface-hover);
+  color: var(--pilot-ink);
+}
+.crm-pilot .cw-icon-btn.active {
+  background: var(--pilot-accent-soft);
+  color: var(--pilot-accent-deep);
+  border-color: color-mix(in srgb, var(--pilot-accent) 28%, transparent);
+}
+.crm-pilot .cw-icon-btn .cw-dot-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--pilot-accent);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  border: 1.5px solid var(--pilot-surface);
+}
+
+@media (min-width: 768px) and (max-width: 1199px) {
+  .crm-pilot .smax-topnav .nav-tabs { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .crm-pilot .nav-tabs .nav-tab { flex: none; padding-inline: 8px; }
+}
+
+/* Dark theme polarity refinements inside .crm-pilot */
+:root[data-theme="dark"] .crm-pilot .cw-icon-btn.active {
+  color: var(--brand-700, #7dd3fc);
+  border-color: color-mix(in srgb, var(--pilot-accent) 42%, transparent);
+}
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.alert.active {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.alert.active .count { color: #fca5a5; }
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.warning.active {
+  background: rgba(245, 165, 36, 0.18);
+  border-color: rgba(245, 165, 36, 0.45);
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.warning.active .count { color: #fcd34d; }
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.danger.active {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.danger.active .count { color: #fca5a5; }
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.success.active {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+:root[data-theme="dark"] .crm-pilot .cfb-pills-row .pill.success.active .count { color: #86efac; }
+
+/* ════════ Unified Vuetify Menu, Dropdown & Dialog Standard (Chatwoot + HS) ════════ */
+.v-overlay__content > .v-list {
+  background: var(--surface, #ffffff) !important;
+  color: var(--ink, #141a24) !important;
+  border: 1px solid var(--line, #e7eaf0) !important;
+  border-radius: 10px !important;
+  padding: 5px !important;
+  box-shadow: var(--sh-lg, 0 12px 32px rgba(20, 26, 36, 0.14)) !important;
+}
+.v-overlay__content > .v-list .v-list-subheader {
+  min-height: 26px !important;
+  padding-inline: 10px !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  color: var(--ink-3, #6b7488) !important;
+}
+.v-overlay__content > .v-list .v-list-item {
+  min-height: 34px !important;
+  padding-inline: 10px !important;
+  border-radius: 7px !important;
+  margin-bottom: 2px;
+  gap: 0 !important;
+  color: var(--ink, #141a24);
+}
+.v-overlay__content > .v-list .v-list-item:last-child {
+  margin-bottom: 0;
+}
+.v-overlay__content > .v-list .v-list-item--active {
+  background: var(--brand-soft, #e4f1f8) !important;
+  color: var(--brand, #1786be) !important;
+}
+.v-overlay__content > .v-list .v-list-item--active .v-list-item-title {
+  font-weight: 600 !important;
+}
+.v-overlay__content > .v-list .v-list-item > .v-list-item__overlay {
+  opacity: 0 !important;
+}
+.v-select__content > .v-list,
+.v-autocomplete__content > .v-list {
+  margin-top: 4px;
+}
+
+/* ════════ Unified Vuetify Field & Select Standard (34px height, 8px radius, crisp single outline) ════════ */
+.crm-pilot .v-field--variant-outlined {
+  --v-field-border-width: 1px;
+  --v-field-border-opacity: 1;
+  border-radius: var(--ui-r-ctrl, 8px) !important;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+}
+.crm-pilot .v-field--variant-outlined .v-field__outline {
+  color: var(--line, #e7eaf0);
+  --v-field-border-opacity: 1;
+}
+.crm-pilot .v-field--variant-outlined:hover .v-field__outline {
+  color: var(--ink-4, #97a0b3);
+}
+.crm-pilot .v-field--variant-outlined.v-field--focused .v-field__outline {
+  color: var(--brand, #1786be);
+  --v-field-border-width: 1.5px;
+}
+.crm-pilot .v-field--variant-outlined .v-field__outline__start {
+  border-radius: var(--ui-r-ctrl, 8px) 0 0 var(--ui-r-ctrl, 8px) !important;
+}
+.crm-pilot .v-field--variant-outlined .v-field__outline__end {
+  border-radius: 0 var(--ui-r-ctrl, 8px) var(--ui-r-ctrl, 8px) 0 !important;
+}
+.crm-pilot .v-input--density-compact .v-field:not(.v-textarea .v-field) {
+  --v-input-control-height: var(--ui-h-ctrl, 34px);
+  --v-field-padding-top: 4px;
+  --v-field-padding-bottom: 4px;
+  min-height: var(--ui-h-ctrl, 34px);
+}
+.crm-pilot .v-input--density-compact .v-field:not(.v-textarea .v-field) .v-field__input {
+  min-height: var(--ui-h-ctrl, 34px);
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+  align-items: center;
+}
+.crm-pilot .v-field--variant-outlined .v-label.v-field-label--floating {
+  background: var(--surface, #ffffff);
+  padding-inline: 4px;
+  font-size: 11px !important;
+  font-weight: 600;
+  color: var(--ink-3, #6b7488);
+}
+.crm-pilot .v-field--variant-outlined.v-field--focused .v-label.v-field-label--floating {
+  color: var(--brand, #1786be);
+}
+.crm-pilot .v-select .v-field__append-inner > .v-icon,
+.crm-pilot .v-autocomplete .v-field__append-inner > .v-icon {
+  font-size: 18px;
+  color: var(--ink-3, #6b7488);
+}
+:root[data-theme="dark"] .crm-pilot select {
+  color-scheme: dark;
+}
+.v-overlay__content > .v-list .v-list-item__spacer {
+  width: 10px !important;
+}
+.v-overlay__content > .v-list .v-list-item__prepend > .v-icon {
+  margin-inline-end: 10px !important;
+  font-size: 18px !important;
+  opacity: 0.86;
+}
+.v-overlay__content > .v-list .v-list-item-title {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.35 !important;
+}
+.v-overlay__content > .v-list .v-list-item-subtitle {
+  font-size: 11.5px !important;
+  color: var(--ink-3, #6b7488) !important;
+}
+.v-overlay__content > .v-list .v-divider {
+  margin: 4px 2px !important;
+  border-color: var(--line-2, #eef1f6) !important;
+  opacity: 1 !important;
+}
+
+.v-dialog > .v-overlay__content {
+  max-width: calc(100vw - 24px) !important;
+}
+.v-dialog > .v-overlay__content > .v-card {
+  background: var(--surface, #ffffff) !important;
+  color: var(--ink, #141a24) !important;
+  border: 1px solid var(--line, #e7eaf0) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--sh-pop, 0 16px 48px rgba(20, 26, 36, 0.16)) !important;
+}
+
+/* ════════ Standard Page Frame Primitives (Reusable Skeleton for All CRM Views) ════════ */
+.crm-pilot .pilot-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--smax-topnav-h, 50px));
+  min-height: 0;
+  background: var(--pilot-surface-muted, var(--surface-2, #f7f9fc));
+  color: var(--pilot-ink, var(--ink, #141a24));
+  overflow: hidden;
+}
+@media (max-width: 767px) {
+  .crm-pilot .pilot-page {
+    height: auto;
+    min-height: calc(100dvh - 48px - 56px - env(safe-area-inset-bottom, 0px));
+    overflow: visible;
+  }
+}
+.crm-pilot .pilot-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+}
+@media (max-width: 767px) {
+  .crm-pilot .pilot-scroll-body {
+    overflow: visible;
+    padding: 12px 12px 24px;
+  }
+}
+.crm-pilot .pilot-card {
+  background: var(--pilot-surface, var(--surface, #ffffff));
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  border-radius: 12px;
+  box-shadow: var(--sh-xs, 0 1px 2px rgba(20, 26, 36, 0.04));
+}
+.crm-pilot .pilot-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--pilot-surface, var(--surface, #ffffff));
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  border-radius: var(--ui-r-card, 12px);
+}
+.crm-pilot .pilot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 13px;
+  border-radius: var(--ui-r-ctrl, 8px);
+  border: 1px solid var(--pilot-border, var(--line, #e7eaf0));
+  background: var(--pilot-surface, var(--surface, #ffffff));
+  color: var(--pilot-ink-2, var(--ink-2, #475066));
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.crm-pilot .pilot-btn:hover:not(:disabled) {
+  background: var(--pilot-surface-hover, var(--surface-3, #f1f4f9));
+  color: var(--pilot-ink, var(--ink, #141a24));
+}
+.crm-pilot .pilot-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.crm-pilot .pilot-btn--primary {
+  background: var(--pilot-accent, var(--brand, #1786be));
+  border-color: var(--pilot-accent, var(--brand, #1786be));
+  color: #ffffff;
+}
+.crm-pilot .pilot-btn--primary:hover:not(:disabled) {
+  background: var(--pilot-accent-hover, var(--brand-600, #0f6fa0));
+  border-color: var(--pilot-accent-hover, var(--brand-600, #0f6fa0));
+  color: #ffffff;
+}
+.crm-pilot .pilot-btn--soft {
+  background: var(--pilot-accent-soft, var(--brand-soft, #e4f1f8));
+  border-color: color-mix(in srgb, var(--pilot-accent, #1786be) 32%, transparent);
+  color: var(--pilot-accent-deep, var(--brand-700, #0b5880));
+}

@@ -1,22 +1,33 @@
 <template>
-  <div style="width: 280px;">
-    <v-text-field
-      v-model="query"
-      placeholder="Tìm kiếm..."
-      prepend-inner-icon="mdi-magnify"
-      variant="solo-filled"
-      density="compact"
-      hide-details
-      rounded="xl"
-      clearable
-      @update:model-value="debouncedSearch"
-    />
+  <div class="gs-wrap" :class="{ focused: isFocused || !!query }">
+    <div class="gs-field">
+      <v-icon size="15" class="gs-icon">mdi-magnify</v-icon>
+      <input
+        v-model="query"
+        type="search"
+        class="gs-input"
+        placeholder="Tìm nhanh..."
+        aria-label="Tìm kiếm toàn hệ thống"
+        @focus="isFocused = true"
+        @blur="isFocused = false"
+        @input="debouncedSearch(query)"
+      />
+      <button
+        v-if="query"
+        type="button"
+        class="gs-clear"
+        aria-label="Xóa tìm kiếm"
+        @click="query = ''; showResults = false"
+      >
+        <v-icon size="14">mdi-close</v-icon>
+      </button>
+    </div>
     <v-menu
       v-model="showResults"
       activator="parent"
       :close-on-content-click="true"
       max-width="380"
-      offset-y
+      offset="6"
     >
       <v-card v-if="hasResults" style="max-height: 400px; overflow-y: auto;">
         <!-- Contacts -->
@@ -115,6 +126,7 @@ interface SearchResults {
 const query = ref('');
 const loading = ref(false);
 const showResults = ref(false);
+const isFocused = ref(false);
 const results = ref<SearchResults>({ contacts: [], messages: [], appointments: [] });
 const router = useRouter();
 
@@ -160,3 +172,71 @@ function formatDate(d: string): string {
   return `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}`;
 }
 </script>
+
+<style scoped>
+.gs-wrap {
+  width: 204px;
+  transition: width 0.16s ease;
+}
+.gs-wrap.focused {
+  width: 244px;
+}
+.gs-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  background: var(--surface-2, #f7f9fc);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: 8px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+.gs-wrap.focused .gs-field {
+  background: var(--surface, #ffffff);
+  border-color: var(--brand, #1786be);
+  box-shadow: 0 0 0 3px var(--brand-soft, #e4f1f8);
+}
+.gs-icon {
+  color: var(--ink-4, #97a0b3);
+  flex-shrink: 0;
+}
+.gs-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--ink, #141a24);
+  font-family: inherit;
+}
+.gs-input:focus,
+.gs-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.gs-input::placeholder {
+  color: var(--ink-4, #97a0b3);
+}
+.gs-input::-webkit-search-cancel-button {
+  display: none;
+}
+.gs-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3, #6b7488);
+  cursor: pointer;
+}
+.gs-clear:hover {
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink, #141a24);
+}
+</style>

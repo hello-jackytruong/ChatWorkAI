@@ -1,20 +1,27 @@
 <template>
-  <v-app>
+  <v-app :theme="vuetifyThemeName">
     <OfflineIndicator />
 
-    <!-- Slim mobile app bar -->
-    <v-app-bar density="compact" flat>
+    <!-- Slim mobile app bar (HS Holding / Chatwoot unified shell) -->
+    <v-app-bar density="compact" flat class="mobile-app-bar is-hs-shell">
       <div class="d-flex align-center ml-3" style="gap: 8px;">
-        <div class="d-flex align-center justify-center" style="width: 28px; height: 28px; background: linear-gradient(135deg, #00F2FF, #0077B6); border-radius: 8px;">
-          <v-icon size="16" color="white">mdi-robot</v-icon>
+        <div class="mobile-brand-mark">
+          <img src="/brand/hs-monogram.png" alt="CRM" class="mobile-brand-img" />
         </div>
-        <span class="font-weight-bold text-body-1"><span style="color: #00F2FF;">CRM</span></span>
+        <span class="mobile-brand-title">Zalo CRM</span>
       </div>
 
       <v-spacer />
 
       <NotificationBell />
-      <v-btn icon size="small" variant="text" @click="toggleTheme">
+      <v-btn
+        icon
+        size="small"
+        variant="text"
+        :title="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
+        :aria-label="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
+        @click="toggleTheme"
+      >
         <v-icon size="20">{{ isDark ? 'mdi-weather-sunny' : 'mdi-weather-night' }}</v-icon>
       </v-btn>
       <v-btn icon size="small" variant="text" @click="logout">
@@ -22,43 +29,77 @@
       </v-btn>
     </v-app-bar>
 
-    <!-- Main content with padding for bottom nav -->
-    <v-main>
-      <div style="padding-bottom: 72px;">
+    <!-- Main content -->
+    <v-main class="mobile-main">
+      <div class="mobile-main-inner">
         <slot />
       </div>
     </v-main>
 
-    <BottomNav />
+    <BottomNav v-if="showBottomNav" />
   </v-app>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
-import { useTheme } from 'vuetify';
+import { computed } from 'vue';
+import { useAppTheme } from '@/composables/use-app-theme';
 import { useAuthStore } from '@/stores/auth';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import NotificationBell from '@/components/NotificationBell.vue';
 import BottomNav from '@/components/BottomNav.vue';
 import OfflineIndicator from '@/components/OfflineIndicator.vue';
 
-const theme = useTheme();
+defineProps<{ pilot?: boolean }>();
 const authStore = useAuthStore();
+const route = useRoute();
 const router = useRouter();
-const isDark = ref(localStorage.getItem('theme') !== 'light');
-
-onMounted(() => {
-  theme.global.name.value = isDark.value ? 'dark' : 'light';
-});
-
-function toggleTheme() {
-  isDark.value = !isDark.value;
-  theme.global.name.value = isDark.value ? 'dark' : 'light';
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light');
-}
+const { isDark, vuetifyThemeName, toggleTheme } = useAppTheme();
+const showBottomNav = computed(() => !(route.name === 'Chat' && !!route.params.convId));
 
 function logout() {
   authStore.logout();
   router.push('/login');
 }
 </script>
+
+<style scoped>
+.mobile-app-bar.is-hs-shell {
+  background: var(--surface, #ffffff) !important;
+  color: var(--ink, #141a24) !important;
+  border-bottom: 1px solid var(--line, #e7eaf0);
+}
+.mobile-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #0e445a 0%, #1786be 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 2px rgba(14, 68, 90, 0.2);
+}
+.mobile-brand-img {
+  width: 19px;
+  height: auto;
+  display: block;
+}
+.mobile-brand-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.mobile-main {
+  height: 100dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.mobile-main:has(.smax-chat-grid) {
+  overflow: hidden;
+}
+.mobile-main-inner {
+  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+}
+.mobile-main-inner:has(.smax-chat-grid) {
+  padding-bottom: 0;
+}
+</style>

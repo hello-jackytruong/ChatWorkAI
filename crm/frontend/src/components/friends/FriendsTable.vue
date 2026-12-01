@@ -627,13 +627,21 @@ function healthTooltip(f: DbFriend): string {
   flex: 1;
   overflow: auto;
   background: var(--surface);
+  margin: 12px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--ui-r-card, 12px);
   /* Phase 3 — smooth horizontal scroll khi nhiều cột toggle bật */
   scroll-behavior: smooth;
   scrollbar-width: thin;
 }
+@media (max-width: 800px) {
+  .table-wrap {
+    margin: 10px 12px;
+  }
+}
 .table-wrap::-webkit-scrollbar { height: 10px; width: 10px; }
 .table-wrap::-webkit-scrollbar-track { background: var(--surface-2); }
-.table-wrap::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 5px; }
+.table-wrap::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
 .table-wrap::-webkit-scrollbar-thumb:hover { background: var(--ink-4); }
 
 .ftable {
@@ -974,4 +982,71 @@ function healthTooltip(f: DbFriend): string {
 .av-c5 { background: linear-gradient(135deg, #db2777, #be185d); }
 .av-c6 { background: linear-gradient(135deg, #0891b2, #0e7490); }
 .av-c7 { background: linear-gradient(135deg, #ea580c, #c2410c); }
+
+:global([data-theme="dark"]) .auto-active,
+:global([data-theme="dark"]) .rr-ok,
+:global([data-theme="dark"]) .badge.success,
+:global([data-theme="dark"]) .badge.won {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+:global([data-theme="dark"]) .auto-ready,
+:global([data-theme="dark"]) .auto-atrisk,
+:global([data-theme="dark"]) .silent-badge.mild,
+:global([data-theme="dark"]) .silent-badge.warn,
+:global([data-theme="dark"]) .rr-high,
+:global([data-theme="dark"]) .badge.warn,
+:global([data-theme="dark"]) .nick-log.warm {
+  background: rgba(245, 165, 36, 0.18);
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.38);
+}
+:global([data-theme="dark"]) .auto-stuck,
+:global([data-theme="dark"]) .silent-badge.critical,
+:global([data-theme="dark"]) .rr-low,
+:global([data-theme="dark"]) .badge.hot,
+:global([data-theme="dark"]) .nick-log.hot {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.38);
+}
+:global([data-theme="dark"]) .badge.cold,
+:global([data-theme="dark"]) .badge.info {
+  background: rgba(41, 155, 214, 0.16);
+  color: #93c5fd;
+}
+:global([data-theme="dark"]) .badge.grey,
+:global([data-theme="dark"]) .auto-default,
+:global([data-theme="dark"]) .auto-cold {
+  background: var(--surface-3, #22262e);
+  color: var(--ink-3, #94a3b8);
+  border-color: var(--line, #2a2f3a);
+}
+:global([data-theme="dark"]) .auto-rewarmed,
+:global([data-theme="dark"]) .badge.stranger,
+:global([data-theme="dark"]) .tag-chip.purple {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+  border-color: rgba(192, 132, 252, 0.35);
+}
+:global([data-theme="dark"]) .tag-chip.red {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+:global([data-theme="dark"]) .tag-chip.green {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+:global([data-theme="dark"]) .tag-chip.blue {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+:global([data-theme="dark"]) .tag-chip.yellow {
+  background: rgba(245, 165, 36, 0.18);
+  color: #fcd34d;
+}
+@media (hover: none) {
+  .row-actions { opacity: 1; }
+}
 </style>

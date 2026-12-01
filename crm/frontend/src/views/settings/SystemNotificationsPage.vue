@@ -1258,13 +1258,20 @@ onMounted(async () => {
   max-width: 1180px;
 }
 
-/* ══════ Atlas v2 redesign (2026-06-04, Anh chốt) ══════
-   Khớp design system marketing-unified + airtable.css.
-   primary #0068ff, topbar + tab ngang + KPI tile accent. */
-:root, .system-notify-page {
-  --at-primary: #0068ff; --at-primary-soft: #e7f0ff;
-  --at-ink: #181d26; --at-muted: #6b778c; --at-hairline: #e6e8eb;
-  --at-success: #36b37e; --at-danger: #de350b; --at-warning: #ff8b00;
+/* ══════ Unified HS Tokens (scoped, NO :root leak!) ══════ */
+.system-notify-page {
+  max-width: 1280px;
+  --at-primary: var(--brand, #1786be);
+  --at-primary-soft: var(--brand-soft, #e4f1f8);
+  --at-ink: var(--ink, #141a24);
+  --at-muted: var(--ink-3, #6b7488);
+  --at-hairline: var(--line, #e7eaf0);
+  --at-surface: var(--surface, #ffffff);
+  --at-soft: var(--surface-2, #f7f9fc);
+  --at-hover: var(--surface-3, #f1f4f9);
+  --at-success: var(--success, #12b76a);
+  --at-danger: var(--error, #f04438);
+  --at-warning: var(--warning, #f5a524);
 }
 
 /* Topbar */
@@ -1297,16 +1304,16 @@ onMounted(async () => {
   gap: 12px; margin-bottom: 16px;
 }
 .sn-kpi {
-  background: #fff; border: 1px solid var(--at-hairline); border-radius: 12px;
+  background: var(--at-surface); border: 1px solid var(--at-hairline); border-radius: var(--ui-r-card, 12px);
   padding: 14px 16px; border-left: 4px solid var(--at-hairline);
 }
 .sn-kpi.green { border-left-color: var(--at-success); }
 .sn-kpi.red   { border-left-color: var(--at-danger); }
 .sn-kpi.amber { border-left-color: var(--at-warning); }
 .sn-kpi-val { font-size: 24px; font-weight: 700; color: var(--at-ink); line-height: 1; }
-.sn-kpi.green .sn-kpi-val { color: #1b6b46; }
+.sn-kpi.green .sn-kpi-val { color: var(--at-success); }
 .sn-kpi.red .sn-kpi-val   { color: var(--at-danger); }
-.sn-kpi.amber .sn-kpi-val { color: #92400e; }
+.sn-kpi.amber .sn-kpi-val { color: #b45309; }
 .sn-kpi-lbl {
   font-size: 11px; font-weight: 600; color: var(--at-muted);
   text-transform: uppercase; letter-spacing: .4px; margin-top: 6px;
@@ -1359,9 +1366,9 @@ onMounted(async () => {
   gap: 12px;
   flex-wrap: wrap;
   padding: 14px 16px;
-  background: #f8fafc;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
+  background: var(--at-surface);
+  border: 1px solid var(--at-hairline);
+  border-radius: var(--ui-r-card, 12px);
   margin-bottom: 8px;
 }
 .sn-sender-chip { font-weight: 600; }
@@ -1369,7 +1376,7 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   font-size: 12.5px;
-  color: #64748b;
+  color: var(--at-muted);
   margin: 0 2px 16px;
 }
 /* Avatar nick hệ thống trong dropdown */
@@ -1379,15 +1386,15 @@ onMounted(async () => {
   object-fit: cover; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.sn-nick-ava-ph { background: #e0f2fe; font-size: 13px; }
-.sn-nick-ava-lg { width: 38px; height: 38px; border: 1px solid #e5e7eb; }
+.sn-nick-ava-ph { background: var(--at-primary-soft); font-size: 13px; }
+.sn-nick-ava-lg { width: 38px; height: 38px; border: 1px solid var(--at-hairline); }
 
-/* Bảng redesign — Atlas v2: header nền nhạt, hàng thoáng, hover, zebra nhẹ */
+/* Bảng redesign — Unified table frame */
 .sn-table-card {
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  overflow-x: auto;  /* HD 1366: bảng dày → cuộn ngang, cột Hành động không bị cắt */
-  background: #fff;
+  border: 1px solid var(--at-hairline);
+  border-radius: var(--ui-r-card, 12px);
+  overflow-x: auto;
+  background: var(--at-surface);
 }
 .sn-rtable {
   width: 100%;
@@ -1398,22 +1405,23 @@ onMounted(async () => {
 .sn-rtable thead th {
   text-align: left;
   padding: 11px 16px;
-  background: #f8fafc;
-  color: #475569;
+  background: var(--at-soft);
+  color: var(--at-muted);
   font-weight: 600;
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.02em;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--at-hairline);
   white-space: nowrap;
 }
 .sn-rtable td {
   padding: 12px 16px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--line-2, var(--at-hairline));
   vertical-align: middle;
+  color: var(--ink-2, var(--at-ink));
 }
 .sn-rrow:last-child td { border-bottom: none; }
-.sn-rrow:hover td { background: #f8fafc; }
+.sn-rrow:hover td { background: var(--at-hover); }
 .ta-right { text-align: right; }
 
 /* Cột nhân viên: avatar + tên + email */
@@ -1425,28 +1433,28 @@ onMounted(async () => {
 }
 .sn-emp-avatar {
   display: inline-flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  background: linear-gradient(135deg, var(--brand, #1786be), var(--brand-600, #0f6fa0));
   color: #fff; font-weight: 600; font-size: 14px;
 }
-.sn-emp-avatar-img { object-fit: cover; border: 1px solid #e5e7eb; }
-.sn-emp-name { font-weight: 600; color: #1e293b; }
-.sn-emp-mail { font-size: 11.5px; color: #94a3b8; }
-.sn-dept { color: #334155; }
-.sn-role { font-size: 11.5px; color: #94a3b8; margin-top: 1px; }
-.sn-phone { font-weight: 600; color: #1e293b; font-variant-numeric: tabular-nums; }
+.sn-emp-avatar-img { object-fit: cover; border: 1px solid var(--at-hairline); }
+.sn-emp-name { font-weight: 600; color: var(--at-ink); }
+.sn-emp-mail { font-size: 11.5px; color: var(--at-muted); }
+.sn-dept { color: var(--ink-2, var(--at-ink)); }
+.sn-role { font-size: 11.5px; color: var(--at-muted); margin-top: 1px; }
+.sn-phone { font-weight: 600; color: var(--at-ink); font-variant-numeric: tabular-nums; }
 
 /* UID badge gọn */
 .sn-uid {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--at-hover);
+  color: var(--ink-2, var(--at-muted));
   padding: 2px 7px;
   border-radius: 5px;
 }
-.sn-uid-empty { color: #cbd5e1; }
+.sn-uid-empty { color: var(--ink-4, #64748b); }
 .sn-status-chip { font-weight: 600; }
-.sn-rempty { text-align: center; color: #94a3b8; padding: 32px 0; }
+.sn-rempty { text-align: center; color: var(--at-muted); padding: 32px 0; }
 
 /* ══════ Atlas v3 — Tin chào mừng kiểu "edit block Zalo" (2026-06-08) ══════
    2 cột: soạn WYSIWYG trái + bong bóng Zalo render LIVE phải. Copy hệ token bubble
@@ -1478,8 +1486,8 @@ onMounted(async () => {
 .wm-reset-btn:hover { border-color: var(--at-primary); color: var(--at-primary); background: var(--at-primary-soft); }
 
 .wm-card {
-  background: #fff; border: 1px solid var(--at-hairline);
-  border-radius: 12px; padding: 14px; margin-bottom: 16px;
+  background: var(--at-surface); border: 1px solid var(--at-hairline);
+  border-radius: var(--ui-r-card, 12px); padding: 14px; margin-bottom: 16px;
 }
 /* RichTextEditor cao thoáng cho soạn tin nhiều dòng */
 .wm-rich :deep(.tiptap-input) { min-height: 280px; max-height: 460px; font-size: 13.5px; }
@@ -1544,7 +1552,7 @@ onMounted(async () => {
   display: flex; flex-direction: column;
 }
 .wm-preview-head {
-  padding: 11px 14px; background: #fff; border-bottom: 1px solid var(--at-hairline);
+  padding: 11px 14px; background: var(--at-surface); border-bottom: 1px solid var(--at-hairline);
   font-size: 12px; font-weight: 600; color: var(--at-ink);
   display: flex; justify-content: space-between; align-items: center;
 }

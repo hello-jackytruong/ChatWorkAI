@@ -1,126 +1,45 @@
 <template>
-  <div class="mobile-chat" style="height: calc(100vh - 120px);">
-    <!-- Conversation list (shown when no conversation selected) -->
-    <div v-if="!selectedConvId" style="height: 100%;">
-      <ConversationList
-        :conversations="conversations"
-        :selected-id="selectedConvId"
-        :loading="loadingConvs"
-        v-model:search="searchQuery"
-        @select="selectConversation"
-        @filter-account="onFilterAccount"
-      />
-    </div>
-
-    <!-- Message thread (shown when conversation selected) -->
-    <div v-else style="height: 100%; display: flex; flex-direction: column;">
-      <!-- Back button bar -->
-      <div class="d-flex align-center pa-2" style="flex-shrink: 0;">
-        <v-btn icon variant="text" size="small" @click="goBack">
-          <v-icon>mdi-arrow-left</v-icon>
-        </v-btn>
-        <span v-if="selectedConv" class="text-body-2 font-weight-medium ml-1">
-          {{ selectedConv.contact?.fullName || 'Chat' }}
-        </span>
-      </div>
-
-      <MessageThread
-        :conversation="selectedConv"
-        :messages="allMessages"
-        :loading="loadingMsgs"
-        :sending="sendingMsg"
-        :show-contact-panel="false"
-        :ai-suggestion="(null as any)"
-        :ai-suggestion-loading="false"
-        :ai-suggestion-error="(null as any)"
-        @send="handleSend"
-        @refresh-thread="selectedConvId && fetchMessages(selectedConvId)"
-        style="flex: 1; min-height: 0;"
-      />
-    </div>
-  </div>
+  <header class="mobile-thread-nav">
+    <button type="button" ref="backButton" aria-label="Quay lại danh sách hội thoại" @click="$emit('back')">
+      <v-icon size="18">mdi-arrow-left</v-icon>
+      <span>Hội thoại</span>
+    </button>
+  </header>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, watch, computed } from 'vue';
-import ConversationList from '@/components/chat/ConversationList.vue';
-import MessageThread from '@/components/chat/MessageThread.vue';
-import { useChat } from '@/composables/use-chat';
-import { useOfflineQueue } from '@/composables/use-offline-queue';
+import { onMounted, ref } from 'vue';
 
-const {
-  conversations, selectedConvId, selectedConv, messages,
-  loadingConvs, loadingMsgs, sendingMsg, searchQuery, accountFilter,
-  fetchConversations, fetchMessages, selectConversation, sendMessage, sendMessageTo,
-  initSocket, destroySocket,
-} = useChat();
-
-const { pendingMessages, enqueue, flush } = useOfflineQueue();
-
-function onFilterAccount(id: string | null) {
-  accountFilter.value = id;
-  fetchConversations();
-}
-
-function goBack() {
-  selectedConvId.value = null;
-}
-
-// Merge real messages with pending offline messages
-const allMessages = computed(() => {
-  const pending = pendingMessages.value
-    .filter(p => p.conversationId === selectedConvId.value)
-    .map(p => ({
-      id: p.id,
-      content: p.content,
-      contentType: 'text',
-      senderType: 'self',
-      senderName: null,
-      sentAt: p.createdAt,
-      isDeleted: false,
-      zaloMsgId: null,
-      albumKey: null,
-      albumIndex: null,
-      albumTotal: null,
-      _pending: true,
-    }));
-  return [...messages.value, ...pending];
-});
-
-async function handleSend(
-  content: string,
-  replyMessageId?: string | null,
-  styles?: Array<{ st: string; start: number; len: number }>,
-  mentions?: Array<{ uid: string; pos: number; len: number }>,
-) {
-  if (!selectedConvId.value) return;
-  if (!navigator.onLine) {
-    enqueue(selectedConvId.value, content);
-    return;
-  }
-  await sendMessage(content, replyMessageId, styles, mentions);
-}
-
-// Flush queue when coming back online
-function onOnline() {
-  flush(sendMessageTo);
-}
-
-onMounted(() => {
-  fetchConversations();
-  initSocket();
-  window.addEventListener('online', onOnline);
-});
-
-onUnmounted(() => {
-  destroySocket();
-  window.removeEventListener('online', onOnline);
-  clearTimeout(searchTimeout);
-});
-
-let searchTimeout: ReturnType<typeof setTimeout>;
-watch(searchQuery, () => {
-  clearTimeout(searchTimeout);
-  searchTimeout = setTimeout(() => fetchConversations(), 300);
-});
+defineEmits<{ back: [] }>();
+const backButton = ref<HTMLButtonElement | null>(null);
+onMounted(() => backButton.value?.focus());
 </script>
+
+<style scoped>
+.mobile-thread-nav {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 8px;
+  background: var(--pilot-surface, #ffffff);
+  border-bottom: 1px solid var(--pilot-border, #e7eaf0);
+  flex-shrink: 0;
+}
+.mobile-thread-nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: 6px;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--pilot-accent, #1786be);
+  font-weight: 600;
+  font-family: inherit;
+}
+.mobile-thread-nav button:hover {
+  background: var(--pilot-accent-softer, #f2f8fc);
+}
+</style>

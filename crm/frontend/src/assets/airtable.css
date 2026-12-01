@@ -29,11 +29,11 @@
   --at-body: var(--ink-2, #475066);
   --at-muted: var(--ink-3, #6b7488);
   --at-hairline: var(--line, #e7eaf0);
-  --at-border-strong: #cdd4e0;
+  --at-border-strong: var(--ink-4, #cdd4e0);
 
   --at-canvas: var(--surface, #ffffff);
   --at-surface-soft: var(--surface-3, #f1f4f9);
-  --at-surface-strong: #e0e3ea;
+  --at-surface-strong: var(--smax-grey-300, #e0e3ea);
   --at-surface-dark: var(--ink, #141a24);
 
   /* Accent palette cũ (coral/forest/cream…) → map sang ngữ nghĩa HS gần nhất.
@@ -86,41 +86,52 @@
 .at-body-md    { font-size: 14px; font-weight: 400; line-height: 1.25; letter-spacing: 0; color: var(--at-body); }
 .at-caption    { font-size: 14px; font-weight: 500; line-height: 1.35; letter-spacing: 0.16px; color: var(--at-muted); }
 
-/* ── Buttons (signature pair) ─────────────────────────────────────────── */
+/* ── Buttons (unified HS Holding + Chatwoot control scale) ──────────────── */
 .at-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.4;
-  border-radius: var(--at-r-lg);
-  padding: 12px 20px;
+  gap: 6px;
+  height: var(--ui-h-ctrl, 34px);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 0 14px;
   cursor: pointer;
-  border: 0;
-  transition: background-color 0.08s;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   font-family: inherit;
+  white-space: nowrap;
 }
 .at-btn--primary {
-  background: var(--at-primary);
-  color: var(--at-on-primary);
+  background: var(--brand, #1786be);
+  border-color: var(--brand, #1786be);
+  color: #ffffff;
 }
-.at-btn--primary:active { background: var(--at-primary-active); }
+.at-btn--primary:hover:not(:disabled) {
+  background: var(--brand-600, #0f6fa0);
+  border-color: var(--brand-600, #0f6fa0);
+}
+.at-btn--primary:active:not(:disabled) { background: var(--brand-700, #0b5880); }
 .at-btn--secondary {
-  background: var(--at-canvas);
-  color: var(--at-ink);
-  border: 1px solid var(--at-hairline);
+  background: var(--surface, #ffffff);
+  color: var(--ink-2, #475066);
+  border: 1px solid var(--line, #e7eaf0);
 }
-.at-btn--secondary:active { background: var(--at-surface-soft); }
+.at-btn--secondary:hover:not(:disabled) {
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink, #141a24);
+}
+.at-btn--secondary:active:not(:disabled) { background: var(--surface-3, #f1f4f9); }
 .at-btn--ghost {
   background: transparent;
-  color: var(--at-ink);
-  padding: 8px 12px;
+  color: var(--ink-2, #475066);
+  padding: 0 10px;
 }
-.at-btn--ghost:active { background: var(--at-surface-soft); }
-.at-btn--sm { padding: 8px 14px; font-size: 14px; }
-.at-btn--xs { padding: 6px 10px; font-size: 13px; }
+.at-btn--ghost:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
+.at-btn--sm { height: var(--ui-h-ctrl, 34px); padding: 0 13px; font-size: 13px; }
+.at-btn--xs { height: var(--ui-h-sm, 30px); padding: 0 10px; font-size: 12px; }
 .at-btn[disabled],
 .at-btn:disabled {
   opacity: 0.5;
@@ -266,14 +277,20 @@
   --at-atlas-warning: var(--warning, #f5a524);
   --at-atlas-warning-soft: var(--warning-soft, #fdf3e2);
   --at-atlas-danger: var(--error, #f04438);
-  --at-atlas-danger-soft: #fdeceb;
+  --at-atlas-danger-soft: var(--error-soft, #fdeceb);
   --at-atlas-purple: #6554c0;
   --at-atlas-purple-soft: #eae6ff;
 
   /* Atlas surfaces extension */
   --at-hint: var(--ink-4, #97a0b3);
-  --at-shadow-card: 0 1px 2px rgba(20, 26, 36, 0.05);
-  --at-shadow-card-hover: 0 4px 12px rgba(20, 26, 36, 0.10);
+  --at-shadow-card: var(--sh-xs, 0 1px 2px rgba(20, 26, 36, 0.05));
+  --at-shadow-card-hover: var(--sh-md, 0 4px 12px rgba(20, 26, 36, 0.10));
+}
+
+:root[data-theme="dark"] .airtable-scope {
+  --at-atlas-purple: #c4b5fd;
+  --at-atlas-purple-soft: rgba(139, 92, 246, 0.18);
+  --at-primary-active: #0b0f16;
 }
 
 /* ─── Atlas action button (mới — coexist với .at-btn--primary đen cũ) ──── */

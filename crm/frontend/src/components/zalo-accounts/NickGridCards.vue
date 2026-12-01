@@ -233,31 +233,31 @@ function initials(name?: string | null): string {
 .ngc-groups { display: flex; flex-direction: column; gap: 22px; }
 .ngc-group-head {
   display: flex; align-items: center; gap: 8px;
-  font-size: 13px; font-weight: 700; color: #475569;
+  font-size: 13px; font-weight: 700; color: var(--ink-2, #475066);
   padding: 4px 2px 10px; margin-bottom: 2px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--line, #e7eaf0);
 }
 .ngc-group-count {
   margin-left: 2px; min-width: 20px; text-align: center;
-  background: #f1f5f9; color: #64748b; border-radius: 10px;
+  background: var(--surface-3, #f1f4f9); color: var(--ink-3, #6b7488); border-radius: 10px;
   font-size: 11.5px; padding: 1px 7px;
 }
-.ngc-group-head.gh-online  { color: #15803d; } .gh-online .ngc-group-count  { background: #dcfce7; color: #15803d; }
-.ngc-group-head.gh-pending { color: #b45309; } .gh-pending .ngc-group-count { background: #fef3c7; color: #b45309; }
-.ngc-group-head.gh-offline { color: #b91c1c; } .gh-offline .ngc-group-count { background: #fee2e2; color: #b91c1c; }
+.ngc-group-head.gh-online  { color: var(--success, #12b76a); } .gh-online .ngc-group-count  { background: var(--success-soft, #e7f7ef); color: var(--success, #12b76a); }
+.ngc-group-head.gh-pending { color: var(--warning, #f5a524); } .gh-pending .ngc-group-count { background: var(--warning-soft, #fdf3e2); color: #b45309; }
+.ngc-group-head.gh-offline { color: var(--error, #f04438); } .gh-offline .ngc-group-count { background: var(--error-soft, #fdeceb); color: var(--error, #f04438); }
 
 /* Mục 1 — header nhóm theo người dùng (atlas v2) */
-.ngc-group-head.gh-owner { color: #334155; }
-.gh-owner .ngc-group-count { background: #eef0ff; color: #5e6ad2; }
+.ngc-group-head.gh-owner { color: var(--ink-2, #475066); }
+.gh-owner .ngc-group-count { background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be); }
 .ngc-owner-av {
   width: 26px; height: 26px; border-radius: 50%;
-  background: linear-gradient(135deg, #5e6ad2, #7c8af0); color: #fff;
+  background: linear-gradient(135deg, var(--brand, #1786be), var(--brand-600, #0f6fa0)); color: #fff;
   font-weight: 700; font-size: 11px; display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0;
 }
 .ngc-owner-role {
-  margin-left: 6px; font-size: 11.5px; font-weight: 600; color: #94a3b8;
-  background: #f1f5f9; padding: 2px 8px; border-radius: 6px;
+  margin-left: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-3, #6b7488);
+  background: var(--surface-3, #f1f4f9); padding: 2px 8px; border-radius: 6px;
 }
 
 /* Mẫu A (2026-06-16): card gọn → 4 nick/hàng từ HD 1366. minmax 210 để màn nhỏ tự co. */
@@ -297,25 +297,27 @@ function initials(name?: string | null): string {
 .ngc-sub { font-size: 11.5px; color: var(--ink-4, #9ca3af); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ngc-sub b { color: var(--ink-2, #475066); font-weight: 500; }
 .ngc-disc { display: flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; }
-.ngc-disc.manual { background: #f3f4f6; color: #6b7280; }
-.ngc-disc.passive { background: #fef2f2; color: #dc2626; font-variant-numeric: tabular-nums; }
+.ngc-disc.manual { background: var(--surface-3, #f1f4f9); color: var(--ink-3, #6b7488); }
+.ngc-disc.passive { background: var(--error-soft, #fdeceb); color: var(--error, #f04438); font-variant-numeric: tabular-nums; }
 
 /* Hàng 3: 1 nút trạng thái — online xanh (hover→đỏ Ngắt) / offline xanh-nhạt Kết nối lại */
 .ngc-statebtn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%;
-  border: none; border-radius: 8px; padding: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
-  min-height: 36px; transition: background .15s, color .15s;
+  border: none; border-radius: var(--ui-r-ctrl, 8px); padding: 0 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+  height: var(--ui-h-ctrl, 34px); transition: background .15s, color .15s;
 }
-.ngc-statebtn.on { background: #e7f7ef; color: #067647; }
+.ngc-statebtn.on { background: var(--success-soft, #e7f7ef); color: #067647; }
 .ngc-statebtn.on .lbl-hover { display: none; }
-.ngc-statebtn.on:hover { background: #dc2626; color: #fff; }
+.ngc-statebtn.on:hover { background: var(--error, #dc2626); color: #fff; }
 .ngc-statebtn.on:hover .lbl-on { display: none; }
 .ngc-statebtn.on:hover .lbl-hover { display: inline-flex; align-items: center; gap: 5px; }
-.ngc-statebtn.off { background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #1786be); }
-.ngc-statebtn.off:hover:not(:disabled) { background: var(--brand-700, #1786be); color: #fff; }
+.ngc-statebtn.off { background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be); }
+.ngc-statebtn.off:hover:not(:disabled) { background: var(--brand, #1786be); color: #fff; }
 .ngc-statebtn:disabled { opacity: .55; cursor: not-allowed; }
 .ngc-statebtn.readonly { cursor: default; }
-.ngc-statebtn.readonly.off { background: #f3f4f6; color: #6b7280; }
+.ngc-statebtn.readonly.off { background: var(--surface-3, #f1f4f9); color: var(--ink-3, #6b7488); }
+:global([data-theme="dark"]) .ngc-statebtn.on { color: #86efac; }
+:global([data-theme="dark"]) .gh-pending .ngc-group-count { color: #fcd34d; }
 .ngc-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 .ngc-spin { animation: ngc-spin .8s linear infinite; }
 @keyframes ngc-spin { to { transform: rotate(360deg); } }

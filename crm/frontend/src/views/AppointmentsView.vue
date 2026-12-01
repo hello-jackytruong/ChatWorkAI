@@ -4,9 +4,14 @@
     <header class="apt-hero">
       <div class="apt-hero-row1">
         <div class="title-block">
-          <button class="icon-btn icon-btn--bordered drawer-toggle" title="Mở bộ lọc" @click="sidebarOpen = !sidebarOpen">☰</button>
+          <button class="icon-btn icon-btn--bordered drawer-toggle" title="Mở bộ lọc" @click="sidebarOpen = !sidebarOpen">
+            <v-icon size="18">mdi-menu</v-icon>
+          </button>
           <div>
-            <h1 class="apt-hero-title">📅 Lịch hẹn</h1>
+            <h1 class="apt-hero-title">
+              <v-icon size="22" class="apt-title-ic">mdi-calendar-clock-outline</v-icon>
+              <span>Lịch hẹn</span>
+            </h1>
             <div class="apt-hero-sub">
               <b>{{ totalLabel }}</b> · {{ weekLabel }}
             </div>
@@ -14,11 +19,11 @@
         </div>
         <div class="apt-hero-actions">
           <button class="at-btn at-btn--secondary" :title="'Xuất CSV'">
-            <span class="ic">⤓</span>
+            <v-icon size="16">mdi-download-outline</v-icon>
             <span class="btn-label">Xuất CSV</span>
           </button>
           <button class="at-btn at-btn--primary" @click="openQuickCreate(null)">
-            <span class="ic">+</span>
+            <v-icon size="16">mdi-plus</v-icon>
             <span class="btn-label">Tạo nhắc hẹn</span>
           </button>
         </div>
@@ -37,17 +42,18 @@
         </div>
 
         <!-- Trạng thái filter dropdown -->
-        <v-menu :close-on-content-click="false">
+        <v-menu :close-on-content-click="false" :offset="6">
           <template #activator="{ props: act }">
             <button v-bind="act" class="filter-trigger" :class="{ active: selectedStatuses.size < APPOINTMENT_STATUS_OPTIONS.length }">
-              Trạng thái <span class="trigger-count">{{ selectedStatuses.size }}/{{ APPOINTMENT_STATUS_OPTIONS.length }}</span>
-              <span class="caret">▾</span>
+              <span>Trạng thái</span>
+              <span class="trigger-count">{{ selectedStatuses.size }}/{{ APPOINTMENT_STATUS_OPTIONS.length }}</span>
+              <v-icon size="14" class="caret">mdi-chevron-down</v-icon>
             </button>
           </template>
           <v-list density="compact" min-width="220" class="filter-menu">
             <v-list-item v-for="opt in APPOINTMENT_STATUS_OPTIONS" :key="opt.value" @click="toggleStatus(opt.value)">
               <template #prepend>
-                <v-icon size="16" :color="selectedStatuses.has(opt.value) ? '#181d26' : '#9CA3AF'">
+                <v-icon size="18" :color="selectedStatuses.has(opt.value) ? 'primary' : ''">
                   {{ selectedStatuses.has(opt.value) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
                 </v-icon>
               </template>
@@ -60,17 +66,18 @@
         </v-menu>
 
         <!-- Loại lịch hẹn filter dropdown -->
-        <v-menu :close-on-content-click="false">
+        <v-menu :close-on-content-click="false" :offset="6">
           <template #activator="{ props: act }">
             <button v-bind="act" class="filter-trigger" :class="{ active: selectedTypes.size < APPOINTMENT_TYPE_OPTIONS.length }">
-              Loại lịch hẹn <span class="trigger-count">{{ selectedTypes.size }}/{{ APPOINTMENT_TYPE_OPTIONS.length }}</span>
-              <span class="caret">▾</span>
+              <span>Loại lịch hẹn</span>
+              <span class="trigger-count">{{ selectedTypes.size }}/{{ APPOINTMENT_TYPE_OPTIONS.length }}</span>
+              <v-icon size="14" class="caret">mdi-chevron-down</v-icon>
             </button>
           </template>
           <v-list density="compact" min-width="220" class="filter-menu">
             <v-list-item v-for="opt in APPOINTMENT_TYPE_OPTIONS" :key="opt.value" @click="toggleType(opt.value)">
               <template #prepend>
-                <v-icon size="16" :color="selectedTypes.has(opt.value) ? '#181d26' : '#9CA3AF'">
+                <v-icon size="18" :color="selectedTypes.has(opt.value) ? 'primary' : ''">
                   {{ selectedTypes.has(opt.value) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
                 </v-icon>
               </template>
@@ -86,9 +93,13 @@
 
         <!-- Date nav (week view only) -->
         <div class="apt-date-nav" :class="{ hidden: viewMode !== 'week' }">
-          <button class="icon-btn icon-btn--bordered" @click="shiftWeek(-1)">‹</button>
+          <button class="icon-btn icon-btn--bordered" @click="shiftWeek(-1)" aria-label="Tuần trước">
+            <v-icon size="18">mdi-chevron-left</v-icon>
+          </button>
           <span class="week-range">{{ weekRangeLabel }}</span>
-          <button class="icon-btn icon-btn--bordered" @click="shiftWeek(1)">›</button>
+          <button class="icon-btn icon-btn--bordered" @click="shiftWeek(1)" aria-label="Tuần sau">
+            <v-icon size="18">mdi-chevron-right</v-icon>
+          </button>
           <button class="at-btn at-btn--secondary" @click="goToToday">Hôm nay</button>
         </div>
       </div>
@@ -487,18 +498,18 @@ onBeforeUnmount(() => {
 /* ── Hero band (white canvas, 2 rows) ────────────────────────────────── */
 .apt-hero {
   background: var(--at-canvas);
-  padding: var(--at-s-lg) var(--at-s-xl) var(--at-s-md);
+  padding: var(--ui-pad-bar, 10px 20px);
   border-bottom: 1px solid var(--at-hairline);
   flex-shrink: 0;
 }
 .apt-hero-row1 {
   display: flex; align-items: flex-start; justify-content: space-between;
   gap: var(--at-s-md);
-  margin-bottom: var(--at-s-md);
+  margin-bottom: 8px;
 }
 .apt-hero-row2 {
   display: flex; align-items: center; justify-content: space-between;
-  gap: var(--at-s-md);
+  gap: var(--at-s-sm);
   flex-wrap: wrap;
 }
 .title-block {
@@ -507,12 +518,16 @@ onBeforeUnmount(() => {
 }
 .apt-hero-title {
   margin: 0;
-  font-size: 28px;
-  font-weight: 400;
-  line-height: 1.2;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
   color: var(--at-ink);
-  letter-spacing: 0;
+  letter-spacing: -0.02em;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
+.apt-title-ic { color: var(--brand, #1786be); }
 .apt-hero-sub {
   font-size: 12px;
   font-weight: 500;
@@ -526,15 +541,16 @@ onBeforeUnmount(() => {
 .apt-hero-actions { display: flex; align-items: center; gap: var(--at-s-xs); flex-shrink: 0; }
 .drawer-toggle { display: none; }
 
-/* ── At-btn / icon-btn (Airtable spec) ───────────────────────────────── */
+/* ── At-btn / icon-btn (Unified scale) ───────────────────────────────── */
 .at-btn {
   display: inline-flex; align-items: center; justify-content: center;
   gap: 6px;
-  padding: 10px 16px;
-  border-radius: var(--at-r-lg);
+  height: var(--ui-h-ctrl, 34px);
+  padding: 0 13px;
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   border: none;
@@ -542,10 +558,11 @@ onBeforeUnmount(() => {
   transition: background 0.12s, border-color 0.12s;
 }
 .at-btn--primary {
-  background: var(--at-primary);
-  color: var(--at-on-primary);
+  background: var(--brand, #1786be);
+  color: #ffffff;
 }
-.at-btn--primary:active { background: var(--at-primary-active); }
+.at-btn--primary:hover { background: var(--brand-600, #0f6fa0); }
+.at-btn--primary:active { background: var(--brand-700, #0b5880); }
 .at-btn--secondary {
   background: var(--at-canvas);
   color: var(--at-ink);
@@ -556,8 +573,8 @@ onBeforeUnmount(() => {
 .at-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
 .icon-btn {
-  width: 32px; height: 32px;
-  border-radius: var(--at-r-md);
+  width: var(--ui-h-ctrl, 34px); height: var(--ui-h-ctrl, 34px);
+  border-radius: var(--ui-r-ctrl, 8px);
   background: transparent;
   color: var(--at-body);
   cursor: pointer;
@@ -572,15 +589,19 @@ onBeforeUnmount(() => {
 /* ── Segmented view toggle ───────────────────────────────────────────── */
 .at-segmented {
   display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-ctrl, 34px);
   background: var(--at-surface-soft);
   border: 1px solid var(--at-hairline);
-  border-radius: var(--at-r-md);
-  padding: 3px;
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 2px;
   gap: 2px;
 }
 .at-segmented button {
-  padding: 7px 14px;
-  border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
   color: var(--at-body);
@@ -590,8 +611,8 @@ onBeforeUnmount(() => {
   font-family: inherit;
 }
 .at-segmented button.active {
-  background: var(--at-ink);
-  color: var(--at-on-primary);
+  background: var(--brand, #1786be);
+  color: #ffffff;
 }
 .at-segmented button:disabled { opacity: 0.35; cursor: not-allowed; }
 
@@ -600,22 +621,22 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 0 11px;
   background: var(--at-canvas);
   border: 1px solid var(--at-hairline);
-  border-radius: var(--at-r-md);
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 13px;
   font-weight: 500;
   color: var(--at-body);
   cursor: pointer;
   font-family: inherit;
   white-space: nowrap;
-  height: 36px;
+  height: var(--ui-h-ctrl, 34px);
 }
 .filter-trigger:active { background: var(--at-surface-soft); }
 .filter-trigger.active {
-  border-color: var(--at-ink);
-  color: var(--at-ink);
+  border-color: var(--brand, #1786be);
+  color: var(--brand, #1786be);
 }
 .filter-trigger .trigger-count {
   font-size: 11.5px;
@@ -626,8 +647,8 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 .filter-trigger.active .trigger-count {
-  background: var(--at-ink);
-  color: var(--at-on-primary);
+  background: var(--brand, #1786be);
+  color: #ffffff;
 }
 .filter-trigger .caret { font-size: 10px; color: var(--at-muted); }
 
@@ -680,7 +701,7 @@ onBeforeUnmount(() => {
 /* ── Filter chips strip (surface-soft bg) ─────────────────────────────── */
 .apt-filter-strip {
   display: flex; align-items: center; gap: var(--at-s-xs);
-  padding: var(--at-s-sm) var(--at-s-xl);
+  padding: 8px 20px;
   background: var(--at-surface-soft);
   border-bottom: 1px solid var(--at-hairline);
   flex-wrap: wrap;
@@ -728,9 +749,9 @@ onBeforeUnmount(() => {
 }
 .at-chip:active { background: var(--at-surface-soft); }
 .at-chip--active {
-  background: var(--at-ink);
-  color: var(--at-on-primary);
-  border-color: var(--at-ink);
+  background: var(--brand, #1786be);
+  color: #ffffff;
+  border-color: var(--brand, #1786be);
 }
 .at-chip .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .at-chip .chip-info { opacity: 0.8; font-weight: 400; }
@@ -766,8 +787,8 @@ onBeforeUnmount(() => {
 @media (max-width: 1100px) {
   .apt-body { grid-template-columns: 240px 1fr; }
   .apt-body.with-panel { grid-template-columns: 240px 1fr 320px; }
-  .apt-hero { padding: var(--at-s-md) var(--at-s-lg); }
-  .apt-hero-title { font-size: 24px; }
+  .apt-hero { padding: 10px 16px; }
+  .apt-hero-title { font-size: 17px; }
 }
 
 /* Narrow tablet & mobile: sidebar = drawer, panel = overlay */
@@ -793,24 +814,38 @@ onBeforeUnmount(() => {
   }
   .apt-hero-row1 { flex-direction: column; align-items: stretch; }
   .apt-hero-actions { flex-wrap: wrap; }
-  .apt-hero-title { font-size: 22px; }
+  .apt-hero-title { font-size: 17px; }
   .apt-hero-sub { font-size: 11px; }
 }
 
 /* Mobile portrait */
 @media (max-width: 600px) {
-  .apt-hero { padding: var(--at-s-md); }
-  .apt-filter-strip { padding: var(--at-s-xs) var(--at-s-md); overflow-x: auto; flex-wrap: nowrap; }
+  .apt-hero { padding: var(--ui-pad-bar-m, 10px 12px); }
+  .apt-filter-strip { padding: 8px 12px; overflow-x: auto; flex-wrap: nowrap; }
   .apt-filter-strip .kb-hint, .apt-filter-strip .spacer { display: none; }
   .apt-hero-row2 { flex-wrap: wrap; gap: var(--at-s-xs); }
-  .at-segmented { flex: 1 1 100%; }
-  .at-segmented button { flex: 1; padding: 6px 10px; font-size: 12px; }
-  .filter-trigger { padding: 6px 10px; font-size: 12px; height: 32px; }
+  .at-segmented { flex: 1 1 100%; height: 32px; }
+  .at-segmented button { flex: 1; height: 26px; padding: 0 10px; font-size: 12px; }
+  .filter-trigger { padding: 0 10px; font-size: 12px; height: 32px; }
   .hero-row2-spacer { display: none; }
-  .at-btn { padding: 9px 12px; font-size: 12.5px; }
+  .at-btn { height: 32px; padding: 0 11px; font-size: 12.5px; }
+  .icon-btn { width: 32px; height: 32px; }
   .apt-hero-actions .at-btn--secondary .btn-label { display: none; }
   .apt-hero-actions .at-btn--primary { flex: 1; }
   .apt-date-nav { flex: 1 1 100%; justify-content: space-between; }
   .apt-date-nav .week-range { min-width: 100px; font-size: 12px; }
 }
+@media (max-width: 767px) {
+  .apt-page {
+    height: calc(100dvh - 48px - 56px - env(safe-area-inset-bottom, 0px));
+  }
+}
+
+:global([data-theme="dark"] .filter-menu .menu-pill.status-scheduled) { background: rgba(245, 165, 36, 0.16); color: #fcd34d; }
+:global([data-theme="dark"] .filter-menu .menu-pill.status-overdue)   { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+:global([data-theme="dark"] .filter-menu .menu-pill.status-completed) { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+:global([data-theme="dark"] .filter-menu .menu-pill.status-cancelled) { background: var(--surface-3, #22262e); color: var(--ink-3, #94a3b8); }
+:global([data-theme="dark"] .filter-menu .menu-pill.status-no_show)   { background: rgba(249, 115, 22, 0.16); color: #fdba74; }
+:global([data-theme="dark"] .filter-menu .menu-pill.type)             { background: var(--surface-3, #22262e); color: var(--ink-2, #cbd5e1); border-color: var(--line, #2a2f3a); }
+:global([data-theme="dark"] .filter-menu .menu-count)                 { color: var(--ink-3, #94a3b8); }
 </style>

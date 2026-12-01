@@ -352,4 +352,7 @@ function handleClick(): void {
   background: rgba(224, 242, 254, 0.8);
   border-color: rgba(56, 189, 248, 0.45);
 }
+:global([data-theme="dark"]) .source-badge--bot_ai { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+:global([data-theme="dark"]) .source-badge--bot_system { background: var(--surface-3); color: var(--ink-3); border-color: var(--line); }
+:global([data-theme="dark"]) .source-badge--bridge { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
 </style>

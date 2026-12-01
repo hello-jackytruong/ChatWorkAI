@@ -1444,4 +1444,43 @@ async function openFile(href: string, name?: string) {
   left: 8px;
   right: auto;
 }
+@media (max-width: 767px) {
+  .bubble-wrapper {
+    max-width: 84%;
+  }
+}
+@media (hover: none), (max-width: 767px) {
+  .bubble-wrapper .reaction-trigger {
+    display: none;
+  }
+}
+:global([data-theme="dark"]) .message-bubble:not(.self) {
+  background: #23262f;
+  color: var(--smax-text, #f1f5f9);
+}
+:global([data-theme="dark"]) .message-bubble.is-other .sender-name {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.35);
+}
+:global([data-theme="dark"]) .message-bubble.is-other .sender-name.is-internal {
+  background: rgba(139, 92, 246, 0.14);
+}
+:global([data-theme="dark"]) .message-bubble.is-other .sender-name-primary,
+:global([data-theme="dark"]) .message-bubble.is-other .sender-name.is-internal .sender-name-primary {
+  color: #ddd6fe;
+}
+:global([data-theme="dark"]) .message-bubble.is-other .sender-zalo-secondary {
+  color: #c4b5fd;
+}
+:global([data-theme="dark"]) .reply-card.reply-self {
+  background: rgba(255, 255, 255, 0.08);
+}
+:global([data-theme="dark"]) .reply-card.reply-other {
+  background: rgba(255, 255, 255, 0.06);
+}
+:global([data-theme="dark"]) .system-msg,
+:global([data-theme="dark"]) .recall-card {
+  background: var(--surface-3, #22262e);
+  color: var(--ink-3, #94a3b8);
+}
 </style>

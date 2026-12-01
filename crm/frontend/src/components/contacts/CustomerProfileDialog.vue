@@ -929,11 +929,12 @@ async function copyAttr(code: string) {
   padding: 32px 16px; z-index: 1200;
 }
 .cpd-modal {
-  position: relative; width: 960px; max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 64px); background: #fff; border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+  position: relative; width: 960px; max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 48px); background: var(--surface, #fff); color: var(--ink, #141a24); border-radius: 12px;
+  border: 1px solid var(--line, #e7eaf0);
+  box-shadow: var(--sh-pop, 0 20px 60px rgba(0, 0, 0, 0.4));
   display: flex; flex-direction: column; overflow: hidden;
-  font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font, -apple-system, "Segoe UI", Roboto, sans-serif);
 }
 /* Responsive: FHD/2K cho rộng hơn, HD co lại */
 @media (min-width: 1920px) { .cpd-modal { width: 1080px; } }
@@ -969,12 +970,13 @@ async function copyAttr(code: string) {
 .z-unk { background: var(--smax-grey-100); color: #9e9e9e; }
 .chip { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 11px; font-weight: 600; }
 .chip-grey { background: rgba(90, 100, 120, 0.1); color: var(--smax-grey-700); }
-.crmtag { font-size: 11px; border: 1px solid var(--smax-grey-300); border-radius: 9px; padding: 1px 8px; color: var(--smax-grey-700); background: #fff; }
+.crmtag { font-size: 11px; border: 1px solid var(--smax-grey-300); border-radius: 9px; padding: 1px 8px; color: var(--smax-grey-700); background: var(--surface, #fff); }
 
 /* Tabs */
-.cpd-tabs { display: flex; padding: 0 20px; border-bottom: 1px solid var(--smax-grey-200); background: var(--smax-grey-50); gap: 2px; }
-.cpd-tab { padding: 11px 16px; font-size: 13px; cursor: pointer; border: none; background: none; border-bottom: 2px solid transparent; color: var(--smax-grey-700); font-weight: 500; font-family: inherit; }
-.cpd-tab.active { color: var(--smax-primary); border-bottom-color: var(--smax-primary); font-weight: 700; background: #fff; }
+.cpd-tabs { display: flex; padding: 0 20px; border-bottom: 1px solid var(--smax-grey-200); background: var(--surface-2, var(--smax-grey-50)); gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.cpd-tabs::-webkit-scrollbar { display: none; }
+.cpd-tab { padding: 11px 16px; font-size: 13px; cursor: pointer; border: none; background: none; border-bottom: 2px solid transparent; color: var(--smax-grey-700); font-weight: 500; font-family: inherit; white-space: nowrap; }
+.cpd-tab.active { color: var(--smax-primary); border-bottom-color: var(--smax-primary); font-weight: 700; background: var(--surface, #fff); }
 .cpd-tab .badge { font-size: 10px; background: var(--smax-grey-200); border-radius: 7px; padding: 0 6px; margin-left: 4px; }
 
 .cpd-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
@@ -994,8 +996,8 @@ async function copyAttr(code: string) {
 .kv .v { font-weight: 600; text-align: right; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: 1; min-width: 0; }
 .agg { font-size: 9px; background: rgba(41, 98, 255, 0.1); color: #1565c0; border-radius: 5px; padding: 1px 5px; font-weight: 600; }
 .cpd-in { border: 1px solid transparent; border-radius: 5px; padding: 4px 8px; font-size: 12.5px; font-family: inherit; text-align: right; background: transparent; font-weight: 600; width: 100%; max-width: 230px; color: var(--smax-text); }
-.cpd-in:hover { border-color: var(--smax-grey-300); background: #fff; }
-.cpd-in:focus { outline: none; border-color: var(--smax-primary); background: #fff; text-align: left; }
+.cpd-in:hover { border-color: var(--smax-grey-300); background: var(--surface-2, #fff); }
+.cpd-in:focus { outline: none; border-color: var(--smax-primary); background: var(--surface-2, #fff); text-align: left; }
 .cpd-in-mini { max-width: 72px; text-align: left; flex-shrink: 0; }
 .phones-edit { display: flex; flex-direction: column; gap: 5px; align-items: stretch; width: 100%; }
 .phone-row { display: flex; gap: 6px; align-items: center; justify-content: flex-end; width: 100%; }
@@ -1017,7 +1019,7 @@ async function copyAttr(code: string) {
 .strip.strip-active { box-shadow: 0 0 0 2px var(--smax-primary); }
 .tag-add-in { border: 1px dashed var(--smax-grey-300); border-radius: 9px; padding: 1px 8px; font-size: 11px; width: 80px; font-family: inherit; }
 .tag-add-in:focus { outline: none; border-color: var(--smax-primary); }
-.cpd-aggnote { margin-top: 14px; font-size: 11.5px; color: var(--smax-grey-700); background: #f7f9fc; border: 1px solid var(--smax-grey-200); border-radius: 7px; padding: 9px 13px; }
+.cpd-aggnote { margin-top: 14px; font-size: 11.5px; color: var(--smax-grey-700); background: var(--surface-2, #f7f9fc); border: 1px solid var(--smax-grey-200); border-radius: 7px; padding: 9px 13px; }
 
 /* ── P2 Hồ sơ: bảng attribute đầy đủ (HS theme) ── */
 .cpd-attr { margin-top: 14px; display: flex; flex-direction: column; gap: 12px; }
@@ -1066,7 +1068,7 @@ async function copyAttr(code: string) {
 
 /* Nick strip (lai ①+② đã chốt) */
 .deck-head { font-size: 11px; text-transform: uppercase; color: var(--smax-grey-700); font-weight: 700; margin-bottom: 9px; }
-.strip { background: #fff; border: 1px solid var(--smax-grey-200); border-left: 5px solid var(--smax-grey-300); border-radius: 6px; padding: 9px 12px; margin-bottom: 7px; }
+.strip { background: var(--surface, #fff); border: 1px solid var(--smax-grey-200); border-left: 5px solid var(--smax-grey-300); border-radius: 6px; padding: 9px 12px; margin-bottom: 7px; }
 .strip.kb-yes { border-left-color: var(--smax-success); }
 .strip.kb-pending { border-left-color: var(--smax-warning); }
 .strip.kb-info { border-left-color: var(--smax-info); }
@@ -1101,10 +1103,19 @@ async function copyAttr(code: string) {
 /* Footer */
 .cpd-foot { padding: 12px 20px; border-top: 1px solid var(--smax-grey-200); display: flex; gap: 8px; background: var(--smax-grey-50); }
 .cpd-foot .spacer { flex: 1; }
-.btn { border: 1px solid var(--smax-grey-300); background: #fff; border-radius: 7px; padding: 8px 16px; font-size: 13px; cursor: pointer; color: var(--smax-grey-700); font-weight: 500; font-family: inherit; }
+.btn { border: 1px solid var(--smax-grey-300); background: var(--surface, #fff); border-radius: 7px; padding: 8px 16px; font-size: 13px; cursor: pointer; color: var(--smax-grey-700); font-weight: 500; font-family: inherit; }
 .btn:hover { border-color: var(--smax-primary); color: var(--smax-primary); }
 .btn.primary { background: var(--smax-primary); color: #fff; border-color: var(--smax-primary); }
 .btn.primary:hover { background: var(--smax-primary-hover); color: #fff; }
 .btn.virtual { background: #fff3e0; color: #ef6c00; border-color: #ffcc80; }
 .btn:disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 767px) {
+  .cpd-overlay { padding: 0; align-items: flex-end; }
+  .cpd-modal { width: 100%; max-width: 100%; max-height: 92dvh; border-radius: 16px 16px 0 0; }
+  .cpd-head { padding: 14px; }
+  .cpd-tabs { padding: 0 10px; }
+  .cpd-body { padding: 14px; }
+  .attr-grid { grid-template-columns: 1fr; }
+  .cpd-foot { padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; }
+}
 </style>

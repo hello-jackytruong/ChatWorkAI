@@ -242,8 +242,10 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
 
 <style scoped>
 .fw-card {
-  background: #fff;
-  border-radius: 12px;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, transparent);
+  border-radius: var(--ui-r-modal, 14px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -256,7 +258,7 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   display: flex;
   align-items: center;
   padding: 14px 16px;
-  border-bottom: 1px solid #eef0f3;
+  border-bottom: 1px solid var(--line, #eef0f3);
 }
 .fw-head__title {
   display: flex;
@@ -264,30 +266,30 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   gap: 10px;
   font-size: 15px;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--ink, #1f2937);
   flex: 1;
 }
-.fw-head__icon { width: 18px; height: 18px; color: #2962ff; }
+.fw-head__icon { width: 18px; height: 18px; color: var(--brand, #1385bd); }
 .fw-head__close {
   width: 30px; height: 30px;
   display: inline-flex; align-items: center; justify-content: center;
   background: transparent; border: 0; cursor: pointer;
-  border-radius: 6px;
-  color: #6b7280;
+  border-radius: var(--ui-r-ctrl, 8px);
+  color: var(--ink-3, #6b7280);
   transition: background 0.1s;
 }
-.fw-head__close:hover { background: #f3f4f6; color: #1f2937; }
+.fw-head__close:hover { background: var(--surface-3, #f3f4f6); color: var(--ink, #1f2937); }
 
 /* Nick badge row */
 .fw-nick-row {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
   padding: 10px 16px 0;
 }
 .fw-nick-pill {
   display: inline-block;
-  background: rgba(41, 98, 255, 0.08);
-  color: #2962ff;
+  background: var(--brand-soft, rgba(23, 134, 190, 0.12));
+  color: var(--brand, #1385bd);
   padding: 2px 8px;
   border-radius: 999px;
   font-weight: 600;
@@ -305,26 +307,26 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   top: 50%;
   transform: translateY(-50%);
   width: 16px; height: 16px;
-  color: #9ca3af;
+  color: var(--ink-4, #9ca3af);
   pointer-events: none;
 }
 .fw-search-input {
   width: 100%;
-  height: 36px;
+  height: var(--ui-h-ctrl, 34px);
   padding: 0 12px 0 36px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  font-size: 13.5px;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
+  font-size: 13px;
   font-family: inherit;
-  background: #f9fafb;
+  background: var(--surface-2, #f9fafb);
   outline: none;
-  color: #1f2937;
+  color: var(--ink, #1f2937);
   transition: border-color 0.12s, background 0.12s;
 }
 .fw-search-input:focus {
-  border-color: #2962ff;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(41, 98, 255, 0.12);
+  border-color: var(--brand, #1385bd);
+  background: var(--surface, #fff);
+  box-shadow: 0 0 0 3px var(--brand-soft, rgba(23, 134, 190, 0.12));
 }
 
 /* List */
@@ -343,22 +345,22 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   padding: 8px 10px;
   border: 0;
   background: transparent;
-  border-radius: 8px;
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
   transition: background 0.08s;
   margin-bottom: 2px;
 }
-.fw-item:hover { background: #f3f4f6; }
-.fw-item.is-selected { background: rgba(41, 98, 255, 0.08); }
-.fw-item.is-selected:hover { background: rgba(41, 98, 255, 0.14); }
-.fw-item:focus-visible { outline: 2px solid #2962ff; outline-offset: 1px; }
+.fw-item:hover { background: var(--surface-3, #f3f4f6); }
+.fw-item.is-selected { background: var(--brand-soft, rgba(23, 134, 190, 0.1)); }
+.fw-item.is-selected:hover { background: var(--brand-soft, rgba(23, 134, 190, 0.16)); }
+.fw-item:focus-visible { outline: 2px solid var(--brand, #1385bd); outline-offset: 1px; }
 
 .fw-check {
   width: 20px; height: 20px;
   flex-shrink: 0;
-  border: 2px solid #d1d5db;
+  border: 2px solid var(--line, #d1d5db);
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
@@ -366,8 +368,8 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   transition: background 0.12s, border-color 0.12s;
 }
 .fw-check.is-checked {
-  background: #2962ff;
-  border-color: #2962ff;
+  background: var(--brand, #1385bd);
+  border-color: var(--brand, #1385bd);
 }
 
 .fw-avatar {
@@ -401,7 +403,7 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
 .fw-name {
   font-size: 14px;
   font-weight: 500;
-  color: #1f2937;
+  color: var(--ink, #1f2937);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -411,8 +413,8 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
 }
 .fw-group-chip {
   display: inline-block;
-  background: rgba(99, 102, 241, 0.1);
-  color: #6366f1;
+  background: var(--brand-soft, rgba(23, 134, 190, 0.12));
+  color: var(--brand, #1385bd);
   font-size: 10px;
   font-weight: 600;
   padding: 1px 6px;
@@ -421,7 +423,7 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
 }
 .fw-meta {
   font-size: 11.5px;
-  color: #9ca3af;
+  color: var(--ink-4, #9ca3af);
 }
 .fw-time { font-variant-numeric: tabular-nums; }
 
@@ -429,7 +431,7 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
 .fw-empty {
   text-align: center;
   padding: 28px 16px;
-  color: #9ca3af;
+  color: var(--ink-4, #9ca3af);
   font-size: 13px;
 }
 .fw-empty__icon {
@@ -437,7 +439,7 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   width: 48px; height: 48px;
   align-items: center;
   justify-content: center;
-  background: #f3f4f6;
+  background: var(--surface-3, #f3f4f6);
   border-radius: 50%;
   margin-bottom: 8px;
 }
@@ -447,36 +449,36 @@ function formatRelativeTime(iso: string, _tick: number = now.value): string {
   display: flex;
   align-items: center;
   padding: 12px 16px;
-  border-top: 1px solid #eef0f3;
+  border-top: 1px solid var(--line, #eef0f3);
   gap: 12px;
 }
 .fw-foot__count {
   font-size: 12.5px;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
   flex: 1;
 }
 .fw-foot__actions { display: flex; gap: 8px; }
 .fw-btn {
-  height: 34px;
+  height: var(--ui-h-ctrl, 34px);
   padding: 0 16px;
   border: 0;
-  border-radius: 8px;
-  font-size: 13.5px;
-  font-weight: 500;
+  border-radius: var(--ui-r-ctrl, 8px);
+  font-size: 13px;
+  font-weight: 600;
   font-family: inherit;
   cursor: pointer;
   transition: background 0.1s, opacity 0.1s;
 }
 .fw-btn--ghost {
   background: transparent;
-  color: #6b7280;
+  color: var(--ink-3, #6b7280);
 }
-.fw-btn--ghost:hover { background: #f3f4f6; color: #1f2937; }
+.fw-btn--ghost:hover { background: var(--surface-3, #f3f4f6); color: var(--ink, #1f2937); }
 .fw-btn--primary {
-  background: #2962ff;
+  background: var(--brand, #1385bd);
   color: #fff;
 }
-.fw-btn--primary:hover { background: #1d4ed8; }
+.fw-btn--primary:hover { background: var(--brand-600, #0f6fa0); }
 .fw-btn--primary:disabled {
   opacity: 0.4;
   cursor: not-allowed;

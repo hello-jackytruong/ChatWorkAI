@@ -388,39 +388,46 @@ watch(() => route.params.id, () => {
   flex-wrap: wrap;
 }
 .back-btn {
-  background: var(--smax-grey-100);
-  border: 1px solid var(--smax-grey-200);
-  border-radius: 7px;
-  padding: 7px 14px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-ctrl, 34px);
+  background: var(--surface, var(--smax-bg));
+  border: 1px solid var(--line, var(--smax-grey-200));
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 0 13px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   color: var(--smax-grey-700);
 }
 .back-btn:hover { background: var(--smax-primary-soft); color: var(--smax-primary); }
 .al-header h1 {
-  font-size: 20px;
+  font-size: 19px;
+  font-weight: 700;
   margin: 0;
   color: var(--smax-text);
   flex: 1;
 }
 .al-contact-name {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 500;
   color: var(--smax-grey-600);
 }
 .al-actions { display: flex; gap: 8px; }
 .export-btn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--ui-h-ctrl, 34px);
   background: var(--smax-primary);
   color: #fff;
   border: none;
-  border-radius: 7px;
-  padding: 8px 14px;
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 0 14px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
-.export-btn:hover:not(:disabled) { background: #1e4cc7; }
+.export-btn:hover:not(:disabled) { background: var(--smax-primary-hover); }
 .export-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* Layout */
@@ -435,9 +442,9 @@ watch(() => route.params.id, () => {
 
 /* Filter sidebar */
 .al-filters {
-  background: #fff;
-  border: 1px solid var(--smax-grey-200);
-  border-radius: 10px;
+  background: var(--surface, var(--smax-bg));
+  border: 1px solid var(--line, var(--smax-grey-200));
+  border-radius: var(--ui-r-card, 12px);
   padding: 14px;
   height: fit-content;
   position: sticky;

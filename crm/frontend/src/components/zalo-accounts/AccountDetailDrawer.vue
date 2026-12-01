@@ -553,8 +553,9 @@ function maskPhone(p: string): string {
   z-index: 100;
 }
 .drawer-overlay.open {
-  background: rgba(17, 24, 39, 0.18);
+  background: rgba(17, 24, 39, 0.35);
   pointer-events: auto;
+  backdrop-filter: blur(2px);
 }
 .drawer {
   position: fixed;
@@ -563,9 +564,10 @@ function maskPhone(p: string): string {
   bottom: 0;
   width: 460px;
   max-width: 92vw;
-  background: white;
-  border-left: 1px solid #E5E7EB;
-  box-shadow: -12px 0 32px rgba(17, 24, 39, 0.10);
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border-left: 1px solid var(--line, #E5E7EB);
+  box-shadow: -12px 0 32px rgba(17, 24, 39, 0.16);
   transform: translateX(100%);
   transition: transform 0.22s ease;
   display: flex;
@@ -575,7 +577,7 @@ function maskPhone(p: string): string {
 .drawer.open { transform: translateX(0) }
 .drawer-head {
   padding: 14px 18px;
-  border-bottom: 1px solid #F3F4F6;
+  border-bottom: 1px solid var(--line, #F3F4F6);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -583,19 +585,19 @@ function maskPhone(p: string): string {
 .drawer-head .ttl {
   font-weight: 600;
   font-size: 13px;
-  color: #4B5563;
+  color: var(--ink-2, #4B5563);
 }
 .drawer-head .close {
   cursor: pointer;
-  color: #6B7280;
+  color: var(--ink-3, #6B7280);
   background: transparent;
   border: none;
   font-size: 16px;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--ui-r-ctrl, 8px);
 }
-.drawer-head .close:hover { background: #F3F4F6; color: #111827 }
+.drawer-head .close:hover { background: var(--surface-3, #F3F4F6); color: var(--ink, #111827) }
 .drawer-body {
   flex: 1;
   overflow: auto;
@@ -605,7 +607,7 @@ function maskPhone(p: string): string {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
 }
 
 .hero {
@@ -629,11 +631,11 @@ function maskPhone(p: string): string {
 .hero .nm {
   font-size: 16px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ink, #111827);
 }
 .hero .uid {
   font-size: 11.5px;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   font-family: Menlo, Consolas, monospace;
   margin-top: 2px;
 }
@@ -666,7 +668,7 @@ function maskPhone(p: string): string {
 .status.ok { color: #047857 } .status.ok .dot { background: #10B981 }
 .status.warn { color: #B45309 } .status.warn .dot { background: #F59E0B }
 .status.err { color: #B91C1C } .status.err .dot { background: #EF4444 }
-.rel { color: #9CA3AF; font-weight: 400 }
+.rel { color: var(--ink-4, #9CA3AF); font-weight: 400 }
 
 .stats-trio {
   display: grid;
@@ -675,22 +677,22 @@ function maskPhone(p: string): string {
   margin-bottom: 16px;
 }
 .stats-trio .it {
-  background: #F9FAFB;
-  border: 1px solid #F3F4F6;
-  border-radius: 9px;
+  background: var(--surface-2, #F9FAFB);
+  border: 1px solid var(--line, #F3F4F6);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 9px 10px;
   text-align: center;
 }
 .stats-trio .lbl {
   font-size: 10.5px;
-  color: #6B7280;
+  color: var(--ink-3, #6B7280);
   text-transform: uppercase;
   letter-spacing: .04em;
 }
 .stats-trio .v {
   font-size: 18px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ink, #111827);
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
@@ -700,35 +702,35 @@ function maskPhone(p: string): string {
 .stats-trio .v small {
   font-size: 11px;
   font-weight: 400;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
 }
 .sub-muted {
   font-size: 10.5px;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   margin-top: 2px;
 }
 
 .d-section { margin-bottom: 16px }
 /* 2026-06-06 — SDK quota trong panel chi tiết */
 .sdk-detail { display: flex; flex-direction: column; gap: 8px; }
-.sdk-tot { font-size: 13px; color: #4b5563; }
-.sdk-tot b { font-size: 15px; color: #1f2937; }
+.sdk-tot { font-size: 13px; color: var(--ink-2, #4b5563); }
+.sdk-tot b { font-size: 15px; color: var(--ink, #1f2937); }
 .sdkd-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: baseline; }
-.sdkd-lbl { font-size: 12.5px; color: #4b5563; }
-.sdkd-val { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.sdkd-val small { font-weight: 500; color: #9ca3af; }
-.sdkd-bar { grid-column: 1 / -1; height: 5px; background: #f3f4f6; border-radius: 99px; overflow: hidden; }
-.sdkd-bar > i { display: block; height: 100%; border-radius: 99px; background: #2563eb; }
+.sdkd-lbl { font-size: 12.5px; color: var(--ink-2, #4b5563); }
+.sdkd-val { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink, #111827); }
+.sdkd-val small { font-weight: 500; color: var(--ink-4, #9ca3af); }
+.sdkd-bar { grid-column: 1 / -1; height: 5px; background: var(--surface-3, #f3f4f6); border-radius: 99px; overflow: hidden; }
+.sdkd-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--brand, #2563eb); }
 .sdkd-row.q-warn .sdkd-bar > i { background: #f59e0b; } .sdkd-row.q-warn .sdkd-val { color: #d97706; }
 .sdkd-row.q-crit .sdkd-bar > i { background: #ef4444; } .sdkd-row.q-crit .sdkd-val { color: #dc2626; }
-.sdkd-extra { font-size: 12px; color: #6b7280; margin-top: 2px; }
-.sdkd-extra b { color: #1f2937; }
+.sdkd-extra { font-size: 12px; color: var(--ink-3, #6b7280); margin-top: 2px; }
+.sdkd-extra b { color: var(--ink, #1f2937); }
 .d-section .h {
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: .06em;
-  color: #6B7280;
+  color: var(--ink-3, #6B7280);
   margin-bottom: 8px;
   display: flex;
   justify-content: space-between;
@@ -736,16 +738,16 @@ function maskPhone(p: string): string {
 }
 .d-section .link {
   font-size: 11px;
-  color: #4F46E5;
+  color: var(--brand, #1385bd);
   text-transform: none;
   letter-spacing: 0;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .muted-italic {
   font-size: 12px;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   font-style: italic;
   padding: 8px 0;
 }
@@ -755,9 +757,9 @@ function maskPhone(p: string): string {
   align-items: center;
   gap: 10px;
   padding: 7px 9px;
-  border: 1px solid #F3F4F6;
-  border-radius: 9px;
-  background: white;
+  border: 1px solid var(--line, #F3F4F6);
+  border-radius: var(--ui-r-ctrl, 8px);
+  background: var(--surface, #fff);
   margin-bottom: 6px;
 }
 .avatar-mini {
@@ -776,14 +778,14 @@ function maskPhone(p: string): string {
 .nm-col .nm {
   font-size: 12.5px;
   font-weight: 500;
-  color: #111827;
+  color: var(--ink, #111827);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .nm-col .em {
   font-size: 10.5px;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
 }
 .role-badge {
   font-size: 10px;
@@ -798,11 +800,11 @@ function maskPhone(p: string): string {
 /* Owner row in detail drawer — Phase 4 2026-05-22 */
 .owner-row-detail {
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px; background: #EFF6FF; border: 1px solid #DBEAFE; border-radius: 8px;
+  padding: 10px 12px; background: var(--brand-soft, #EFF6FF); border: 1px solid rgba(23, 134, 190, 0.3); border-radius: var(--ui-r-ctrl, 8px);
 }
 .owner-meta { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 .dept-chip {
-  background: #F3F4F6; color: #374151; font-size: 11px; font-weight: 600;
+  background: var(--surface-3, #F3F4F6); color: var(--ink-2, #374151); font-size: 11px; font-weight: 600;
   padding: 2px 8px; border-radius: 6px;
 }
 .role-chip {
@@ -816,7 +818,7 @@ function maskPhone(p: string): string {
 .metrics-group { margin-bottom: 14px; }
 .metrics-group:last-child { margin-bottom: 0; }
 .metrics-title {
-  font-size: 11px; color: #6B7280; text-transform: uppercase;
+  font-size: 11px; color: var(--ink-3, #6B7280); text-transform: uppercase;
   letter-spacing: 0.04em; font-weight: 700; margin-bottom: 6px;
 }
 .metrics-grid {
@@ -826,7 +828,7 @@ function maskPhone(p: string): string {
 .metrics-grid.grid-4 { grid-template-columns: repeat(4, 1fr); }
 .metric-cell {
   display: flex; align-items: center; gap: 8px;
-  background: #F9FAFB; border: 1px solid #F3F4F6; border-radius: 8px;
+  background: var(--surface-2, #F9FAFB); border: 1px solid var(--line, #F3F4F6); border-radius: var(--ui-r-ctrl, 8px);
   padding: 8px 10px;
 }
 .metric-cell.tight { flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; }
@@ -836,26 +838,26 @@ function maskPhone(p: string): string {
   font-size: 14px; font-weight: 700; flex-shrink: 0;
 }
 .metric-icon.icon-friend   { background: #E0E7FF; color: #4338CA; }
-.metric-icon.icon-stranger { background: #F3F4F6; color: #6B7280; }
+.metric-icon.icon-stranger { background: var(--surface-3, #F3F4F6); color: var(--ink-3, #6B7280); }
 .metric-icon.icon-user     { background: #DCFCE7; color: #15803D; }
 .metric-icon.icon-bot      { background: #F5F3FF; color: #6D28D9; }
 .metric-info { min-width: 0; }
-.metric-label { font-size: 11px; color: #6B7280; line-height: 1.2; }
+.metric-label { font-size: 11px; color: var(--ink-3, #6B7280); line-height: 1.2; }
 .metric-value {
-  font-size: 16px; font-weight: 700; color: #111827;
+  font-size: 16px; font-weight: 700; color: var(--ink, #111827);
   font-variant-numeric: tabular-nums; line-height: 1.2; margin-top: 2px;
 }
 .role-badge.editor { background: #D1FAE5; color: #065F46 }
-.role-badge.viewer { background: #F3F4F6; color: #4B5563 }
+.role-badge.viewer { background: var(--surface-3, #F3F4F6); color: var(--ink-2, #4B5563) }
 .x {
   cursor: pointer;
-  color: #9CA3AF;
+  color: var(--ink-4, #9CA3AF);
   font-size: 14px;
   padding: 2px 4px;
   background: transparent;
   border: none;
 }
-.x:hover { color: #EF4444 }
+.x:hover { color: var(--error, #EF4444) }
 
 .actions-grid {
   display: grid;
@@ -867,76 +869,103 @@ function maskPhone(p: string): string {
   align-items: center;
   gap: 9px;
   padding: 9px 11px;
-  background: white;
-  border: 1px solid #F3F4F6;
-  border-radius: 9px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #F3F4F6);
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   font-size: 12px;
-  color: #4B5563;
+  color: var(--ink-2, #4B5563);
   text-align: left;
+  font-family: inherit;
 }
 .action-btn:hover:not(:disabled) {
-  border-color: #D1D5DB;
-  background: #FAFBFC;
+  border-color: var(--brand, #1385bd);
+  background: var(--surface-3, #FAFBFC);
 }
 .action-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.action-btn svg { width: 14px; height: 14px; color: #6B7280; flex-shrink: 0 }
+.action-btn svg { width: 14px; height: 14px; color: var(--ink-3, #6B7280); flex-shrink: 0 }
 .action-btn .lbl { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .action-btn.full { grid-column: 1/-1 }
 
 /* Cầu Telegram */
-.tg-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #374151 }
+.tg-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2, #374151) }
 .tg-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0 }
 .tg-dot.on { background: #10B981 }
 .tg-dot.off { background: #9CA3AF }
-.tg-chat { color: #6B7280 }
+.tg-chat { color: var(--ink-3, #6B7280) }
 .tg-code {
   margin-top: 8px;
   padding: 8px 10px;
-  background: #EFF6FF;
-  border: 1px solid #BFDBFE;
-  border-radius: 8px;
+  background: var(--brand-soft, #EFF6FF);
+  border: 1px solid rgba(23, 134, 190, 0.3);
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12px;
-  color: #1E3A8A;
+  color: var(--brand-700, #1E3A8A);
 }
 .tg-code code {
-  background: #DBEAFE;
+  background: var(--surface, #DBEAFE);
   padding: 2px 6px;
   border-radius: 5px;
   font-weight: 600;
   user-select: all;
 }
-.tg-code-hint { color: #6B7280; font-size: 11px; margin-top: 4px }
-.tg-err { margin-top: 8px; font-size: 12px; color: #B91C1C }
+.tg-code-hint { color: var(--ink-3, #6B7280); font-size: 11px; margin-top: 4px }
+.tg-err { margin-top: 8px; font-size: 12px; color: var(--error, #B91C1C) }
 
 .danger-zone {
-  border: 1px dashed #FECACA;
-  border-radius: 9px;
+  border: 1px dashed rgba(240, 68, 56, 0.4);
+  border-radius: var(--ui-r-ctrl, 8px);
   padding: 10px 12px;
-  background: #FEFAFA;
+  background: var(--error-soft, #FEFAFA);
 }
 .dz-ttl {
   font-size: 11px;
   font-weight: 700;
-  color: #B91C1C;
+  color: var(--error, #B91C1C);
   text-transform: uppercase;
   letter-spacing: .06em;
   margin-bottom: 6px;
 }
 .dz-btn {
-  background: white;
-  border: 1px solid #FECACA;
-  color: #B91C1C;
+  background: var(--surface, #fff);
+  border: 1px solid rgba(240, 68, 56, 0.4);
+  color: var(--error, #B91C1C);
   font-size: 12px;
   font-weight: 500;
   padding: 6px 10px;
-  border-radius: 7px;
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   margin-right: 6px;
+  font-family: inherit;
 }
-.dz-btn:hover:not(:disabled) { background: #FEF2F2 }
+.dz-btn:hover:not(:disabled) { background: var(--error-soft, #FEF2F2) }
 .dz-btn:disabled { opacity: 0.4; cursor: not-allowed }
+:global([data-theme="dark"]) .status.ok,
+:global([data-theme="dark"]) .stats-trio .v.success,
+:global([data-theme="dark"]) .role-badge.editor,
+:global([data-theme="dark"]) .metric-icon.icon-user { color: #86efac; }
+:global([data-theme="dark"]) .role-badge.editor,
+:global([data-theme="dark"]) .metric-icon.icon-user { background: rgba(34, 197, 94, 0.16); }
+:global([data-theme="dark"]) .status.warn,
+:global([data-theme="dark"]) .stats-trio .v.warning,
+:global([data-theme="dark"]) .role-chip.deputy,
+:global([data-theme="dark"]) .sdkd-row.q-warn .sdkd-val { color: #fcd34d; }
+:global([data-theme="dark"]) .role-chip.deputy { background: rgba(245, 165, 36, 0.18); }
+:global([data-theme="dark"]) .status.err,
+:global([data-theme="dark"]) .stats-trio .v.error,
+:global([data-theme="dark"]) .sdkd-row.q-crit .sdkd-val,
+:global([data-theme="dark"]) .tg-err,
+:global([data-theme="dark"]) .dz-ttl,
+:global([data-theme="dark"]) .dz-btn { color: #fca5a5; }
+:global([data-theme="dark"]) .role-badge.owner,
+:global([data-theme="dark"]) .role-chip.leader,
+:global([data-theme="dark"]) .tg-code,
+:global([data-theme="dark"]) .metric-icon.icon-friend { color: #93c5fd; }
+:global([data-theme="dark"]) .role-badge.owner,
+:global([data-theme="dark"]) .role-chip.leader,
+:global([data-theme="dark"]) .metric-icon.icon-friend { background: rgba(59, 130, 246, 0.18); }
+:global([data-theme="dark"]) .metric-icon.icon-bot { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
 </style>

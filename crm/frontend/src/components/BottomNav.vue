@@ -1,8 +1,14 @@
 <template>
-  <v-bottom-navigation grow :model-value="activeTab" @update:model-value="navigate" style="position: fixed; bottom: 0; left: 0; right: 0; z-index: 100; padding-bottom: env(safe-area-inset-bottom);">
+  <v-bottom-navigation
+    grow
+    :model-value="activeTab"
+    color="primary"
+    class="mobile-bottom-nav"
+    @update:model-value="navigate"
+  >
     <v-btn v-for="tab in tabs" :key="tab.path" :value="tab.path">
-      <v-icon>{{ tab.icon }}</v-icon>
-      <span class="text-caption">{{ tab.title }}</span>
+      <v-icon size="20">{{ tab.icon }}</v-icon>
+      <span class="text-caption mt-1">{{ tab.title }}</span>
     </v-btn>
   </v-bottom-navigation>
 </template>
@@ -22,6 +28,7 @@ const tabs = [
 ];
 
 const activeTab = computed(() => {
+  if (route.path.startsWith('/chat')) return '/chat';
   return tabs.find(t => t.path === route.path)?.path ?? '/chat';
 });
 
@@ -29,3 +36,18 @@ function navigate(path: string) {
   router.push(path);
 }
 </script>
+
+<style scoped>
+.mobile-bottom-nav {
+  position: fixed !important;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  border-top: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #ffffff) !important;
+  color: var(--ink-2, #475066) !important;
+  box-shadow: var(--sh-sm, 0 -2px 10px rgba(20, 26, 36, 0.04)) !important;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+</style>

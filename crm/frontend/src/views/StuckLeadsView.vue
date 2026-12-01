@@ -332,79 +332,91 @@ onMounted(loadData);
 .stuck-view {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 24px;
+  padding: var(--ui-pad-page, 16px 20px);
+  color: var(--ink, #141a24);
 }
 
 .stuck-header {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
 }
 .stuck-header h1 {
-  font-size: 24px;
+  font-size: 19px;
+  font-weight: 700;
   margin: 0;
   flex: 1;
+  min-width: 200px;
   display: flex;
   align-items: center;
   gap: 8px;
+  color: var(--ink, #141a24);
 }
 .count-badge {
-  background: #DC2626;
+  background: var(--error, #f04438);
   color: white;
-  font-size: 14px;
-  padding: 2px 10px;
+  font-size: 12px;
+  padding: 2px 9px;
   border-radius: 12px;
   font-weight: 700;
 }
 .back-btn,
 .refresh-btn,
 .scan-btn {
-  background: #fff;
-  border: 1px solid #E5E7EB;
-  padding: 8px 14px;
-  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--ui-h-ctrl, 34px);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  color: var(--ink-2, #475066);
+  padding: 0 13px;
+  border-radius: var(--ui-r-ctrl, 8px);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
 }
+.back-btn:hover,
+.refresh-btn:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); }
 .scan-btn {
-  background: #6366F1;
+  background: var(--brand, #1786be);
   color: white;
-  border-color: #6366F1;
+  border-color: var(--brand, #1786be);
 }
-.scan-btn:hover {
-  background: #4F46E5;
+.scan-btn:hover:not(:disabled) {
+  background: var(--brand-600, #0f6fa0);
 }
 .stuck-actions {
   display: flex;
   gap: 8px;
 }
 
-/* Phase 6 polish — Search box trong Stuck Dashboard */
+/* Search box */
 .stuck-search {
   position: relative;
   flex: 1;
-  max-width: 360px;
-  margin: 0 12px;
+  min-width: 200px;
+  max-width: 340px;
 }
 .search-input {
   width: 100%;
-  height: 36px;
+  height: var(--ui-h-ctrl, 34px);
   padding: 0 32px 0 12px;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 13px;
-  background: #fff;
-  color: #111827;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .search-input:focus {
-  border-color: #6366F1;
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+  border-color: var(--brand, #1786be);
+  box-shadow: 0 0 0 2px var(--brand-soft, #e4f1f8);
 }
-.search-input::placeholder { color: #9CA3AF; }
+.search-input::placeholder { color: var(--ink-4, #97a0b3); }
 .clear-search {
   position: absolute;
   right: 6px;
@@ -413,21 +425,22 @@ onMounted(loadData);
   background: transparent;
   border: none;
   font-size: 16px;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
 }
-.clear-search:hover { color: #111827; background: #F3F4F6; }
+.clear-search:hover { color: var(--ink, #141a24); background: var(--surface-3, #f1f4f9); }
 
 .loading,
 .error,
 .empty {
-  background: #fff;
-  border-radius: 12px;
-  padding: 48px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
+  padding: 48px 20px;
   text-align: center;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
 }
 .empty-icon {
   font-size: 48px;
@@ -435,7 +448,7 @@ onMounted(loadData);
 }
 .empty h2 {
   margin: 0 0 8px;
-  color: #111827;
+  color: var(--ink, #141a24);
 }
 
 .stuck-banner {
@@ -461,19 +474,21 @@ onMounted(loadData);
   gap: 16px;
 }
 .stage-group {
-  background: white;
-  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-card, 12px);
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+  box-shadow: var(--sh-xs, 0 1px 2px rgba(20,26,36,0.04));
 }
 .stage-header {
   padding: 12px 16px;
-  background: #FAFBFC;
-  border-bottom: 1px solid #F3F4F6;
-  border-left: 4px solid #6B7280;
+  background: var(--surface-2, #f7f9fc);
+  border-bottom: 1px solid var(--line, #e7eaf0);
+  border-left: 4px solid var(--ink-4, #97a0b3);
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 .stage-chip {
   padding: 3px 10px;
@@ -484,11 +499,11 @@ onMounted(loadData);
 }
 .stage-meta {
   font-size: 13px;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
 }
 .alert-label {
   font-size: 12px;
-  color: #4B5563;
+  color: var(--ink-2, #475066);
   font-style: italic;
   margin-left: auto;
 }
@@ -501,7 +516,7 @@ onMounted(loadData);
   grid-template-columns: 40px 1fr auto;
   gap: 12px;
   padding: 14px 16px;
-  border-bottom: 1px solid #F3F4F6;
+  border-bottom: 1px solid var(--line-2, #eef1f6);
   align-items: center;
 }
 .friend-row:last-child {
@@ -511,7 +526,7 @@ onMounted(loadData);
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #818CF8, #C084FC);
+  background: linear-gradient(135deg, var(--brand, #1786be), var(--brand-600, #0f6fa0));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -581,35 +596,36 @@ onMounted(loadData);
 .btn-secondary,
 .btn-ghost {
   border: none;
-  padding: 6px 12px;
-  border-radius: 6px;
+  height: var(--ui-h-sm, 30px);
+  padding: 0 11px;
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
 .btn-primary {
-  background: #6366F1;
+  background: var(--brand, #1786be);
   color: white;
 }
 .btn-primary:hover {
-  background: #4F46E5;
+  background: var(--brand-600, #0f6fa0);
 }
 .btn-secondary {
-  background: #F3F4F6;
-  color: #374151;
-  border: 1px solid #E5E7EB;
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink-2, #475066);
+  border: 1px solid var(--line, #e7eaf0);
 }
 .btn-ghost {
   background: transparent;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
 }
 
 .toast {
   position: fixed;
   top: 24px;
   right: 24px;
-  background: #111827;
+  background: #141a24;
   color: white;
   padding: 12px 20px;
   border-radius: 10px;
@@ -632,22 +648,23 @@ onMounted(loadData);
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(17, 24, 39, 0.5);
+  background: rgba(15, 23, 42, 0.5);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 1200;
 }
 .modal-card {
-  background: white;
-  border-radius: 12px;
-  width: 90%;
-  max-width: 520px;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-modal, 14px);
+  width: min(520px, calc(100vw - 24px));
   overflow: hidden;
 }
 .modal-header {
-  padding: 16px 20px;
-  border-bottom: 1px solid #F3F4F6;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-2, #eef1f6);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -659,24 +676,26 @@ onMounted(loadData);
 .modal-close {
   border: none;
   background: transparent;
-  font-size: 24px;
+  font-size: 22px;
   cursor: pointer;
-  color: #9CA3AF;
+  color: var(--ink-4, #97a0b3);
 }
 .modal-body {
-  padding: 16px 20px;
+  padding: 16px 18px;
 }
 .modal-label {
   display: block;
   font-size: 12px;
   font-weight: 600;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
   margin-bottom: 8px;
 }
 .modal-textarea {
   width: 100%;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-ctrl, 8px);
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
   padding: 10px;
   font-family: inherit;
   font-size: 13px;
@@ -684,14 +703,19 @@ onMounted(loadData);
 }
 .modal-hint {
   font-size: 11px;
-  color: #9CA3AF;
+  color: var(--ink-4, #97a0b3);
   margin-top: 8px;
 }
 .modal-footer {
-  padding: 12px 20px;
-  border-top: 1px solid #F3F4F6;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-2, #eef1f6);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+@media (max-width: 767px) {
+  .stuck-view { padding: var(--ui-pad-page-m, 12px); }
+  .friend-row { grid-template-columns: 40px 1fr; }
+  .friend-actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; }
 }
 </style>

@@ -204,16 +204,16 @@ const showPwModal = ref(false);
 .page-desc { font-size: 13px; color: var(--ink-3, #6b7488); margin: 0; }
 
 .card {
-  background: #fff;
+  background: var(--surface, #fff);
   border: 1px solid var(--line, #e7eaf0);
-  border-radius: var(--r-lg, 14px);
-  box-shadow: var(--sh-sm, 0 1px 3px rgba(20,26,36,.06));
-  margin-bottom: 18px;
+  border-radius: var(--ui-r-card, 12px);
+  box-shadow: var(--sh-xs, 0 1px 2px rgba(20,26,36,.04));
+  margin-bottom: 16px;
   overflow: hidden;
 }
-.card-pad { padding: 22px 24px; }
+.card-pad { padding: 18px 20px; }
 .card-head {
-  padding: 14px 24px;
+  padding: 13px 20px;
   border-bottom: 1px solid var(--line-2, #eef1f6);
   display: flex; align-items: center; justify-content: space-between;
 }
@@ -253,11 +253,12 @@ const showPwModal = ref(false);
 }
 .fval { font-size: 14px; color: var(--ink, #141a24); font-weight: 500; flex: 1; }
 .finput {
-  flex: 1; max-width: 360px; padding: 9px 12px; font-size: 14px;
-  border: 1px solid var(--line, #e7eaf0); border-radius: var(--r-sm, 8px);
+  flex: 1; max-width: 360px; height: var(--ui-h-ctrl, 34px); padding: 0 11px; font-size: 13.5px;
+  border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-ctrl, 8px);
+  background: var(--surface, #fff); color: var(--ink, #141a24);
   outline: none; font-family: inherit;
 }
-.finput:focus { border-color: var(--brand, #1786be); box-shadow: 0 0 0 3px rgba(23,134,190,.12); }
+.finput:focus { border-color: var(--brand, #1786be); box-shadow: 0 0 0 2px var(--brand-soft, #e4f1f8); }
 .locked {
   font-size: 11px; color: var(--ink-4, #97a0b3);
   background: var(--surface-3, #f1f4f9); padding: 2px 8px; border-radius: var(--r-pill, 999px);
@@ -265,12 +266,12 @@ const showPwModal = ref(false);
 
 /* Role chip */
 .role-chip { font-size: 11.5px; font-weight: 700; padding: 3px 11px; border-radius: var(--r-pill, 999px); }
-.role-owner { background: #fdf4e3; color: #92610c; }
-.role-admin { background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #0b5880); }
-.role-member { background: #e8f6ed; color: #166534; }
+.role-owner { background: var(--warning-soft, #fdf4e3); color: #92610c; }
+.role-admin { background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be); }
+.role-member { background: var(--success-soft, #e8f6ed); color: #166534; }
 
 /* Security */
-.sec-row { display: flex; align-items: center; justify-content: space-between; }
+.sec-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .sec-lbl { font-size: 14px; font-weight: 600; color: var(--ink, #141a24); }
 .sec-sub { font-size: 12.5px; color: var(--ink-3, #6b7488); margin-top: 2px; }
 
@@ -278,13 +279,13 @@ const showPwModal = ref(false);
 .shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .sc {
   display: flex; align-items: center; gap: 12px; padding: 14px 16px;
-  border: 1px solid var(--line, #e7eaf0); border-radius: var(--r-md, 10px);
-  cursor: pointer; background: #fff; text-decoration: none;
+  border: 1px solid var(--line, #e7eaf0); border-radius: var(--ui-r-card, 12px);
+  cursor: pointer; background: var(--surface, #fff); text-decoration: none;
 }
 .sc:hover { border-color: var(--brand, #1786be); background: var(--brand-softer, #f2f8fc); }
 .sc-ic {
-  width: 36px; height: 36px; border-radius: var(--r-sm, 8px); flex-shrink: 0;
-  background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #0b5880);
+  width: 36px; height: 36px; border-radius: var(--ui-r-ctrl, 8px); flex-shrink: 0;
+  background: var(--brand-soft, #e4f1f8); color: var(--brand, #1786be);
   display: flex; align-items: center; justify-content: center; font-size: 18px;
 }
 .sc-txt { flex: 1; }
@@ -295,16 +296,27 @@ const showPwModal = ref(false);
 /* Buttons */
 .row-end { display: flex; justify-content: flex-end; gap: 10px; padding-top: 0; }
 .btn {
-  padding: 9px 16px; font-size: 13px; font-weight: 600;
-  border-radius: var(--r-sm, 8px); border: 1px solid var(--line, #e7eaf0);
-  background: #fff; color: var(--ink, #141a24); cursor: pointer; font-family: inherit;
+  height: var(--ui-h-ctrl, 34px); padding: 0 14px; font-size: 13px; font-weight: 600;
+  border-radius: var(--ui-r-ctrl, 8px); border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #fff); color: var(--ink, #141a24); cursor: pointer; font-family: inherit;
   display: inline-flex; align-items: center; gap: 7px;
 }
 .btn:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); }
 .btn:disabled { opacity: .55; cursor: default; }
-.btn-sm { padding: 6px 12px; font-size: 12.5px; }
+.btn-sm { height: var(--ui-h-sm, 30px); padding: 0 11px; font-size: 12.5px; }
 .btn-primary { background: var(--brand, #1786be); border-color: var(--brand, #1786be); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--brand-600, #0f6fa0); }
-.btn-danger { color: var(--error, #f04438); border-color: #f5c4c0; }
+.btn-danger { color: var(--error, #f04438); border-color: color-mix(in srgb, var(--error, #f04438) 38%, transparent); }
 .btn-danger:hover:not(:disabled) { background: var(--error-soft, #fdeceb); }
+
+:global([data-theme="dark"]) .account-page .role-owner { color: #fcd34d; }
+:global([data-theme="dark"]) .account-page .role-member { color: #86efac; }
+
+@media (max-width: 767px) {
+  .hero { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .frow { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .flabel { width: auto; }
+  .finput { max-width: none; width: 100%; }
+  .shortcuts { grid-template-columns: 1fr; }
+}
 </style>

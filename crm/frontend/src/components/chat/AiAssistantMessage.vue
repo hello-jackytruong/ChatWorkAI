@@ -103,14 +103,14 @@ function formatTime(iso: string): string {
 }
 .ai-body { flex: 1; min-width: 0; }
 .ai-bubble {
-  background: #eff6ff;
-  border-left: 3px solid #3b82f6;
+  background: var(--brand-soft, #eff6ff);
+  border-left: 3px solid var(--brand, #3b82f6);
   border-radius: 12px;
   border-bottom-left-radius: 4px;
   padding: 10px 14px;
   /* M55.4 2026-05-30: tăng 13→14px đồng nhất MessageBubble (.bubble = 14px) */
   font-size: 14px;
-  color: #1e3a8a;
+  color: var(--ink, #1e3a8a);
 }
 .ai-label {
   display: flex;
@@ -120,7 +120,7 @@ function formatTime(iso: string): string {
 }
 .ai-label-text {
   font-size: 10px;
-  color: #6366f1;
+  color: var(--brand, #6366f1);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.5px;

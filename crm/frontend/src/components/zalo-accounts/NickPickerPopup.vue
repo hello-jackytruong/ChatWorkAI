@@ -363,10 +363,11 @@ const NickRow = (rawProps: any) => {
 <style scoped>
 .npp-dropdown {
   z-index: 11000; /* trên panel lead (9999) + modal note (10000) để không bị che */
-  background: #ffffff;
-  border: 1px solid #d1d5db;
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18), 0 4px 8px rgba(15, 23, 42, 0.08);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, #d1d5db);
+  border-radius: var(--ui-r-card, 12px);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22), 0 4px 8px rgba(15, 23, 42, 0.1);
   max-height: 400px;
   display: flex; flex-direction: column;
   overflow: hidden;
@@ -375,9 +376,9 @@ const NickRow = (rawProps: any) => {
 .npp-arrow {
   position: absolute;
   width: 14px; height: 14px;
-  background: #ffffff;
-  border-left: 1px solid #d1d5db;
-  border-top: 1px solid #d1d5db;
+  background: var(--surface, #ffffff);
+  border-left: 1px solid var(--line, #d1d5db);
+  border-top: 1px solid var(--line, #d1d5db);
   transform: rotate(45deg);
 }
 .npp-placement-bottom .npp-arrow { top: -8px; }
@@ -389,45 +390,45 @@ const NickRow = (rawProps: any) => {
 .npp-header {
   display: flex; align-items: center; justify-content: space-between;
   padding: 10px 14px 8px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--line, #e5e7eb);
   flex-shrink: 0;
-  background: #ffffff;
+  background: var(--surface, #ffffff);
   position: relative;
   z-index: 1;
 }
 .npp-title {
   font-size: 13px;
   font-weight: 600;
-  color: #181d26;
+  color: var(--ink, #181d26);
 }
 .npp-close {
   background: transparent;
   border: none;
   font-size: 15px;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 6px;
   line-height: 1;
 }
-.npp-close:hover { background: #f8fafc; color: #181d26; }
+.npp-close:hover { background: var(--surface-3, #f8fafc); color: var(--ink, #181d26); }
 
 .npp-search-wrap { padding: 8px 14px 4px; flex-shrink: 0; }
 .npp-search {
   width: 100%;
-  height: 30px;
+  height: var(--ui-h-sm, 30px);
   padding: 0 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
   font-size: 12.5px;
   font-family: inherit;
-  color: #181d26;
-  background: #f8fafc;
+  color: var(--ink, #181d26);
+  background: var(--surface-2, #f8fafc);
 }
 .npp-search:focus {
   outline: none;
-  border-color: #181d26;
-  background: #ffffff;
+  border-color: var(--brand, #1385bd);
+  background: var(--surface, #ffffff);
 }
 
 .npp-body {
@@ -438,7 +439,7 @@ const NickRow = (rawProps: any) => {
 .npp-empty {
   padding: 20px 12px;
   text-align: center;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   font-size: 12.5px;
 }
 
@@ -448,7 +449,7 @@ const NickRow = (rawProps: any) => {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   margin-bottom: 6px;
@@ -456,7 +457,7 @@ const NickRow = (rawProps: any) => {
 .npp-count {
   font-size: 10.5px;
   font-weight: 500;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   opacity: 0.7;
   text-transform: none;
 }
@@ -473,35 +474,34 @@ const NickRow = (rawProps: any) => {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border: 1px solid #e5e7eb;
-  border-radius: 7px;
-  background: #ffffff;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: var(--ui-r-ctrl, 8px);
+  background: var(--surface, #ffffff);
   cursor: pointer;
   font-family: inherit;
   font-size: 12.5px;
-  color: #181d26;
+  color: var(--ink, #181d26);
   text-align: left;
   transition: background 0.12s, border-color 0.12s;
   position: relative;
   min-width: 0;
 }
 :deep(.npp-pill:hover:not(:disabled)) {
-  background: #f8fafc;
-  border-color: #181d26;
+  background: var(--surface-3, #f8fafc);
+  border-color: var(--brand, #1385bd);
 }
 :deep(.npp-pill:disabled) { cursor: not-allowed; opacity: 0.55; }
 
 :deep(.npp-pill.locked) {
-  background: #fffbeb;
-  border-color: #f4d35e;
+  background: var(--warning-soft, #fffbeb);
+  border-color: rgba(245, 165, 36, 0.45);
 }
 :deep(.npp-pill.locked:hover:not(:disabled)) {
-  background: #fef3c7;
-  border-color: #d97706;
+  border-color: var(--warning, #d97706);
 }
 :deep(.npp-pill.blocked) {
-  background: #f8fafc;
-  border-color: #e5e7eb;
+  background: var(--surface-2, #f8fafc);
+  border-color: var(--line, #e5e7eb);
   cursor: not-allowed;
   opacity: 0.6;
 }
@@ -510,12 +510,12 @@ const NickRow = (rawProps: any) => {
   width: 28px; height: 28px;
   border-radius: 50%;
   overflow: hidden;
-  background: #e0e2e6;
+  background: var(--surface-3, #e0e2e6);
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #181d26;
+  color: var(--ink, #181d26);
   font-weight: 600;
   font-size: 12px;
 }
@@ -529,7 +529,7 @@ const NickRow = (rawProps: any) => {
 :deep(.npp-pill-name) {
   font-size: 12.5px;
   font-weight: 500;
-  color: #181d26;
+  color: var(--ink, #181d26);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -537,7 +537,7 @@ const NickRow = (rawProps: any) => {
 }
 :deep(.npp-pill-owner) {
   font-size: 10.5px;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -550,10 +550,10 @@ const NickRow = (rawProps: any) => {
 
 .npp-hint {
   padding: 8px 14px;
-  border-top: 1px solid #e5e7eb;
-  background: #f8fafc;
+  border-top: 1px solid var(--line, #e5e7eb);
+  background: var(--surface-2, #f8fafc);
   font-size: 10.5px;
-  color: #41454d;
+  color: var(--ink-3, #41454d);
   line-height: 1.4;
   flex-shrink: 0;
 }

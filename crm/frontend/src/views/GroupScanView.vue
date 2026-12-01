@@ -7,47 +7,43 @@
    (partial = roster + cảnh báo "quét 1 phần")
 -->
 <template>
-  <div class="d-flex flex-column h-100">
-    <!-- Toolbar: account picker + back to groups -->
-    <div class="d-flex align-center pa-4 pb-2 gap-3">
-      <div>
-        <div class="text-caption text-medium-emphasis">Nhóm Zalo / Quét thành viên</div>
-        <h1 class="text-h5">Quét nhóm &amp; thành viên</h1>
-      </div>
-      <v-spacer />
-      <v-select
-        v-model="selectedAccountId"
-        :items="accounts"
-        item-title="displayName"
-        item-value="id"
-        label="Tài khoản"
-        variant="outlined"
-        density="compact"
-        hide-details
-        style="max-width: 240px"
-        :loading="accountLoading"
-        @update:model-value="onAccountChange"
-      >
-        <template #item="{ props: itemProps, item }">
-          <v-list-item v-bind="itemProps">
-            <template #append>
-              <v-chip
-                size="x-small"
-                :color="acctOnline(item) ? 'success' : 'error'"
-                variant="tonal"
-              >
-                {{ acctOnline(item) ? 'Online' : 'Offline' }}
-              </v-chip>
-            </template>
-          </v-list-item>
-        </template>
-      </v-select>
-    </div>
+  <div class="d-flex flex-column h-100 gs-page">
+    <PilotPageHeader title="Quét nhóm &amp; thành viên" subtitle="Nhóm Zalo / Quét thành viên" bar>
+      <template #actions>
+        <v-select
+          v-model="selectedAccountId"
+          :items="accounts"
+          item-title="displayName"
+          item-value="id"
+          label="Tài khoản"
+          variant="outlined"
+          density="compact"
+          hide-details
+          class="gs-account-select"
+          :loading="accountLoading"
+          @update:model-value="onAccountChange"
+        >
+          <template #item="{ props: itemProps, item }">
+            <v-list-item v-bind="itemProps">
+              <template #append>
+                <v-chip
+                  size="x-small"
+                  :color="acctOnline(item) ? 'success' : 'error'"
+                  variant="tonal"
+                >
+                  {{ acctOnline(item) ? 'Online' : 'Offline' }}
+                </v-chip>
+              </template>
+            </v-list-item>
+          </template>
+        </v-select>
+      </template>
+    </PilotPageHeader>
 
-    <div class="flex-1-1 overflow-auto px-4 pb-4">
+    <div class="flex-1-1 overflow-auto gs-body">
       <!-- ════════ STATE 1: PICK GROUPS ════════ -->
       <v-card v-if="phase === 'pick'" variant="outlined" class="d-flex flex-column">
-        <div class="d-flex align-center gap-3 pa-4 border-b">
+        <div class="d-flex align-center flex-wrap gap-3 pa-4 border-b">
           <div>
             <div class="text-subtitle-1 font-weight-bold">Chọn nhóm để quét thành viên</div>
             <div class="text-caption text-medium-emphasis">
@@ -118,7 +114,7 @@
         </v-list>
 
         <!-- sticky action bar -->
-        <div class="d-flex align-center gap-3 pa-3 border-t sticky-bar">
+        <div class="d-flex align-center flex-wrap gap-3 pa-3 border-t sticky-bar">
           <div class="text-body-2 font-weight-medium">
             Đã chọn <span class="text-primary font-weight-bold">{{ selectedIds.size }}</span> nhóm
             <span v-if="selectedIds.size" class="text-medium-emphasis">
@@ -270,15 +266,15 @@
           Chiến dịch nên lọc <b>"Là bạn"</b> hoặc bật bước kết bạn trước.
         </v-alert>
 
-        <v-data-table
-          :headers="memberHeaders"
-          :items="filteredMembers"
-          :loading="scanMembersLoading"
-          :search="memberSearch"
-          item-value="id"
-          density="comfortable"
-          class="mt-2"
-        >
+        <div class="gs-table-wrap mt-2">
+          <v-data-table
+            :headers="memberHeaders"
+            :items="filteredMembers"
+            :loading="scanMembersLoading"
+            :search="memberSearch"
+            item-value="id"
+            density="comfortable"
+          >
           <template #item.member="{ item }">
             <div class="d-flex align-center gap-3 py-1">
               <v-avatar :image="item.avatarUrl || undefined" :color="avatarColor(item.id)" size="36">
@@ -310,7 +306,8 @@
           <template #item.harvestedAt="{ item }">
             <span class="text-medium-emphasis">{{ formatTime(item.harvestedAt) }}</span>
           </template>
-        </v-data-table>
+          </v-data-table>
+        </div>
       </v-card>
     </div>
 
@@ -323,6 +320,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import PilotPageHeader from '@/components/ui/PilotPageHeader.vue';
 import { useSelectedAccount } from '@/composables/use-selected-account';
 import { useGroups, type GroupScanMember } from '@/composables/use-groups';
 
@@ -516,6 +514,18 @@ onBeforeUnmount(stopPolling);
 </script>
 
 <style scoped>
+.gs-page { background: var(--pilot-surface-muted, #f7f9fc); }
+.gs-body { padding: var(--ui-pad-page, 16px 20px); }
+.gs-page :deep(.v-card) {
+  border-radius: var(--ui-r-card, 12px) !important;
+  border-color: var(--pilot-border, #e7eaf0) !important;
+}
+.gs-page :deep(.v-btn) {
+  border-radius: var(--ui-r-ctrl, 8px);
+  text-transform: none;
+  font-weight: 600;
+  letter-spacing: 0;
+}
 .gap-1 { gap: 4px; }
 .gap-2 { gap: 8px; }
 .gap-3 { gap: 12px; }
@@ -533,7 +543,11 @@ onBeforeUnmount(stopPolling);
   grid-template-columns: repeat(3, 1fr);
   gap: 12px;
 }
+.gs-account-select { max-width: 240px; min-width: 200px; }
+.gs-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 @media (max-width: 760px) {
   .stat-grid { grid-template-columns: 1fr; }
+  .gs-body { padding: var(--ui-pad-page-m, 12px); }
+  .gs-account-select { max-width: none; width: 100%; }
 }
 </style>
