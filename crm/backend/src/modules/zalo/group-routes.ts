@@ -1,3 +1,4 @@
+import { getGroupRoster } from './group-roster.js';
 /**
  * group-routes.ts — Group info, CRUD, and membership management.
  * Routes: /api/v1/zalo-accounts/:accountId/groups
@@ -71,29 +72,7 @@ export async function groupRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
-      // 1) getGroupInfo → memVerList ("uid_ver"); 2) getGroupMembersInfo(uids) → profile.
-      const info = await zaloOps.getGroupInfo(accountId, groupId) as any;
-      const grid = info?.gridInfoMap?.[groupId] ?? Object.values(info?.gridInfoMap ?? {})[0];
-      const rawIds: string[] = Array.isArray(grid?.memVerList) ? grid.memVerList : [];
-      const uids = [...new Set(rawIds.map((k) => String(k).split('_')[0]).filter(Boolean))];
-      if (uids.length === 0) return { members: [] };
-      const prof = await zaloOps.getGroupMembersInfo(accountId, uids) as any;
-      const profiles = prof?.profiles ?? {};
-      const ownerUid = String(grid?.creatorId ?? '');
-      const adminUids = new Set(Array.isArray(grid?.adminIds) ? grid.adminIds.map(String) : []);
-      const members = Object.entries(profiles).map(([profileUid, profile]) => {
-        const p = profile as { id?: string; displayName?: string; zaloName?: string; avatar?: string };
-        const uid = String(p.id ?? profileUid);
-        const isOwner = uid === ownerUid;
-        return {
-          uid,
-          displayName: p.displayName || p.zaloName || uid,
-          avatar: p.avatar ?? null,
-          isOwner,
-          isDeputy: !isOwner && adminUids.has(uid),
-        };
-      });
-      return { members };
+      return await getGroupRoster(request.user!.orgId, accountId, groupId);
     } catch (err) { return handleError(reply, err, 'getGroupMembersInfo'); }
   });
 

@@ -75,11 +75,15 @@ export function useGroups() {
     }
   }
 
+  async function readMembers(accountId: string, groupId: string) {
+    const res = await api.get(`${base(accountId)}/${groupId}/members`);
+    return res.data as { members: Array<{ uid: string; displayName: string; avatar?: string | null }>; status?: string };
+  }
+
   async function fetchMembers(accountId: string, groupId: string) {
     loading.value = true;
     try {
-      const res = await api.get(`${base(accountId)}/${groupId}/members`);
-      members.value = res.data.members ?? [];
+      members.value = (await readMembers(accountId, groupId)).members;
     } catch (err) {
       console.error('Failed to fetch members:', err);
     } finally {
@@ -379,7 +383,7 @@ export function useGroups() {
   return {
     groups, selectedGroup, members, blocked, pending,
     loading, actionLoading,
-    fetchGroups, fetchGroup, fetchMembers,
+    fetchGroups, fetchGroup, readMembers, fetchMembers,
     createGroup, renameGroup, updateSettings,
     addMembers, removeMembers,
     addDeputy, removeDeputy, transferOwnership,

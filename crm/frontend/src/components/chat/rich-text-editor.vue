@@ -154,7 +154,7 @@
     <!-- @mention popup — Teleport ra body, neo theo caret (mentionPos). -->
     <Teleport to="body">
       <div
-        v-if="mentionOpen && mentionItems.length"
+        v-if="mentionOpen && isGroup"
         class="mention-popup"
         :style="{ left: mentionPos.left + 'px', top: mentionPos.top + 'px' }"
       >
@@ -171,8 +171,14 @@
             <v-img v-if="m.avatar" :src="m.avatar" />
             <span v-else class="mention-avatar-fallback">{{ m.name.charAt(0).toUpperCase() }}</span>
           </v-avatar>
-          <span class="mention-name">{{ m.name }}</span>
+          <span class="mention-name">{{ m.uid === '-1' ? '@All · Tất cả thành viên' : m.name }}</span>
+          <small v-if="m.uid !== '-1'">{{ m.uid }}</small>
         </button>
+        <span v-if="rosterStatus === 'loading'" role="status">Đang tải thành viên…</span>
+        <template v-if="['partial', 'stale', 'error', 'pending'].includes(rosterStatus)">
+          <span role="status">{{ rosterStatus === 'error' ? 'Chưa tải được thành viên.' : 'Danh sách thành viên chưa đầy đủ.' }}</span>
+          <button type="button" @mousedown.prevent @click="loadRoster(true)">Thử lại</button>
+        </template>
       </div>
     </Teleport>
   </div>
@@ -273,9 +279,6 @@ const props = withDefaults(defineProps<{
   isGroup?: boolean;
   accountId?: string | null;
   groupId?: string | null;
-  // Danh sách thành viên để @tag (cha dựng từ người gửi trong hội thoại — tin cậy,
-  // không phụ thuộc API group-members live hay 404). Ưu tiên hơn fetch API.
-  members?: Array<{ uid: string; name: string; avatar?: string | null }>;
 }>(), {
   placeholder: 'Nhập tin nhắn...',
   showToolbar: false,
@@ -283,7 +286,6 @@ const props = withDefaults(defineProps<{
   isGroup: false,
   accountId: null,
   groupId: null,
-  members: () => [],
 });
 
 const emit = defineEmits<{
@@ -296,48 +298,80 @@ const emit = defineEmits<{
 const isFocused = ref(false);
 
 // ── @mention thành viên nhóm 2026-06-24 ──────────────────────────────────
-// Member shape thực tế từ GET /groups/:id/members: { uid, displayName?, name?, avatar? }.
 interface GroupMember { uid: string; name: string; avatar?: string | null }
-const { fetchMembers, members: rawMembers } = useGroups();
+const { readMembers } = useGroups();
 const memberCache = ref<GroupMember[]>([]);
-let membersLoaded = false;
-let membersLoading: Promise<void> | null = null;
+const rosterStatus = ref('idle');
+const mentionQuery = ref('');
+const mentionOpen = ref(false);
+let generation = 0;
+let lastRead = 0;
+let pollAttempts = 0;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
-// Fetch members 1 lần (cache) khi user bắt đầu gõ '@'. Idempotent qua membersLoaded.
-async function ensureMembers() {
-  if (membersLoaded || membersLoading) return membersLoading ?? undefined;
-  if (!props.accountId || !props.groupId) return;
-  membersLoading = (async () => {
-    await fetchMembers(props.accountId!, props.groupId!);
-    memberCache.value = (rawMembers.value || []).map((m: any) => ({
-      uid: String(m.uid ?? m.id ?? ''),
-      name: m.displayName || m.name || m.uid || 'Thành viên',
-      avatar: m.avatar ?? null,
-    })).filter((m) => m.uid);
-    membersLoaded = true;
-  })();
-  await membersLoading;
-  membersLoading = null;
+function stopPolling() {
+  clearTimeout(pollTimer);
+  pollTimer = undefined;
+  pollAttempts = 0;
 }
 
-// Reset cache khi đổi group (chuyển hội thoại) để không lẫn member nhóm cũ.
-watch(() => props.groupId, () => {
-  membersLoaded = false;
-  membersLoading = null;
+function pollPendingRoster() {
+  if (!mentionOpen.value || mentionQuery.value.toLowerCase() === 'all' ||
+      rosterStatus.value !== 'pending' || pollTimer || pollAttempts >= 4) return;
+  pollTimer = setTimeout(() => {
+    pollTimer = undefined;
+    pollAttempts++;
+    void loadRoster(true);
+  }, 1000 * 2 ** pollAttempts);
+}
+
+watch(mentionOpen, open => { if (!open) stopPolling(); });
+
+async function loadRoster(retry = false) {
+  const { accountId, groupId } = props;
+  if (!accountId || !groupId || rosterStatus.value === 'loading') return;
+  if (!retry && Date.now() - lastRead < 30_000) return;
+  const request = ++generation;
+  rosterStatus.value = 'loading';
+  lastRead = Date.now();
+  try {
+    const result = await readMembers(accountId, groupId);
+    if (request !== generation) return;
+    memberCache.value = result.members.map(m => ({ uid: m.uid, name: m.displayName || m.uid, avatar: m.avatar }));
+    rosterStatus.value = result.status === 'loading' ? 'pending' : result.status ?? 'complete';
+    pollPendingRoster();
+  } catch {
+    if (request === generation) {
+      memberCache.value = [];
+      rosterStatus.value = 'error';
+    }
+  }
+}
+
+watch(() => [props.accountId, props.groupId, props.isGroup], () => {
+  stopPolling();
+  generation++;
+  lastRead = 0;
+  rosterStatus.value = 'idle';
   memberCache.value = [];
+  mentionOpen.value = false;
 });
 
-// ── Popup state (Teleport trong template) ────────────────────────────────
-const mentionOpen = ref(false);
-const mentionItems = ref<GroupMember[]>([]);
+const mentionItems = computed<GroupMember[]>(() => {
+  const query = mentionQuery.value.trim().toLocaleLowerCase();
+  const matches = memberCache.value
+    .filter(member => member.name.toLocaleLowerCase().includes(query) || member.uid.includes(query))
+    .slice(0, 8);
+  if ('all'.startsWith(query) || 'tất cả'.startsWith(query)) matches.push({ uid: '-1', name: 'All' });
+  return matches;
+});
 const mentionIndex = ref(0);
 const mentionPos = ref({ left: 0, top: 0 });
 // Lệnh chèn mention do Tiptap suggestion cung cấp trong render().
-let mentionCommand: ((item: GroupMember) => void) | null = null;
+let mentionCommand: ((attributes: { id: string; label: string }) => void) | null = null;
 
 function selectMention(item: GroupMember) {
-  // Tiptap mention command nhận { id, label }.
-  mentionCommand?.({ id: item.uid, label: item.name } as any);
+  mentionCommand?.({ id: item.uid, label: item.name });
 }
 
 function moveMention(delta: number) {
@@ -347,14 +381,22 @@ function moveMention(delta: number) {
 }
 
 function chooseMention() {
-  const item = mentionItems.value[mentionIndex.value];
+  const items = mentionItems.value;
+  const firstMember = items[0]?.uid === '-1' ? undefined : items[0];
+  const item = items[mentionIndex.value] ?? firstMember;
   if (item) selectMention(item);
+  else mentionOpen.value = false;
 }
 
-// Đặt vị trí popup theo clientRect con trỏ (popup nằm TRÊN caret, canh trái).
-function positionMention(rect: DOMRect | null | undefined) {
-  if (!rect) return;
-  mentionPos.value = { left: rect.left, top: rect.top };
+function updateMentionPopup({ command, query, clientRect }: SuggestionProps<GroupMember>) {
+  mentionCommand = command;
+  mentionQuery.value = query;
+  mentionIndex.value = -1;
+  mentionOpen.value = true;
+  if (query.toLowerCase() === 'all') stopPolling();
+  else { void loadRoster(); pollPendingRoster(); }
+  const rect = clientRect?.();
+  if (rect) mentionPos.value = { left: rect.left, top: rect.top };
 }
 
 const editor = useEditor({
@@ -368,9 +410,7 @@ const editor = useEditor({
     Placeholder.configure({ placeholder: props.placeholder }),
     ZaloColorMark,
     ZaloSizeMark,
-    // @mention: LUÔN đăng ký extension (useEditor chỉ chạy 1 lần — nếu gate theo
-    // props.isGroup lúc init, group resolve sau sẽ không bao giờ có mention). Gate
-    // group nằm trong items(): chỉ group mới trả danh sách. Node attrs {id,label}.
+    // Đăng ký extension cả khi hội thoại nhóm chưa tải xong. Suggestion kiểm tra isGroup khi gõ.
     Mention.configure({
       HTMLAttributes: { class: 'mention' },
       renderHTML({ options, node }) {
@@ -378,41 +418,13 @@ const editor = useEditor({
       },
       suggestion: {
         char: '@',
-        async items({ query }: { query: string }) {
-          if (!props.isGroup) return [];
-          // ĐỦ thành viên nhóm từ API Zalo (getGroupInfo→members); GỘP thêm người đã
-          // chat (props.members) làm fallback khi API lỗi/404. Dedup theo uid, API trước.
-          await ensureMembers();
-          const propList: GroupMember[] = (props.members || []).map((m) => ({
-            uid: String(m.uid),
-            name: m.name || 'Thành viên',
-            avatar: m.avatar ?? null,
-          })).filter((m) => m.uid);
-          const map = new Map<string, GroupMember>();
-          for (const m of [...memberCache.value, ...propList]) {
-            if (m.uid && !map.has(m.uid)) map.set(m.uid, m);
-          }
-          const list = [...map.values()];
-          const q = query.trim().toLowerCase();
-          if (!q) return list.slice(0, 8);
-          return list.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 8);
-        },
+        allow: () => !!props.isGroup,
+        allowSpaces: true,
+        items: () => [],
         render() {
           return {
-            onStart: (sp: SuggestionProps<GroupMember>) => {
-              mentionCommand = sp.command as unknown as (item: GroupMember) => void;
-              mentionItems.value = sp.items;
-              mentionIndex.value = 0;
-              positionMention(sp.clientRect?.());
-              mentionOpen.value = mentionItems.value.length > 0;
-            },
-            onUpdate: (sp: SuggestionProps<GroupMember>) => {
-              mentionCommand = sp.command as unknown as (item: GroupMember) => void;
-              mentionItems.value = sp.items;
-              mentionIndex.value = 0;
-              positionMention(sp.clientRect?.());
-              mentionOpen.value = mentionItems.value.length > 0;
-            },
+            onStart: updateMentionPopup,
+            onUpdate: updateMentionPopup,
             onKeyDown: (kp: SuggestionKeyDownProps) => {
               if (!mentionOpen.value) return false;
               const k = kp.event.key;
@@ -424,7 +436,6 @@ const editor = useEditor({
             },
             onExit: () => {
               mentionOpen.value = false;
-              mentionItems.value = [];
               mentionCommand = null;
             },
           };
@@ -762,9 +773,18 @@ function applyRichPayload(
   if (opts.focus) editor.value.commands.focus('end');
 }
 
-defineExpose({ clear, focus, insertText, getRichPayload, applyRichPayload });
+function insertMention(uid: string, label: string) {
+  if (props.isGroup && uid) editor.value?.chain().focus().insertContent([
+    { type: 'mention', attrs: { id: uid, label } }, { type: 'text', text: ' ' },
+  ]).run();
+}
+defineExpose({ insertMention, clear, focus, insertText, getRichPayload, applyRichPayload });
 
-onBeforeUnmount(() => { editor.value?.destroy(); });
+onBeforeUnmount(() => {
+  generation++;
+  stopPolling();
+  editor.value?.destroy();
+});
 </script>
 
 <style scoped>

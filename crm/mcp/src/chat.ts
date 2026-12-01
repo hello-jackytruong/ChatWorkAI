@@ -11,12 +11,12 @@ const conv = { conversationId: id.describe('CRM conversation ID') };
 const chatPath = (conversationId: string) => '/conversations/' + segment(conversationId);
 const text = z.string().min(1).max(10_000);
 const mentions = z.array(z.object({
-  uid: z.string().regex(/^\d{1,30}$/).describe('Zalo UID of a group member'),
+  uid: z.string().regex(/^(?:-1|\d{1,30})$/).describe('Group member UID, or -1 for an explicit @All'),
   text: z.string().regex(/^@\S/).max(150).describe('Exact @name text in the content'),
   occurrence: z.number().int().min(1).default(1),
 })).max(50).optional();
 
-async function resolveMentions(crm: CrmClient, conversationId: string, content: string, values: z.output<typeof mentions>) {
+function resolveMentions(content: string, values: z.output<typeof mentions>) {
   if (!values?.length) return undefined;
   const spans = values.map(({ uid, text, occurrence }) => {
     let pos = -1;
@@ -29,12 +29,6 @@ async function resolveMentions(crm: CrmClient, conversationId: string, content: 
   if (spans.some(({ pos }, index) => index > 0 && spans[index - 1].pos + spans[index - 1].len > pos)) {
     throw new Error('Mention positions overlap.');
   }
-  const detail = await crm(chatPath(conversationId));
-  if (detail.threadType !== 'group') throw new Error('Mentions require a group conversation.');
-  const { zaloAccountId, externalThreadId } = z.object({ zaloAccountId: id, externalThreadId: id }).parse(detail);
-  const group = await crm('/zalo-accounts/' + segment(zaloAccountId) + '/groups/' + segment(externalThreadId) + '/members');
-  const members = new Set(group.members?.map(({ uid }: { uid: string }) => String(uid)));
-  if (spans.some(({ uid }) => !members.has(uid))) throw new Error('A mention UID is not a member of this group.');
   return spans;
 }
 
@@ -102,7 +96,7 @@ export function registerChatTools(server: McpServer, crm: CrmClient, uploadDirec
     ...conv, content: text, replyMessageId: id.optional(), echoId: id, mentions,
   }, async ({ conversationId, mentions, ...body }) => {
     if (!body.content.trim()) throw new Error('Message content is required.');
-    const spans = await resolveMentions(crm, conversationId, body.content, mentions);
+    const spans = resolveMentions(body.content, mentions);
     const result = await crm(chatPath(conversationId) + '/messages', { method: 'POST', body: { ...body, mentions: spans } });
     if ((result.message ?? result).metadata?.sendStatus === 'failed') {
       throw new Error('Zalo rejected the message. Check the failed message in the CRM conversation.');
@@ -116,7 +110,7 @@ export function registerChatTools(server: McpServer, crm: CrmClient, uploadDirec
       throw new Error('Caption mentions require a single JPEG, PNG or WebP image.');
     }
     const body = await attachmentForm(files, caption, uploadDirectory);
-    const spans = await resolveMentions(crm, conversationId, caption ?? '', mentions);
+    const spans = resolveMentions(caption ?? '', mentions);
     if (spans) body.set('mentions', JSON.stringify(spans));
     return crm(chatPath(conversationId) + '/attachments', { method: 'POST', body });
   }, false);

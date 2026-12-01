@@ -57,6 +57,7 @@ model Organization {
   groupPolls                  GroupPoll[]
   // 2026-06-21 (E1 quét group) — roster member + lịch sử lần quét cấp org.
   groupMembers                GroupMember[]
+  groupRosters                 GroupRoster[]
   groupScans                  GroupScan[]
   friendshipAttempts          FriendshipAttempt[]
   friends                     Friend[]
@@ -428,6 +429,7 @@ model ZaloAccount {
   telegramBridge                   TelegramBridgeConfig?
   // 2026-06-21 (E1 quét group) — roster member quét ra + lịch sử lần quét per-nick.
   groupMembers                     GroupMember[]
+  groupRosters                      GroupRoster[]
   groupScans                       GroupScan[]
 
   @@map("zalo_accounts")
@@ -1787,7 +1789,28 @@ model GroupPoll {
 // E1 Quét group 2026-06-21 (🟢 Community) — Roster member quét từ group, nguồn sự
 // thật per (nick × group × member). Dedup tự nhiên qua unique key; re-scan = upsert,
 // cập nhật lastSeenAt. isFriend join từ Friend lúc quét (filter audience an toàn).
+model GroupRoster {
+  orgId         String    @map("org_id")
+  zaloAccountId String    @map("zalo_account_id")
+  groupId       String    @map("group_id")
+  status        String    @default("stale")
+  revision      Int       @default(0)
+  lastAttemptAt DateTime? @map("last_attempt_at")
+  snapshotAt    DateTime? @map("snapshot_at")
+  completedAt   DateTime? @map("completed_at")
+  leaseUntil    DateTime? @map("lease_until")
+  profilesRetryAt DateTime? @map("profiles_retry_at")
+  eventAt       DateTime? @map("event_at")
+  org           Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  zaloAccount   ZaloAccount @relation(fields: [zaloAccountId], references: [id], onDelete: Cascade)
+
+  @@id([zaloAccountId, groupId])
+  @@map("group_rosters")
+}
+
 model GroupMember {
+  leftAt          DateTime? @map("left_at")
+  isOwner         Boolean   @default(false) @map("is_owner")
   id              String    @id @default(uuid())
   orgId           String    @map("org_id")
   zaloAccountId   String    @map("zalo_account_id") // nick quét ra (UID per-nick)

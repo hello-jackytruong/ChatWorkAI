@@ -64,6 +64,7 @@ export interface CreateMediaMessageInput {
   repliedByUserId: string;
   zaloMsgId: string; // '' nếu chưa có
   contentType: 'image' | 'video' | 'file';
+  mentions?: Array<{ uid: string; pos: number; len: number; type: number }>;
   content: string; // đã JSON.stringify
   /** M11 sender metadata (badge "Sale CRM · {tên}"). image/video truyền; file legacy có thể bỏ. */
   metadata?: Record<string, unknown>;
@@ -73,21 +74,35 @@ export interface CreateMediaMessageInput {
 
 export async function createMediaMessage(input: CreateMediaMessageInput) {
   const { zaloMsgId } = input;
-  return prisma.message.create({
-    data: {
-      id: randomUUID(),
-      conversationId: input.conversationId,
-      zaloMsgId: zaloMsgId || null,
-      zaloMsgIdNum: zaloMsgId && /^\d+$/.test(zaloMsgId) ? BigInt(zaloMsgId) : null,
-      senderType: 'self',
-      senderUid: input.zaloAccount.zaloUid || '',
-      senderName: 'Staff',
-      sentVia: input.sentVia,
-      metadata: input.metadata,
-      content: input.content,
-      contentType: input.contentType,
-      sentAt: new Date(),
-      repliedByUserId: input.repliedByUserId,
-    },
-  });
+  const patch = {
+    sentVia: input.sentVia,
+    metadata: input.metadata,
+    content: input.content,
+    mentions: input.mentions,
+    contentType: input.contentType,
+    repliedByUserId: input.repliedByUserId,
+  };
+  try {
+    return await prisma.message.create({
+      data: {
+        ...patch,
+        id: randomUUID(),
+        conversationId: input.conversationId,
+        zaloMsgId: zaloMsgId || null,
+        zaloMsgIdNum: zaloMsgId && /^\d+$/.test(zaloMsgId) ? BigInt(zaloMsgId) : null,
+        senderType: 'self',
+        senderUid: input.zaloAccount.zaloUid || '',
+        senderName: 'Staff',
+        sentAt: new Date(),
+      },
+    });
+  } catch (err) {
+    if (input.mentions?.length && zaloMsgId && (err as { code?: string }).code === 'P2002') {
+      const existing = await prisma.message.findUnique({
+        where: { conversationId_zaloMsgId: { conversationId: input.conversationId, zaloMsgId } },
+      });
+      if (existing?.senderType === 'self') return prisma.message.update({ where: { id: existing.id }, data: patch });
+    }
+    throw err;
+  }
 }

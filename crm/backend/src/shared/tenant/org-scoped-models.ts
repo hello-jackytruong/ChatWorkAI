@@ -11,7 +11,7 @@
  * Tên ở dạng PascalCase khớp tham số `model` của Prisma $allOperations.
  */
 export const ORG_SCOPED_MODELS: ReadonlySet<string> = new Set([
-  'MediaStorageKey', 'Team', 'User', 'ZaloAccount', 'SdkLimit', 'ZaloAccountStatusLog', 'Contact',
+  'GroupRoster', 'GroupMember', 'MediaStorageKey', 'Team', 'User', 'ZaloAccount', 'SdkLimit', 'ZaloAccountStatusLog', 'Contact',
   'Status', 'Conversation', 'PhoneSearchEvent', 'SystemNotifyRecipient',
   'SystemNotification', 'Appointment', 'Note', 'CrmTag', 'CrmTagGroup', 'Tag',
   'TagGroup', 'ZaloLabel', 'ActivityLog', 'DailyMessageStat', 'Integration',
