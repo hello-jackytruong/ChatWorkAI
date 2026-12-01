@@ -1,17 +1,6 @@
-/**
- * minio-client.ts — DISPATCHER tầng storage (giữ tên file cũ để caller không đổi import).
- *
- * 2026-06-20: tách storage thành 2 driver, chọn bằng config.storageDriver:
- *   - 'local' (mặc định) → local-driver.ts  (ổ đĩa VPS, serve qua /files)
- *   - 'r2'              → r2-driver.ts     (Cloudflare R2 / S3-compatible, AWS SDK v3)
- *
- * File này CHỈ điều phối + giữ nguyên chữ ký export (uploadBuffer, getObjectBuffer,
- * getObjectStream, ensureBucket, keyFromPublicUrl, UploadResult) → 6 module import
- * không cần sửa gì. Đổi nơi lưu = đổi STORAGE_DRIVER trong .env, không sửa code.
- *
- * Lịch sử dedup (giữ nguyên): key theo sha256 BYTES THẬT (`media/{hash}{ext}`),
- * object đã tồn tại thì SKIP ghi → cùng bytes upload N lần = 1 object.
- */
+import { createHash } from 'node:crypto';
+import { prisma } from '../database/prisma-client.js';
+import { newMediaKey, ownerFolder, type MediaOwner } from './media-owner.js';
 import { config } from '../../config/index.js';
 import { localDriver } from './local-driver.js';
 import { r2Driver } from './r2-driver.js';
@@ -21,8 +10,20 @@ export type { UploadResult } from './types.js';
 
 const driver: StorageDriver = config.storageDriver === 'r2' ? r2Driver : localDriver;
 
-export const uploadBuffer: StorageDriver['uploadBuffer'] = (buffer, mimeType, originalName) =>
-  driver.uploadBuffer(buffer, mimeType, originalName);
+/** Reserve the key before I/O so concurrent uploads and retries use the same month and suffix. */
+export async function uploadBuffer(owner: MediaOwner, buffer: Buffer, mimeType: string, originalName?: string) {
+  if (!buffer.length) throw new Error('Cannot upload an empty buffer');
+  const contentHash = createHash('sha256').update(buffer).digest('hex');
+  const identity = { orgId: owner.orgId, ownerFolder: ownerFolder(owner), contentHash };
+  const objectKey = newMediaKey(owner, contentHash, mimeType, originalName);
+  const reserved = await prisma.mediaStorageKey.createMany({
+    data: { ...identity, objectKey }, skipDuplicates: true,
+  });
+  const key = reserved.count ? objectKey : (await prisma.mediaStorageKey.findUniqueOrThrow({
+    where: { orgId_ownerFolder_contentHash: identity }, select: { objectKey: true },
+  })).objectKey;
+  return driver.uploadBuffer(buffer, mimeType, key, contentHash);
+}
 
 export const getObjectStream: StorageDriver['getObjectStream'] = (key) => driver.getObjectStream(key);
 
@@ -40,32 +41,24 @@ export const ensureBucket: StorageDriver['ensureBucket'] = () => driver.ensureBu
  *   3. R2 public domain:    {s3PublicUrl}/{key}   (key ngay sau host, không có bucket)
  */
 export function keyFromPublicUrl(url: string): string {
-  if (!url) return '';
-
-  // 1) Path-style: bắt theo marker /{bucket}/ — phủ mọi URL cũ thời MinIO.
-  const marker = `/${config.s3Bucket}/`;
-  const at = url.indexOf(marker);
-  if (at >= 0) {
-    try {
-      return decodeURIComponent(url.slice(at + marker.length).split('?')[0]);
-    } catch {
-      return '';
-    }
-  }
-
-  // 2) + 3) Bóc tiền tố public base của driver (local trước, R2 sau).
-  for (const base of [config.localPublicUrl, config.s3PublicUrl]) {
-    if (!base) continue;
-    const prefix = base.endsWith('/') ? base : `${base}/`;
-    if (url.startsWith(prefix)) {
-      try {
-        return decodeURIComponent(url.slice(prefix.length).split('?')[0]);
-      } catch {
-        return '';
+  try {
+    const parsed = new URL(url);
+    for (const base of [config.localPublicUrl, config.s3PublicUrl]) {
+      const prefix = base.replace(/\/$/, '') + '/';
+      if (!url.startsWith(prefix)) continue;
+      const relative = url.slice(prefix.length).split(/[?#]/)[0];
+      // Legacy MinIO public URLs contain the bucket before the media or date prefix.
+      const bucketPrefix = config.s3Bucket + '/';
+      if (relative.startsWith(bucketPrefix) && /^(media\/|\d{4}-\d{2}-\d{2}\/)/.test(relative.slice(bucketPrefix.length))) {
+        return decodeURIComponent(relative.slice(bucketPrefix.length));
       }
+      return decodeURIComponent(relative);
     }
+    // Legacy path-style URLs may still refer to a previous host.
+    const marker = '/' + config.s3Bucket + '/';
+    const at = parsed.pathname.indexOf(marker);
+    return at < 0 ? '' : decodeURIComponent(parsed.pathname.slice(at + marker.length));
+  } catch {
+    return '';
   }
-
-  // Ngoài storage của mình → ''
-  return '';
 }

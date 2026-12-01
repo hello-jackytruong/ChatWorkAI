@@ -1,19 +1,19 @@
 /**
  * local-driver.ts — lưu file lên ổ đĩa VPS (config.uploadDir).
  *
- * File nằm tại {uploadDir}/{key}, ví dụ {uploadDir}/media/{hash}.jpg.
+ * File nằm tại {uploadDir}/{key}, dùng cùng key theo chủ sở hữu như R2.
  * Serve công khai qua route tĩnh /files (đăng ký trong app.ts) →
  * publicUrl = {localPublicUrl}/{key}.
  *
  * Dedup giống tầng cũ: key theo sha256 BYTES THẬT; nếu file đã tồn tại thì
  * SKIP ghi và trả URL bản cũ (deduped=true).
  */
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { mkdir, readFile, stat, writeFile, rename, rm } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import { config } from '../../config/index.js';
-import { isSafeObjectKey, mimeToExt, type StorageDriver, type UploadResult } from './types.js';
+import { isSafeObjectKey, type StorageDriver, type UploadResult } from './types.js';
 
 const ROOT = resolve(config.uploadDir);
 
@@ -31,13 +31,11 @@ export const localDriver: StorageDriver = {
     return `${config.localPublicUrl}/${key}`;
   },
 
-  async uploadBuffer(buffer: Buffer, mimeType: string, originalName?: string): Promise<UploadResult> {
+  async uploadBuffer(buffer: Buffer, mimeType: string, key: string, contentHash: string): Promise<UploadResult> {
     if (!buffer || buffer.length === 0) throw new Error('uploadBuffer: empty buffer (refusing 0-byte object)');
-    const ext = originalName ? extname(originalName) : mimeToExt(mimeType);
-    const contentHash = createHash('sha256').update(buffer).digest('hex');
-    const key = `media/${contentHash}${ext}`;
     const url = this.publicUrl(key);
-    const abs = pathForKey(key)!; // key tự sinh, luôn an toàn
+    const abs = pathForKey(key);
+    if (!abs) throw new Error('Invalid storage key');
 
     // Dedup: file đã tồn tại (đúng kích thước) → skip ghi, trả bản cũ.
     const exists = await stat(abs).then((s) => s.isFile()).catch(() => false);
@@ -47,10 +45,13 @@ export const localDriver: StorageDriver = {
 
     await mkdir(dirname(abs), { recursive: true });
     // Ghi ra file tạm cùng thư mục rồi rename = atomic, tránh file nửa vời nếu crash.
-    const tmp = `${abs}.tmp-${process.pid}-${contentHash.slice(0, 8)}`;
-    await writeFile(tmp, buffer);
-    const { rename } = await import('node:fs/promises');
-    await rename(tmp, abs);
+    const tmp = `${abs}.tmp-${randomUUID()}`;
+    try {
+      await writeFile(tmp, buffer);
+      await rename(tmp, abs);
+    } finally {
+      await rm(tmp, { force: true });
+    }
     return { key, url, size: buffer.length, mimeType, contentHash, deduped: false };
   },
 

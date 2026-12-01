@@ -20,7 +20,8 @@ import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
 import { registerAsset, bumpUsage, resolveSavedVisibility, generateWatermarkVariant, disableWatermark, logMediaUsage, normalizeTags, type MediaKind } from './media-service.js';
-import { downloadMediaToTemp } from '../chat/chat-media-helpers.js';
+import { conversationOwner } from '../../shared/storage/media-owner.js';
+import { archiveVideoThumbnail, downloadChatMedia, downloadMediaToTemp } from '../chat/chat-media-helpers.js';
 import { createMediaMessage, getUserFullName } from '../chat/chat-helpers.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
 import { generateThumbnail, sendNativeVideo } from '../../shared/video-processor.js';
@@ -626,7 +627,10 @@ export async function mediaRoutes(app: FastifyInstance) {
         // FILE (pdf/excel/doc): BẮT BUỘC truyền tên thật + đuôi — zca-js lấy tên+đuôi khách
         // nhìn thấy từ basename temp; thiếu đuôi → "file lỗi". (anh báo 2026-06-12.)
         const sendName = asset.kind === 'file' ? buildSendFileName(asset, blob) : undefined;
-        tmp = await downloadMediaToTemp({ url: blob.publicUrl, filename: sendName }, asset.kind);
+        const owner = conversationOwner(conversation);
+        const file = await downloadChatMedia({ url: blob.publicUrl, filename: sendName, mimeType: blob.mimeType }, asset.kind, owner);
+        tmp = file;
+        const chatUrl = file.stored.url;
         zaloRateLimiter.recordSend(conversation.zaloAccountId);
 
         // Guard nick connected ở trên. Gửi qua zaloOps (check status + reconnect).
@@ -638,27 +642,27 @@ export async function mediaRoutes(app: FastifyInstance) {
             conversation.zaloAccountId, threadId, threadType as 0 | 1, [tmp.path], io, caption,
           );
           zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
-          content = JSON.stringify({ href: blob.publicUrl, thumb: blob.publicUrl, size: blob.sizeBytes });
+          content = JSON.stringify({ href: chatUrl, thumb: chatUrl, size: blob.sizeBytes });
         } else if (asset.kind === 'video') {
           // VIDEO: gửi NATIVE (player + thumbnail + duration) như chat thường — KHÔNG sendFile
           // (sendFile làm video thành "file .mp4 tải về", mất player). Sinh thumbnail bằng ffmpeg,
           // mirror lên MinIO để lưu vào content. Native lỗi → fallback sendFile (vẫn gửi được).
           // (anh chốt 2026-06-12: video gửi từ kho phải đẹp như chat.)
-          let thumbUrl: string = asset.thumbnailUrl ?? blob.publicUrl;
-          let thumbPath: string | undefined;
+          let thumbUrl: string | undefined;
+          let generated: Awaited<ReturnType<typeof generateThumbnail>> | undefined;
           try {
-            const gen = await generateThumbnail(tmp.path);
-            thumbPath = gen.path;
-            const thumbBuf = await readFile(gen.path);
-            const up = await uploadBuffer(thumbBuf, 'image/jpeg', `${asset.name || 'video'}-thumb.jpg`);
+            generated = await generateThumbnail(tmp.path);
+            const thumbBuf = await readFile(generated.path);
+            const up = await uploadBuffer(owner, thumbBuf, 'image/jpeg', `${asset.name || 'video'}-thumb.jpg`);
             thumbUrl = up.url;
           } catch (e) {
+            thumbUrl = await archiveVideoThumbnail(asset.thumbnailUrl, owner);
             logger.warn('[media] video thumbnail gen failed (gửi từ kho):', (e as Error)?.message ?? e);
           }
           try {
             if (!instance?.api) throw new Error('nick api null');
             const sendResult: any = await sendNativeVideo({
-              api: instance.api as any, videoPath: tmp.path, thumbnailPath: thumbPath,
+              api: instance.api as any, videoPath: tmp.path, thumbnailPath: generated?.path,
               threadId, threadType: threadType as 0 | 1, message: caption,
             });
             zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
@@ -668,15 +672,17 @@ export async function mediaRoutes(app: FastifyInstance) {
               conversation.zaloAccountId, threadId, threadType as 0 | 1, [tmp.path], io, caption,
             );
             zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
+          } finally {
+            await generated?.cleanup().catch(() => {});
           }
-          content = JSON.stringify({ href: blob.publicUrl, thumb: thumbUrl, thumbUrl, thumbnail: thumbUrl, size: blob.sizeBytes });
+          content = JSON.stringify({ href: chatUrl, thumb: thumbUrl, thumbUrl, thumbnail: thumbUrl, size: blob.sizeBytes });
         } else {
           // FILE (pdf/excel/doc/zip): sendFile (zca-js đọc local path → đính kèm file).
           const sendResult: any = await zaloOps.sendFile(
             conversation.zaloAccountId, threadId, threadType as 0 | 1, [tmp.path], io, caption,
           );
           zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
-          content = JSON.stringify({ href: blob.publicUrl, name: asset.name, size: blob.sizeBytes, mime: blob.mimeType });
+          content = JSON.stringify({ href: chatUrl, name: asset.name, size: blob.sizeBytes, mime: blob.mimeType });
         }
 
         const msg = await createMediaMessage({
@@ -1307,13 +1313,14 @@ export async function mediaRoutes(app: FastifyInstance) {
       // (Bỏ placeholder album → không cần userFullName/createMediaMessage ở đây nữa.)
 
       // download tất cả ảnh về temp → gửi 1 lần (sendFile nhiều path).
+      const owner = conversationOwner(conversation);
       const tmps: Array<{ path: string; cleanup: () => Promise<void> }> = [];
       try {
         for (const a of assets) {
           const blob = pickBlob(a);
           if (!blob) continue;
           // KHÔNG truyền filename (name mất đuôi → file lạ). Để lấy đuôi .webp từ URL.
-          const tmp = await downloadMediaToTemp({ url: blob.publicUrl }, 'image');
+          const tmp = await downloadChatMedia({ url: blob.publicUrl, mimeType: blob.mimeType }, 'image', owner);
           tmps.push(tmp);
         }
         zaloRateLimiter.recordSend(conversation.zaloAccountId);

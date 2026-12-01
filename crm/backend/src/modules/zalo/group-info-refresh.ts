@@ -29,6 +29,7 @@ export type GroupUpdates = { groupName?: string; groupAvatarUrl?: string; groupM
  * hoặc null nếu không có gì đổi / SDK không trả info. KHÔNG ghi DB.
  */
 export async function buildGroupUpdates(
+  orgId: string,
   accountId: string,
   groupId: string,
   existing: GroupConvFields,
@@ -45,7 +46,7 @@ export async function buildGroupUpdates(
   const rawAvatar: string | undefined = info.fullAvt || info.avt || undefined;
   let newAvatar = rawAvatar;
   if (isMirrorableUrl(rawAvatar)) {
-    newAvatar = (await mirrorRemoteMediaUrl(rawAvatar, 'image').catch(() => null)) ?? rawAvatar;
+    newAvatar = (await mirrorRemoteMediaUrl(rawAvatar, 'image', { orgId, kind: 'groups', id: groupId }).catch(() => null)) ?? rawAvatar;
   }
   const newCount: number | undefined =
     typeof info.totalMember === 'number' ? info.totalMember : undefined;
@@ -78,7 +79,7 @@ export async function refreshGroupInfoNow(
   );
   if (!conv) return false; // nhóm chưa được track (chưa có hội thoại) → bỏ qua
 
-  const updates = await buildGroupUpdates(accountId, groupId, conv);
+  const updates = await buildGroupUpdates(orgId, accountId, groupId, conv);
   if (!updates) return false;
 
   await withTenant(orgId, () => prisma.conversation.update({ where: { id: conv.id }, data: updates }));

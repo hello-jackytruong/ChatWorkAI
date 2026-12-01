@@ -176,6 +176,7 @@ model Organization {
   // Phase FB 2-tab 2026-06-10 — config FB App per-org (điền qua UI, fallback env).
   facebookAppConfig       FacebookAppConfig?
   // Phase Media Library 2026-06-11 — kho phương tiện (ảnh/album/file/video) + dedup.
+  mediaStorageKeys        MediaStorageKey[]
   mediaBlobs              MediaBlob[]
   mediaAssets             MediaAsset[]
   mediaAlbums             MediaAlbum[]
@@ -3896,16 +3897,28 @@ model ZaloLeadEvent {
 //  → luôn gửi lẻ Đường B, ref không bao giờ dùng. Xem reference_zalo_forward_media_impossible.)
 // ════════════════════════════════════════════════════════════════════════════
 
-// MediaBlob — object thô trên MinIO. Dedup theo contentHash (sha256 bytes đã lưu).
+// First storage key reserved per owner, including chat files outside the library.
+model MediaStorageKey {
+  orgId       String @map("org_id")
+  ownerFolder String @map("owner_folder")
+  contentHash String @map("content_hash")
+  objectKey   String @map("object_key")
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@id([orgId, ownerFolder, contentHash])
+  @@map("media_storage_keys")
+}
+
 // 1 asset → nhiều blob variant. Gửi N lần cùng 1 variant = 1 object duy nhất.
 model MediaBlob {
   id          String   @id @default(uuid())
   orgId       String   @map("org_id")
   assetId     String   @map("asset_id")
+  ownerFolder String   @map("owner_folder")
   // sha256 của BYTES THẬT LƯU lên MinIO (đã nén nếu là variant compressed/original-nén).
   contentHash String   @map("content_hash")
   variantType String   @default("original") @map("variant_type") // 'original' | 'watermarked' | 'compressed'
-  minioKey    String   @map("minio_key") // key trên MinIO: media/{contentHash}{ext}
+  minioKey    String   @map("minio_key") // Stored object key, including legacy paths
   publicUrl   String   @map("public_url")
   mimeType    String   @map("mime_type")
   sizeBytes   Int      @map("size_bytes")
@@ -3917,8 +3930,8 @@ model MediaBlob {
   org        Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
   asset      MediaAsset       @relation(fields: [assetId], references: [id], onDelete: Cascade)
 
-  // Dedup key: cùng org + cùng bytes = 1 blob. statObject + upsert chống trùng.
-  @@unique([orgId, contentHash])
+  // Dedup within each owner folder of the organization.
+  @@unique([orgId, ownerFolder, contentHash])
   @@index([assetId])
   @@map("media_blobs")
 }

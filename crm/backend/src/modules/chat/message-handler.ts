@@ -16,6 +16,8 @@ import { findExistingUserConversation } from './conversation-resolver.js';
 import { captureZaloProfile } from '../contacts/zalo-profile-capture.js';
 import { onInboundMessage as onInboundScoring, onOutboundMessage as onOutboundScoring } from '../scoring/scoring-hooks.js';
 import { syncReminderFromMessage } from '../contacts/reminder-sync.js';
+import { withTenant } from '../../shared/tenant/tenant-context.js';
+import { conversationOwner, type MediaOwner } from '../../shared/storage/media-owner.js';
 import { uploadBuffer } from '../../shared/storage/minio-client.js';
 import { compressImage } from '../media/media-service.js';
 import { config } from '../../config/index.js';
@@ -108,7 +110,7 @@ function safeParseJsonObject(value: string): Record<string, unknown> | null {
 }
 
 function isLocalStorageUrl(value: string): boolean {
-  return value.startsWith(`${config.s3PublicUrl}/${config.s3Bucket}/`);
+  return [config.s3PublicUrl, config.localPublicUrl].some((base) => value.startsWith(`${base}/`));
 }
 
 export function isMirrorableUrl(value: unknown): value is string {
@@ -158,7 +160,7 @@ function contentTypeToExtension(contentType: string): string {
   }
 }
 
-export async function mirrorRemoteMediaUrl(url: string, contentType: string): Promise<string | null> {
+export async function mirrorRemoteMediaUrl(url: string, contentType: string, owner: MediaOwner): Promise<string | null> {
   // 2026-06-11 FIX (ảnh từ Zalo Desktop mất hình): Zalo CDN hay trả 200 nhưng body RỖNG
   // (eventual consistency — ảnh vừa gửi chưa sẵn trên CDN). Trước đây upload buffer 0-byte
   // rồi REPLACE href gốc bằng URL MinIO hỏng → ảnh mất vĩnh viễn. Giờ: RETRY 1 lần sau 1.5s
@@ -182,7 +184,9 @@ export async function mirrorRemoteMediaUrl(url: string, contentType: string): Pr
     const proc = await compressImage(buffer, mimeType);
     outBuf = proc.buffer; outMime = proc.mimeType;
   }
-  const uploaded = await uploadBuffer(outBuf, outMime, fileNameFromUrl(url, contentType, mimeType));
+  const uploaded = await withTenant(owner.orgId, () =>
+    uploadBuffer(owner, outBuf, outMime, fileNameFromUrl(url, contentType, mimeType)),
+  );
   return uploaded.url;
 }
 
@@ -202,14 +206,14 @@ function guessMimeType(url: string, contentType: string): string {
   return 'application/octet-stream';
 }
 
-async function mirrorInboundMediaContent(msg: IncomingMessage): Promise<string> {
+async function mirrorInboundMediaContent(msg: IncomingMessage, owner: MediaOwner): Promise<string> {
   if (!MIRROR_CONTENT_TYPES.has(msg.contentType) || !msg.content) return msg.content || '';
 
   const parsed = safeParseJsonObject(msg.content);
   if (!parsed) {
     if (!isMirrorableUrl(msg.content)) return msg.content;
     try {
-      return await mirrorRemoteMediaUrl(msg.content, msg.contentType) ?? msg.content;
+      return await mirrorRemoteMediaUrl(msg.content, msg.contentType, owner) ?? msg.content;
     } catch (err) {
       logger.warn('[message-handler] inbound media mirror failed', {
         contentType: msg.contentType,
@@ -225,7 +229,7 @@ async function mirrorInboundMediaContent(msg: IncomingMessage): Promise<string> 
     const value = parsed[field];
     if (!isMirrorableUrl(value)) continue;
     try {
-      const mirrored = mirroredByUrl.get(value) ?? await mirrorRemoteMediaUrl(value, msg.contentType);
+      const mirrored = mirroredByUrl.get(value) ?? await mirrorRemoteMediaUrl(value, msg.contentType, owner);
       if (!mirrored) continue;
       mirroredByUrl.set(value, mirrored);
       parsed[field] = mirrored;
@@ -245,7 +249,7 @@ async function mirrorInboundMediaContent(msg: IncomingMessage): Promise<string> 
       const value = params[field];
       if (!isMirrorableUrl(value)) continue;
       try {
-        const mirrored = mirroredByUrl.get(value) ?? await mirrorRemoteMediaUrl(value, msg.contentType);
+        const mirrored = mirroredByUrl.get(value) ?? await mirrorRemoteMediaUrl(value, msg.contentType, owner);
         if (!mirrored) continue;
         mirroredByUrl.set(value, mirrored);
         params[field] = mirrored;
@@ -378,7 +382,10 @@ export async function handleIncomingMessage(
       // Parse fail → null (CRM-sent in-flight messages chưa có msgId).
       const zaloMsgIdNum = msg.msgId && /^\d+$/.test(msg.msgId) ? BigInt(msg.msgId) : null;
       // v3.3 mirror Zalo CDN → object storage (image/video/voice/file/gif)
-      const storedContent = await mirrorInboundMediaContent(msg);
+      const storedContent = await mirrorInboundMediaContent(msg, conversationOwner({
+        id: conversation.id, orgId: account.orgId, threadType: msg.threadType,
+        contactId: conversation.contactId, externalThreadId: msg.threadId,
+      }));
       // ── M11 Source Badge writer (Anh chốt 2026-06-02) ──
       // Tin sale gõ trên app Zalo (mobile/web) → SDK echo về CRM ở đây.
       // Set sentVia='user_native' + metadata.sender.syncedFromNative=true
@@ -984,7 +991,7 @@ async function findOrCreateConversation(
 
   const existing = await prisma.conversation.findFirst({
     where: { zaloAccountId: msg.accountId, externalThreadId },
-    select: { id: true, groupName: true, groupAvatarUrl: true, groupMembersCount: true },
+    select: { id: true, contactId: true, groupName: true, groupAvatarUrl: true, groupMembersCount: true },
   });
 
   if (existing) {
@@ -1008,7 +1015,7 @@ async function findOrCreateConversation(
         await prisma.conversation.update({ where: { id: existing.id }, data: updates });
       }
     }
-    return { id: existing.id };
+    return { id: existing.id, contactId: existing.contactId };
   }
 
   // CHỐNG XÉ globalId-aware (anh chốt 2026-06-22): NGAY lúc tạo, check globalId + UID per-nick →
@@ -1018,7 +1025,9 @@ async function findOrCreateConversation(
     const existingId = await findExistingUserConversation({
       orgId, nickId: msg.accountId, externalThreadId, contactId, globalId: msg.contactGlobalId,
     });
-    if (existingId) return { id: existingId };
+    if (existingId) return prisma.conversation.findUniqueOrThrow({
+      where: { id: existingId }, select: { id: true, contactId: true },
+    });
   }
 
   return prisma.conversation.create({
@@ -1036,7 +1045,7 @@ async function findOrCreateConversation(
       unreadCount: msg.isSelf ? 0 : 1,
       isReplied: msg.isSelf,
     },
-    select: { id: true },
+    select: { id: true, contactId: true },
   });
 }
 
