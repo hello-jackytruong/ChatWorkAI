@@ -4,7 +4,7 @@ import Provider, { errors, type Configuration, type ClientMetadata } from 'oidc-
 import type { Redis } from 'ioredis';
 import { matchesSecret } from './credential.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
-import { html, interactionForm } from './interaction-page.js';
+import { escapeHtml, html, interactionForm } from './interaction-page.js';
 import { logger } from '../../shared/utils/logger.js';
 import { redisAdapter } from './redis-adapter.js';
 import type { JwtPayload } from '../auth/auth-service.js';
@@ -179,9 +179,17 @@ export function createOAuthProvider(options: Options) {
     if ((req.headers.origin && req.headers.origin !== issuerUrl.origin) || !form || !matchesSecret(form.get('csrf'), csrf)) {
       return html(res, 403, '<h1>Yêu cầu không hợp lệ</h1>');
     }
+    async function finish(result: Parameters<typeof provider.interactionResult>[2], mergeWithLastSubmission: boolean) {
+      const resume = new URL(await provider.interactionResult(req, res, result, { mergeWithLastSubmission }), issuerUrl);
+      if (resume.origin !== issuerUrl.origin) throw new Error('Invalid OAuth resume origin');
+      // Start a new navigation so the external callback is not part of the form-action CSP redirect chain.
+      res.setHeader('Refresh', '0; url=' + resume.href);
+      return html(res, 200, '<h1>Đang chuyển trang…</h1><a href="' + escapeHtml(resume.href) +
+        '">Tiếp tục nếu trình duyệt chưa tự chuyển</a>');
+    }
     const action = form.get('action');
     if (action === 'deny') {
-      return provider.interactionFinished(req, res, { error: 'access_denied', error_description: 'The user declined access' }, { mergeWithLastSubmission: false });
+      return finish({ error: 'access_denied', error_description: 'The user declined access' }, false);
     }
     if (prompt === 'login' && action === 'login') {
       const identifier = form.get('identifier')?.trim() ?? '';
@@ -205,7 +213,7 @@ export function createOAuthProvider(options: Options) {
       const active = await currentHuman([identity.id, identity.orgId, identity.tv].join(':'));
       if (!active) return html(res, 403, '<h1>Hãy hoàn tất thiết lập mật khẩu trong ZaloCRM trước khi kết nối</h1>');
       await redis.del(rateKey);
-      return provider.interactionFinished(req, res, { login: { accountId: [active.id, active.orgId, active.tv].join(':') } }, { mergeWithLastSubmission: false });
+      return finish({ login: { accountId: [active.id, active.orgId, active.tv].join(':') } }, false);
     }
     const accountId = detail.session?.accountId;
     if (prompt !== 'consent' || action !== 'allow' || !accountId || !await currentHuman(accountId)) {
@@ -219,7 +227,7 @@ export function createOAuthProvider(options: Options) {
     const missing = extra.missingResourceScopes?.[resource];
     if (missing?.length) grant.addResourceScope(resource, missing.join(' '));
     const grantId = await grant.save();
-    return provider.interactionFinished(req, res, { consent: { grantId } }, { mergeWithLastSubmission: true });
+    return finish({ consent: { grantId } }, true);
   }
 
   function handle(req: IncomingMessage, res: ServerResponse) {

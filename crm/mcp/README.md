@@ -78,7 +78,9 @@ Trên macOS, `scripts/zalo-dev-tunnel.sh` hỗ trợ `start`, `status`, `stop` v
 
 Với CIMD, `MCP_OAUTH_CIMD_CLIENTS_JSON` là mảng với các trường `clientId` (URL metadata HTTPS nguyên văn), `name`, `redirectUris` (mảng URI HTTPS chính xác) và `jwksUri` (URL HTTPS public JWKS cho `private_key_jwt`). Sử dụng URL và callback mà trang quản lý ChatGPT hiển thị. Khi ChatGPT chọn callback ổn định, các giá trị là `https://chatgpt.com/oauth/client.json`, `https://chatgpt.com/connector_platform_oauth_redirect` và `https://chatgpt.com/oauth/jwks.json`. Gateway công bố scope `crm:read`, `crm:write` và `group:admin`. Challenge mặc định xin quyền đọc. Khi tool cần thêm quyền, gateway trả 403 cùng danh sách scope cần cấp. Quyền hiệu lực là scope đã cấp kết hợp với quyền CRM hiện hành.
 
-Người dùng đăng nhập bằng email hoặc SĐT CRM và xác nhận quyền ở issuer. Workflow lấy access token bằng `client_credentials` với HTTP Basic, `resource` bằng URL MCP và scope đã đăng ký. Dùng Bearer token trên cùng endpoint MCP. Access token sống 5 phút. Với client CIMD đã cấu hình như ChatGPT, kết nối OAuth có thể tự gia hạn trong phiên ZaloCRM ngay cả khi request chỉ có scope nghiệp vụ. Client tương tác có thể xin refresh ngoài phiên bằng `offline_access` và `prompt=consent` nếu đã đăng ký grant `refresh_token`. Workflow xin access token mới khi hết hạn.
+Người dùng đăng nhập bằng email hoặc SĐT CRM và xác nhận quyền ở issuer. Sau khi chọn **Cho phép** hoặc **Từ chối**, trình duyệt tự quay lại ứng dụng. Nếu dừng ở trang **Đang chuyển trang…**, bấm **Tiếp tục nếu trình duyệt chưa tự chuyển** để hoàn tất lượt kết nối đang mở.
+
+Workflow lấy access token bằng `client_credentials` với HTTP Basic, `resource` bằng URL MCP và scope đã đăng ký. Dùng Bearer token trên cùng endpoint MCP. Access token sống 5 phút. Với client CIMD đã cấu hình như ChatGPT, kết nối OAuth có thể tự gia hạn trong phiên ZaloCRM ngay cả khi request chỉ có scope nghiệp vụ. Client tương tác có thể xin refresh ngoài phiên bằng `offline_access` và `prompt=consent` nếu đã đăng ký grant `refresh_token`. Workflow xin access token mới khi hết hạn.
 
 ### Vận hành và kiểm thử
 
