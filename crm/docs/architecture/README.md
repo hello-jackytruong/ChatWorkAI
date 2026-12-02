@@ -20,6 +20,14 @@ Mỗi sơ đồ có bộ 3 file:
 - **Data layer**: PostgreSQL 16 (93 model) + Redis 7 (cache/queue) + Cloudflare R2 (media/attachment).
 - **Zalo**: tích hợp `zca-js` — pool/socket/listener theo từng nick; đồng bộ friend + tin nhắn định kỳ ~15 phút, tuần tự per-account để tránh rate-limit.
 
+Socket.IO xác minh phiên đăng nhập khi kết nối và kiểm lại quyền nhận lúc phát. Nội dung nick thường yêu
+cầu ACL hoặc quyền sở hữu nick, cùng quyền truy cập nghiệp vụ tương ứng. Nội dung nick riêng tư yêu cầu
+chính chủ và phiên Privacy hợp lệ của kết nối. Redis gom các sự kiện typing để phân phối theo cùng
+quy tắc. Cấu hình Community dùng một Socket.IO server với adapter trong bộ nhớ. Khi triển khai
+nhiều instance, việc phân phối giữa các instance cần adapter dùng chung hỗ trợ `fetchSockets()`.
+Payload đã kiểm quyền được gửi theo ID kết nối dưới dạng volatile để tránh lưu và phát lại.
+Chat có thể tải bù dữ liệu qua REST sau khi kết nối lại.
+
 ## 2. Bản đồ 23 module backend
 
 ![Backend modules](./zalocrm-backend-modules.png)

@@ -376,6 +376,8 @@ Nếu bản đang chạy còn tệp trên MinIO hoặc ổ đĩa, sao lưu dữ 
 > 📖 [Tài liệu API tiếng Việt](docs/zalocrm-api/api-documentation-vi.md)
 
 ### Xác thực API
+Tạo khóa riêng cho mỗi tích hợp tại **Cài đặt → API & Webhook**. Chọn thao tác, ID bản ghi được duyệt và thời hạn. [Xem quy trình chuyển khóa cũ](docs/zalocrm-api/api-documentation-vi.md#quản-trị-và-chuyển-khóa).
+
 ```
 Header: X-API-Key: your-api-key
 ```

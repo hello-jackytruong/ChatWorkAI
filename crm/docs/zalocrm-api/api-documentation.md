@@ -1965,49 +1965,26 @@ Verify privacy PIN before accessing sensitive data.
 
 ## 19. Public API & Webhooks
 
-### 19.1 List Webhook Settings
-**GET** `/api/v1/webhook-settings`
+### 19.1 Get Webhook Settings
 
-List configured webhooks.
+**GET** `/api/v1/settings/webhook`
 
-**Response:**
-```json
-[
-  {
-    "id": "webhook-001",
-    "url": "https://your-app.com/webhooks/zalocrm",
-    "events": ["contact.created", "message.received"],
-    "active": true,
-    "createdAt": "2026-05-01T10:00:00Z"
-  }
-]
-```
+Read the organization's outbound webhook URL and masked HMAC secret with `webhook.access`.
 
----
-
-### 19.2 Create Webhook
-**POST** `/api/v1/webhook-settings`
-
-Create new webhook.
-
-**Request Body:**
 ```json
 {
-  "url": "https://your-app.com/webhooks/contacts",
-  "events": ["contact.created", "contact.updated"],
-  "secret": "your-webhook-secret"
+  "url": "https://your-app.com/webhooks/zalocrm",
+  "secret": "********1234"
 }
 ```
 
-**Response:** 201
-```json
-{
-  "id": "webhook-002",
-  "url": "https://your-app.com/webhooks/contacts",
-  "active": true,
-  "createdAt": "2026-06-05T17:35:00Z"
-}
-```
+### 19.2 Update Webhook Settings
+
+**PUT** `/api/v1/settings/webhook`
+
+Set the HTTPS destination and optionally replace the HMAC secret with `webhook.edit`. Omit `secret` to keep the current value. The endpoint returns `{ "success": true }`.
+
+**POST** `/api/v1/settings/webhook/test` queues a test event with `webhook.edit`. Outbound events tied to private Zalo accounts are filtered before delivery.
 
 ---
 
@@ -2060,7 +2037,41 @@ Send the API key in the header:
 X-API-Key: <your_api_key>
 ```
 
-> Generate/retrieve the API key in **Settings → API & Webhook** (or `POST /api/v1/settings/api-key/generate`). Missing or invalid key → `401`.
+Create a named credential for each integration in **Settings → API & Webhook**. Every credential has an expiry, specific operations, and approved CRM record IDs. An optional `delegatedUserId` further limits the credential to that active user's current grants and record access. An empty ID list grants access to no existing records.
+
+| Scope | Operations | Approved IDs |
+|---|---|---|
+| `contacts:read` | List and get contacts | `contactIds` |
+| `contacts:create` | Create a new contact | A new contact is returned at creation. Existing records require a separate scope and explicit approval. |
+| `contacts:edit` | Update contacts | `contactIds` |
+| `conversations:read` | List conversations | `conversationIds`, `zaloAccountIds`, and the linked contact in `contactIds` when present |
+| `messages:read` | List conversation messages | Same record IDs as conversation listing |
+| `messages:send` | Send text to an existing conversation | Same record IDs as conversation listing. The supplied nick, thread, and thread type must match the approved conversation. |
+| `appointments:read` | List appointments | `appointmentIds` and `contactIds`. Synced Zalo appointments also require the originating conversation and nick. |
+| `appointments:create` | Create appointments for existing contacts | `contactIds`. Later listing requires explicit approval of the appointment ID. |
+
+Private Zalo accounts and records tied to them are outside Public API scope. A missing, unknown, expired, or revoked credential returns `401`. Missing operation scope returns `403`. A record unavailable to a valid credential returns `404`, or is omitted from list responses. Outbound webhook delivery is configured independently and filters private nick events.
+
+### Credential administration and transition
+
+Use a signed-in CRM session for the administration endpoints under `/api/v1/settings/api-key`. Grant `public_api.access` to list credentials, `public_api.create` to issue, `public_api.edit` to rotate, and `public_api.delete` to revoke. Issuance and rotation require the user to have the relevant operation grants and access to the selected records.
+
+Issue using `POST /api/v1/settings/api-key/generate` with a name, future ISO expiry and approved scopes. This request approves read access to one contact.
+
+```json
+{
+  "name": "Reporting integration",
+  "scopes": ["contacts:read"],
+  "contactIds": ["contact-123"],
+  "expiresAt": "2027-06-01T00:00:00Z"
+}
+```
+
+The `201` response returns `{ key, credential }`. Store the key in the integration's secret store when you receive it. Listing returns `{ credentials, hasLegacyKey }` with fingerprints and scope metadata. Rotation returns a new key once and immediately invalidates the previous one. Revocation returns `204`. To change scopes, create a replacement and revoke the previous credential once the client has switched.
+
+Before upgrading an existing installation, inventory integrations and count legacy credentials per organization without exporting any key values. Prepare the approved scopes and exercise scoped credentials with the clients in staging. Run `prisma migrate deploy` to create the `public_api_credentials` table. For installations with a separate PostgreSQL runtime role, rerun the [runtime grant script](../../backend/prisma/rls/tenant-runtime-role.sql) after migrating.
+
+Issue replacements from the scoped API canary, move each approved client, and confirm an authorized request for each integration before routing all Public API traffic to the scoped deployment. For a single-instance upgrade, schedule the client switch in the maintenance window. Legacy organization-wide keys return `401` on the scoped API. `hasLegacyKey` identifies a stored legacy setting that may be removed through the operator's approved database change process after migration.
 
 ### 21.1 List Contacts
 **GET** `/api/public/contacts`
@@ -2090,7 +2101,7 @@ X-API-Key: <your_api_key>
 ### 21.2 Get Contact
 **GET** `/api/public/contacts/:id`
 
-Returns the contact with its **5 most recent appointments** and a conversation count. `404` if not found.
+Returns the contact, up to five approved appointments when `appointments:read` is granted, and a count of approved conversations when `conversations:read` is granted.
 
 ### 21.3 Create Contact
 **POST** `/api/public/contacts`
@@ -2139,7 +2150,7 @@ Body same as 21.3 (provided fields are updated). `404` if not found.
 ### 21.6 Get Conversation Messages
 **GET** `/api/public/conversations/:id/messages`
 
-**Query params:** `limit` (default 50, max 200). `404` if the conversation does not belong to the organization.
+**Query params:** `limit` (default 50, max 200). `404` if the conversation falls outside the credential's access.
 
 **Response:**
 ```json
@@ -2181,7 +2192,7 @@ Body same as 21.3 (provided fields are updated). `404` if not found.
 ### 21.9 Send Zalo Message
 **POST** `/api/public/messages/send`
 
-Send a message through a **connected Zalo account** of the organization.
+Send text through the connected Zalo account on an approved existing conversation.
 
 **Body:** (requires `zaloAccountId`, `threadId`, `content`)
 ```json
@@ -2196,7 +2207,7 @@ Send a message through a **connected Zalo account** of the organization.
 
 **Response:** `{ "success": true }`
 
-**Status codes:** `200`, `400` (missing fields), `404` (account not found), `422` (account not connected / not active in pool).
+**Status codes:** `200`, `400` (invalid input), `404` (conversation unavailable), `409` (nick archived), `422` (nick disconnected or inactive in pool).
 
 ---
 
@@ -2235,7 +2246,7 @@ Send a message through a **connected Zalo account** of the organization.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/audit-logs` | Get — audit logs |
+| `GET` | `/api/v1/audit-logs` | Read logs for in-scope actors. `audit_log.view_all` enables organization-wide visibility. |
 
 ### Automation
 
@@ -2523,8 +2534,10 @@ Send a message through a **connected Zalo account** of the organization.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/settings/api-key` | Get — api key |
-| `POST` | `/api/v1/settings/api-key/generate` | Create/Run — generate |
+| `GET` | `/api/v1/settings/api-key` | List Public API credential metadata |
+| `POST` | `/api/v1/settings/api-key/generate` | Issue a scoped Public API credential |
+| `POST` | `/api/v1/settings/api-key/:id/rotate` | Rotate a Public API credential |
+| `DELETE` | `/api/v1/settings/api-key/:id` | Revoke a Public API credential |
 | `GET` | `/api/v1/settings/statuses` | Get — statuses |
 | `POST` | `/api/v1/settings/statuses` | Create/Run — statuses |
 | `DELETE` | `/api/v1/settings/statuses/:id` | Delete — by ID |
@@ -2634,8 +2647,7 @@ Send a message through a **connected Zalo account** of the organization.
 | `POST` | `/api/v1/admin/migrate-status-table` | Create/Run — migrate status table |
 | `GET` | `/api/v1/admin/privacy/audit` | Get — audit |
 | `POST` | `/api/v1/admin/privacy/reset-lock/:userId` | Create/Run — by ID |
-| `POST` | `/api/v1/admin/rbac/create-test-users` | Create/Run — create test users |
-| `POST` | `/api/v1/admin/rbac/migrate-legacy-users` | Create/Run — migrate legacy users |
+| `POST` | `/api/v1/admin/rbac/migrate-legacy-users` | Preview with `{"dryRun":true}`. Apply with `{"dryRun":false}`. |
 | `POST` | `/api/v1/admin/rbac/seed-default-groups` | Create/Run — seed default groups |
 | `POST` | `/api/v1/admin/run-detector` | Create/Run — run detector |
 | `POST` | `/api/v1/contacts/backfill-friend-display-name` | Create/Run — backfill friend display name |
@@ -2646,6 +2658,8 @@ Send a message through a **connected Zalo account** of the organization.
 | `GET` | `/api/v1/lead-pool/admin/sale-noted-leads` | Get — sale noted leads |
 | `POST` | `/api/v1/scoring/recompute-all` | Create/Run — recompute all |
 | `POST` | `/api/v1/scoring/seed-defaults` | Create/Run — seed defaults |
+
+Only active owners and administrators can assign permission groups, edit the matrix, or seed defaults. Owners can also manage administrators and administrators can manage ordinary employees. The `user.create` grant allows provisioning ordinary employees and the `user.edit` grant allows updating their names. Login email and phone require an authorized owner or administrator. Bulk assignment rejects the entire batch if a user, permission group, or department is invalid.
 
 ## WebSocket Events
 

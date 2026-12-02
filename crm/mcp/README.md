@@ -4,6 +4,8 @@ ZaloCRM MCP dùng cùng bộ tool qua stdio local và Streamable HTTP với OAut
 
 ## Kết nối stdio local
 
+Stdio cần Redis trên backend và mặc định hoạt động độc lập với OAuth. Tài khoản cần quyền MCP và quyền nghiệp vụ tương ứng. Mỗi thao tác stdio xin credential riêng, dùng một lần, gắn với phiên CRM hiện hành và REST method/URL. Token đăng nhập CRM được gửi đến điểm cấp credential. Với HTTP, phiên OAuth còn hiệu lực và scope của tool là hai điều kiện bổ sung. Khi thu hồi quyền MCP, lần gọi tiếp theo bị từ chối.
+
 Trong client MCP, thêm server `zalocrm` với cấu hình tương đương dưới đây. Dùng đường dẫn tuyệt đối đến Node.js và checkout nếu client khởi chạy từ môi trường riêng. Truyền JWT qua biến môi trường hoặc kho bí mật của client.
 
 ```json
@@ -87,7 +89,7 @@ Workflow lấy access token bằng `client_credentials` với HTTP Basic, `resou
 - Thu hồi token qua endpoint trong `revocation_endpoint` của issuer. Với kết nối người dùng, thu hồi refresh token để vô hiệu grant. Khi cần khóa toàn bộ kết nối của một người, khóa tài khoản hoặc dùng luồng CRM đặt lại mật khẩu. Để khóa workflow, gỡ client khỏi cấu hình trên mọi replica và khởi động lại hoặc khóa tài khoản CRM chuyên dụng. Client secret của workflow có vòng đời riêng với mật khẩu CRM, nên thu hồi hoặc đổi secret tại đăng ký workflow khi cần.
 - Log MCP ghi tool, kết quả, actor, client và tổ chức. Khi thử ghi, chọn nick, hội thoại và dữ liệu thử riêng. Kiểm tra một ca đọc, một ca ghi đủ quyền và một ca bị từ chối trước khi thêm người dùng khác.
 - Chỉ bật `send_attachments` qua HTTP khi gateway có `MCP_UPLOAD_ROOT` và một thư mục thật `<MCP_UPLOAD_ROOT>/<crm-user-id>` cho danh tính gọi tool. Cấp quyền đọc thư mục cho tiến trình gateway, rồi truyền tên tệp tương đối qua tool.
-- Để rollback, tắt `MCP_OAUTH_ENABLED` và khởi động lại backend. Kiểm tra CRM `/health` và chạy lại stdio trước khi kết thúc.
+- Để dừng MCP qua HTTP, đặt `MCP_OAUTH_ENABLED=false`. Để dừng stdio, đặt `MCP_STDIO_ENABLED=false`. Khởi động lại backend và kiểm tra CRM `/health`.
 - Kiểm tra discovery tại `/.well-known/oauth-protected-resource/mcp` và `/.well-known/oauth-authorization-server` trên cùng origin ứng dụng. POST `/mcp` thiếu token phải trả 401 kèm `WWW-Authenticate`.
 - Kiểm thử tích hợp local cần cài npm dependencies của cả backend lẫn MCP và có `redis-server` trong PATH. Chạy `MCP_OAUTH_E2E=1 npm --prefix backend test -- tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts`. Test dùng Redis riêng, tài khoản mô phỏng và REST fixture. ChatGPT, Codex, Claude Code và Cursor cần nghiệm thu trên HTTPS staging bằng client thật.
 

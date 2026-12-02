@@ -1943,49 +1943,26 @@ Xác minh PIN quyền riêng tư trước khi truy cập dữ liệu nhạy cả
 
 ## 19. API Công Khai & Webhook
 
-### 19.1 Liệt Kê Cài Đặt Webhook
-**GET** `/api/v1/webhook-settings`
+### 19.1 Xem Cài Đặt Webhook
 
-Liệt kê các webhook được cấu hình.
+**GET** `/api/v1/settings/webhook`
 
-**Phản hồi:**
-```json
-[
-  {
-    "id": "webhook-001",
-    "url": "https://your-app.com/webhooks/zalocrm",
-    "events": ["contact.created", "message.received"],
-    "active": true,
-    "createdAt": "2026-05-01T10:00:00Z"
-  }
-]
-```
+Xem URL webhook của tổ chức và giá trị đã che của secret HMAC bằng quyền `webhook.access`.
 
----
-
-### 19.2 Tạo Webhook
-**POST** `/api/v1/webhook-settings`
-
-Tạo webhook mới.
-
-**Thân Yêu Cầu:**
 ```json
 {
-  "url": "https://your-app.com/webhooks/contacts",
-  "events": ["contact.created", "contact.updated"],
-  "secret": "your-webhook-secret"
+  "url": "https://your-app.com/webhooks/zalocrm",
+  "secret": "********1234"
 }
 ```
 
-**Phản hồi:** 201
-```json
-{
-  "id": "webhook-002",
-  "url": "https://your-app.com/webhooks/contacts",
-  "active": true,
-  "createdAt": "2026-06-05T17:35:00Z"
-}
-```
+### 19.2 Cập Nhật Webhook
+
+**PUT** `/api/v1/settings/webhook`
+
+Lưu đích HTTPS và thay secret HMAC nếu cần bằng quyền `webhook.edit`. Bỏ trường `secret` để giữ giá trị hiện tại. API trả `{ "success": true }`.
+
+**POST** `/api/v1/settings/webhook/test` gửi sự kiện thử bằng quyền `webhook.edit`. Hệ thống lọc sự kiện gắn với nick riêng tư trước khi gửi.
 
 ---
 
@@ -2038,7 +2015,41 @@ Gửi API key qua header:
 X-API-Key: <api_key_cua_ban>
 ```
 
-> Lấy/khởi tạo API key tại **Cài đặt → API & Webhook** (hoặc `POST /api/v1/settings/api-key/generate`). Thiếu hoặc sai key → `401`.
+Cấp khóa riêng cho từng tích hợp ở **Cài đặt → API & Webhook**. Mỗi khóa có thời hạn, thao tác được phép và ID bản ghi đã duyệt. Nếu chọn `delegatedUserId`, quyền hiệu lực còn giới hạn theo quyền và phạm vi dữ liệu hiện hành của nhân viên đang hoạt động. Danh sách ID trống không cấp quyền trên bản ghi đã có.
+
+| Scope | Thao tác | ID cần duyệt |
+|---|---|---|
+| `contacts:read` | Xem danh sách và chi tiết khách hàng | `contactIds` |
+| `contacts:create` | Tạo khách hàng mới | Trả về khách hàng vừa tạo. Đọc hay sửa bản ghi cần scope tương ứng và ID đã duyệt. |
+| `contacts:edit` | Cập nhật khách hàng | `contactIds` |
+| `conversations:read` | Xem danh sách hội thoại | `conversationIds`, `zaloAccountIds` và `contactIds` nếu hội thoại có liên kết khách hàng |
+| `messages:read` | Đọc tin nhắn của hội thoại | Cùng tập ID như xem hội thoại |
+| `messages:send` | Gửi tin nhắn chữ vào hội thoại đã có | Cùng tập ID như xem hội thoại. Nick, thread và loại thread phải khớp hội thoại đã duyệt. |
+| `appointments:read` | Xem danh sách lịch hẹn | `appointmentIds` và `contactIds`. Lịch đồng bộ từ Zalo cần thêm hội thoại và nick nguồn. |
+| `appointments:create` | Tạo lịch cho khách hàng đã có | `contactIds`. Muốn thấy lịch mới trong danh sách cần duyệt ID lịch. |
+
+Nick riêng tư và bản ghi gắn với nick đó nằm ngoài phạm vi Public API. Thiếu khóa, khóa sai, hết hạn hoặc đã thu hồi trả về `401`. Thiếu scope thao tác trả về `403`. Bản ghi ngoài phạm vi trả về `404` hoặc được loại khỏi danh sách. Webhook gửi ra ngoài có cấu hình riêng và lọc sự kiện của nick riêng tư.
+
+### Quản trị và chuyển khóa
+
+Dùng phiên đăng nhập CRM cho các endpoint quản trị ở `/api/v1/settings/api-key`. Cần `public_api.access` để xem danh sách, `public_api.create` để cấp, `public_api.edit` để xoay và `public_api.delete` để thu hồi. Người cấp hoặc xoay phải có quyền thực hiện các thao tác và truy cập các bản ghi đã chọn.
+
+Gọi `POST /api/v1/settings/api-key/generate` với tên, thời điểm hết hạn ISO trong tương lai và scope đã duyệt. Yêu cầu dưới đây cấp quyền đọc một khách hàng.
+
+```json
+{
+  "name": "Tích hợp báo cáo",
+  "scopes": ["contacts:read"],
+  "contactIds": ["contact-123"],
+  "expiresAt": "2027-06-01T00:00:00Z"
+}
+```
+
+Phản hồi `201` có `{ key, credential }`. Lưu khóa vào nơi giữ bí mật của tích hợp ngay khi nhận. Danh sách trả về `{ credentials, hasLegacyKey }` kèm mã nhận dạng và phạm vi. Xoay khóa trả khóa mới một lần và vô hiệu khóa trước đó ngay. Thu hồi trả về `204`. Muốn đổi phạm vi, cấp khóa thay thế rồi thu hồi khóa cũ khi ứng dụng đã chuyển sang khóa mới.
+
+Trước khi nâng cấp, kiểm kê ứng dụng tích hợp và đếm số khóa cũ theo tổ chức mà không xuất giá trị khóa. Chuẩn bị phạm vi đã duyệt và thử khóa trên môi trường staging với các ứng dụng đang kết nối. Chạy `prisma migrate deploy` để tạo bảng `public_api_credentials`. Nếu dùng role PostgreSQL riêng cho backend, chạy lại [script cấp quyền runtime](../../backend/prisma/rls/tenant-runtime-role.sql) sau migration.
+
+Cấp khóa thay thế bằng bản API thử nghiệm, chuyển từng ứng dụng đã duyệt và xác nhận một yêu cầu hợp lệ trước khi chuyển toàn bộ lưu lượng Public API sang bản mới. Nếu chỉ có một máy chủ, hẹn đổi khóa ứng dụng trong khung giờ bảo trì. Khóa cấp chung cho tổ chức trả `401` trên bản API mới. `hasLegacyKey` báo còn cấu hình khóa cũ để người vận hành xử lý theo quy trình thay đổi database đã duyệt.
 
 ### 21.1 Liệt Kê Liên Hệ
 **GET** `/api/public/contacts`
@@ -2068,7 +2079,7 @@ X-API-Key: <api_key_cua_ban>
 ### 21.2 Lấy Chi Tiết Liên Hệ
 **GET** `/api/public/contacts/:id`
 
-Trả về liên hệ kèm **5 lịch hẹn gần nhất** và số lượng hội thoại. `404` nếu không tìm thấy.
+Trả về liên hệ, tối đa năm lịch hẹn đã duyệt nếu có `appointments:read` và số hội thoại đã duyệt nếu có `conversations:read`.
 
 ### 21.3 Tạo Liên Hệ
 **POST** `/api/public/contacts`
@@ -2117,7 +2128,7 @@ Thân yêu cầu giống 21.3 (các trường gửi lên sẽ được cập nh�
 ### 21.6 Lấy Tin Nhắn Của Hội Thoại
 **GET** `/api/public/conversations/:id/messages`
 
-**Tham số truy vấn:** `limit` (mặc định 50, tối đa 200). `404` nếu hội thoại không thuộc tổ chức.
+**Tham số truy vấn:** `limit` (mặc định 50, tối đa 200). `404` nếu hội thoại ngoài phạm vi của khóa.
 
 **Phản hồi:**
 ```json
@@ -2159,7 +2170,7 @@ Thân yêu cầu giống 21.3 (các trường gửi lên sẽ được cập nh�
 ### 21.9 Gửi Tin Nhắn Zalo
 **POST** `/api/public/messages/send`
 
-Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
+Gửi tin nhắn chữ qua nick Zalo đang kết nối của hội thoại đã duyệt.
 
 **Thân yêu cầu:** (cần `zaloAccountId`, `threadId`, `content`)
 ```json
@@ -2174,7 +2185,7 @@ Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
 
 **Phản hồi:** `{ "success": true }`
 
-**Mã trạng thái:** `200`, `400` (thiếu trường), `404` (nick không tồn tại), `422` (nick chưa kết nối / không hoạt động trong pool).
+**Mã trạng thái:** `200`, `400` (dữ liệu sai), `404` (hội thoại ngoài phạm vi), `409` (nick đã lưu trữ), `422` (nick chưa kết nối hoặc không hoạt động trong pool).
 
 ---
 
@@ -2274,8 +2285,10 @@ Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
 
 | Method | Endpoint | Mô tả |
 |--------|----------|-------|
-| `GET` | `/api/v1/settings/api-key` | Lấy — api key |
-| `POST` | `/api/v1/settings/api-key/generate` | Tạo/Thực thi — generate |
+| `GET` | `/api/v1/settings/api-key` | Xem danh sách thông tin khóa Public API |
+| `POST` | `/api/v1/settings/api-key/generate` | Cấp khóa Public API có phạm vi |
+| `POST` | `/api/v1/settings/api-key/:id/rotate` | Xoay khóa Public API |
+| `DELETE` | `/api/v1/settings/api-key/:id` | Thu hồi khóa Public API |
 | `GET` | `/api/v1/settings/statuses` | Lấy — statuses |
 | `POST` | `/api/v1/settings/statuses` | Tạo/Thực thi — statuses |
 | `DELETE` | `/api/v1/settings/statuses/:id` | Xoá — theo ID |
@@ -2430,7 +2443,7 @@ Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
 
 | Method | Endpoint | Mô tả |
 |--------|----------|-------|
-| `GET` | `/api/v1/audit-logs` | Lấy — audit logs |
+| `GET` | `/api/v1/audit-logs` | Xem nhật ký theo phạm vi người thực hiện. `audit_log.view_all` mở toàn tổ chức. |
 
 ### Phòng ban (RBAC)
 
@@ -2612,8 +2625,7 @@ Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
 | `POST` | `/api/v1/admin/migrate-status-table` | Tạo/Thực thi — migrate status table |
 | `GET` | `/api/v1/admin/privacy/audit` | Lấy — audit |
 | `POST` | `/api/v1/admin/privacy/reset-lock/:userId` | Tạo/Thực thi — theo ID |
-| `POST` | `/api/v1/admin/rbac/create-test-users` | Tạo/Thực thi — create test users |
-| `POST` | `/api/v1/admin/rbac/migrate-legacy-users` | Tạo/Thực thi — migrate legacy users |
+| `POST` | `/api/v1/admin/rbac/migrate-legacy-users` | Xem trước với `{"dryRun":true}`, áp dụng với `{"dryRun":false}` |
 | `POST` | `/api/v1/admin/rbac/seed-default-groups` | Tạo/Thực thi — seed default groups |
 | `POST` | `/api/v1/admin/run-detector` | Tạo/Thực thi — run detector |
 | `POST` | `/api/v1/contacts/backfill-friend-display-name` | Tạo/Thực thi — backfill friend display name |
@@ -2624,6 +2636,8 @@ Gửi tin nhắn qua một **nick Zalo đang kết nối** của tổ chức.
 | `GET` | `/api/v1/lead-pool/admin/sale-noted-leads` | Lấy — sale noted leads |
 | `POST` | `/api/v1/scoring/recompute-all` | Tạo/Thực thi — recompute all |
 | `POST` | `/api/v1/scoring/seed-defaults` | Tạo/Thực thi — seed defaults |
+
+Chỉ chủ tổ chức hoặc quản trị viên đang hoạt động được gán/gỡ nhóm quyền, sửa ma trận và tạo nhóm mặc định. Chủ tổ chức có thể chuyển nhóm cho quản trị viên, còn quản trị viên có thể chuyển nhóm cho nhân viên thường. Quyền `user.create` cho phép tạo nhân viên thường và `user.edit` cho phép sửa họ tên. Email và số điện thoại đăng nhập do chủ tổ chức hoặc quản trị viên được phép quản lý. Gán hàng loạt bị từ chối toàn bộ nếu có nhân viên, nhóm quyền hoặc phòng ban không hợp lệ.
 
 ## Sự Kiện WebSocket
 
