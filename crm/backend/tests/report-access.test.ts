@@ -29,7 +29,10 @@ const data = vi.hoisted(() => {
       user: {
         findUnique: vi.fn(async ({ where }) => {
           const user = users.find(row => row.id === where.id);
-          return user ? { role: user.role, permissionGroup: { grants: user.grants, archivedAt: null } } : null;
+          return user ? {
+            role: user.role, orgId: user.orgId, isActive: true,
+            permissionGroup: { orgId: user.orgId, grants: user.grants, archivedAt: null },
+          } : null;
         }),
         findFirst: vi.fn(async ({ where }) => {
           const user = users.find(row => row.id === where.id && row.orgId === where.orgId);
@@ -90,10 +93,10 @@ function call(id: string, path: string, method: 'GET' | 'POST' = 'GET', payload?
   return app.inject({ method, url: '/api/v1/' + path, headers: { 'x-test-user': id }, ...(payload && { payload }) });
 }
 
-it('uses the saved-report list scope on get and run, then checks execution rights separately', async () => {
+it('uses the saved-report owner scope on get and run', async () => {
   expect((await call('sale', 'saved-reports')).json().data.map((row: { id: string }) => row.id)).toEqual(['own-report']);
   expect((await call('sale', 'saved-reports/own-report')).statusCode).toBe(200);
-  expect((await call('sale', 'saved-reports/own-report/run', 'POST')).statusCode).toBe(403);
+  expect((await call('sale', 'saved-reports/own-report/run', 'POST')).statusCode).toBe(200);
   for (const id of ['sibling-report', 'foreign-report']) {
     expect((await call('leader', 'saved-reports/' + id)).statusCode).toBe(404);
     expect((await call('leader', 'saved-reports/' + id + '/run', 'POST')).statusCode).toBe(404);
@@ -108,16 +111,20 @@ it('denies a sibling, foreign department and foreign user from the Action Hub', 
   expect((await call('leader', 'dashboard/action-hub/me?asUserId=sibling')).statusCode).toBe(403);
 });
 
-it('limits analytics to visible contacts and denies missing grants and out-of-scope custom filters', async () => {
-  const funnel = await call('leader', 'analytics/conversion-funnel?from=2026-01-01&to=2026-01-01');
+it('limits scoped analytics and denies missing grants and out-of-scope custom filters', async () => {
+  const funnel = await call('sale', 'analytics/conversion-funnel?from=2026-01-01&to=2026-01-01');
   expect(funnel.statusCode).toBe(200);
   expect(funnel.json()).toMatchObject({ totalContacts: 0, timezone: 'UTC' });
   expect(data.db.contact.groupBy).toHaveBeenCalledWith(expect.objectContaining({
-    where: expect.objectContaining({ orgId: 'org', id: { in: ['contact-leader', 'contact-sale'] } }),
+    where: expect.objectContaining({ orgId: 'org', id: { in: ['contact-sale'] } }),
+  }));
+  expect((await call('leader', 'analytics/conversion-funnel?from=2026-01-01&to=2026-01-01')).statusCode).toBe(200);
+  expect(data.db.contact.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ orgId: 'org', id: undefined }),
   }));
   expect((await call('restricted', 'analytics/conversion-funnel')).statusCode).toBe(403);
   const settings = { metrics: ['contacts_new'], groupBy: 'day', dateRange: { from: '2026-01-01', to: '2026-01-01' } };
-  expect((await call('leader', 'analytics/custom', 'POST', { ...settings, filters: { userId: 'sibling' } })).statusCode).toBe(403);
+  expect((await call('sale', 'analytics/custom', 'POST', { ...settings, filters: { userId: 'sibling' } })).statusCode).toBe(403);
   expect((await call('leader', 'analytics/custom', 'POST', { ...settings, metrics: ['unknown'] })).statusCode).toBe(400);
   expect((await call('leader', 'analytics/custom', 'POST', { ...settings, filters: { unknown: 'x' } })).statusCode).toBe(400);
 });

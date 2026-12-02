@@ -5,10 +5,10 @@
         <h1 class="hero-title">Phân quyền</h1>
         <p class="hero-sub">
           Ma trận {{ resources.length }} chức năng × {{ actions.length }} hành động ·
-          Chọn nhóm bên trái → tích chọn quyền bên phải · Có thể sao chép quyền giữa các nhóm
+          Chủ tổ chức và quản trị viên có quyền quản trị theo vai trò. Các nhóm quyền xác định quyền của nhân viên.
         </p>
       </div>
-      <div class="hero-actions">
+      <div v-if="canEditGroups" class="hero-actions">
         <button class="btn-ghost" :disabled="seeding" @click="seedDefaults">
           {{ seeding ? 'Đang seed...' : '⚙ Seed 7 nhóm mặc định' }}
         </button>
@@ -44,8 +44,8 @@
     <div v-else-if="store.permissionGroups.length === 0" class="empty-state">
       <div class="empty-icon">🛡</div>
       <h3>Chưa có nhóm quyền nào</h3>
-      <p>Bắt đầu bằng seed 7 nhóm mặc định (CEO, Trưởng phòng, Sale Senior, Sale, Marketing, Kế toán, Khách).</p>
-      <button class="btn-primary" :disabled="seeding" @click="seedDefaults">
+      <p v-if="canEditGroups">Bắt đầu bằng seed 7 nhóm mặc định (CEO, Trưởng phòng, Sale Senior, Sale, Marketing, Kế toán, Khách).</p>
+      <button v-if="canEditGroups" class="btn-primary" :disabled="seeding" @click="seedDefaults">
         {{ seeding ? 'Đang seed...' : '⚙ Seed 7 nhóm mặc định' }}
       </button>
     </div>
@@ -93,7 +93,7 @@
         <div v-if="!selected" class="empty-state" style="margin: 0">
           <div class="empty-icon">⬅</div>
           <h3>Chọn nhóm quyền bên trái</h3>
-          <p>Click vào 1 nhóm để xem và chỉnh sửa ma trận quyền.</p>
+          <p>Click vào 1 nhóm để xem ma trận quyền.</p>
         </div>
 
         <template v-else>
@@ -111,7 +111,7 @@
                 </div>
               </div>
             </div>
-            <div class="pg-matrix-actions">
+            <div v-if="canEditGroups" class="pg-matrix-actions">
               <select class="filter-select pg-copy-select" v-model="copyFromId">
                 <option value="">📋 Sao chép quyền từ...</option>
                 <option v-for="g in copyableGroups" :key="g.id" :value="g.id">
@@ -135,12 +135,13 @@
                   <th v-for="a in actions" :key="a" class="th-action">
                     <div class="th-action-label">{{ actionLabel(a) }}</div>
                     <button
+                      v-if="canEditGroups"
                       class="th-bulk-btn"
                       :title="`Tick toàn bộ cột ${actionLabel(a)}`"
                       @click="tickColumn(a)"
                     >⇧ All</button>
                   </th>
-                  <th class="th-row-bulk">Tất cả</th>
+                  <th v-if="canEditGroups" class="th-row-bulk">Tất cả</th>
                 </tr>
               </thead>
               <tbody>
@@ -158,6 +159,7 @@
                     >
                       <input
                         type="checkbox"
+                        :disabled="!canEditGroups"
                         :checked="!!localGrants[r]?.[a]"
                         @change="toggleGrant(r, a, ($event.target as HTMLInputElement).checked)"
                       />
@@ -165,7 +167,7 @@
                     </label>
                     <span v-else class="cell-na">—</span>
                   </td>
-                  <td class="cell-row-bulk">
+                  <td v-if="canEditGroups" class="cell-row-bulk">
                     <button class="th-bulk-btn" :title="`Tick toàn bộ hàng ${resourceLabel(r)}`" @click="tickRow(r)">⇨ All</button>
                   </td>
                 </tr>
@@ -174,14 +176,14 @@
           </div>
 
           <!-- Save indicator -->
-          <div class="pg-save-bar" :class="{ 'is-saving': saving, 'is-saved': justSaved }">
+          <div v-if="canEditGroups" class="pg-save-bar" :class="{ 'is-saving': saving, 'is-saved': justSaved }">
             <span v-if="saving">💾 Đang lưu...</span>
             <span v-else-if="justSaved">✅ Đã lưu</span>
             <span v-else class="pg-save-hint">Mọi thay đổi được tự động lưu</span>
           </div>
 
           <!-- Danger zone for custom groups -->
-          <div v-if="!selected.isSystem" class="pg-danger-zone">
+          <div v-if="canEditGroups && !selected.isSystem" class="pg-danger-zone">
             <div>
               <strong>Xóa nhóm "{{ selected.name }}"</strong>
               <p class="pg-danger-hint">Chỉ xóa được khi nhóm rỗng (không user, không nhóm con).</p>
@@ -194,7 +196,7 @@
 
     <!-- Create modal -->
     <Transition name="modal-fade">
-      <div v-if="showCreate" class="modal-backdrop" @click.self="showCreate = false">
+      <div v-if="canEditGroups && showCreate" class="modal-backdrop" @click.self="showCreate = false">
         <div class="modal-card crm-dialog-scroll">
           <header class="modal-head">
             <h3>{{ createParentId ? 'Thêm nhóm con' : 'Thêm nhóm quyền gốc' }}</h3>
@@ -235,10 +237,13 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { useAuthStore } from '@/stores/auth';
 import { useRbacStore, type PermissionGroupNode, type RbacUser } from '@/stores/rbac';
 import { api } from '@/api/index';
 
 const store = useRbacStore();
+const auth = useAuthStore();
+const canEditGroups = computed(() => auth.isAdmin);
 const allUsers = ref<RbacUser[]>([]);
 const searchQ = ref('');
 const seeding = ref(false);
@@ -341,6 +346,17 @@ const RESOURCE_LABELS: Record<string, { icon: string; label: string }> = {
   permission_group: { icon: '🛡', label: 'Nhóm quyền' },
   conversation: { icon: '💬', label: 'Hội thoại' },
   contact: { icon: '👥', label: 'Khách hàng' },
+  appointment: { icon: '📅', label: 'Lịch hẹn' },
+  ai: { icon: '🤖', label: 'Trợ lý AI' },
+  ai_usage: { icon: '📊', label: 'Thống kê sử dụng AI' },
+  chatbot_agent: { icon: '🤖', label: 'Hồ sơ trợ lý' },
+  chatbot_knowledge: { icon: '📚', label: 'Tài liệu và bài học' },
+  chatbot_publish: { icon: '📤', label: 'Xuất bản trợ lý và tài liệu' },
+  chatbot: { icon: '🤖', label: 'Bot trực' },
+  chatbot_auto: { icon: '⚙️', label: 'Bật chế độ tự động' },
+  chatbot_history: { icon: '🕘', label: 'Lịch sử AI' },
+  chatbot_approval: { icon: '✅', label: 'Duyệt hành động của bot' },
+  mcp: { icon: '🔌', label: 'Công cụ MCP' },
   friend: { icon: '🫂', label: 'Friends Zalo' },
   customer_list: { icon: '📋', label: 'Tệp khách hàng' },
   broadcast: { icon: '📢', label: 'Chiến dịch' },
@@ -349,6 +365,7 @@ const RESOURCE_LABELS: Record<string, { icon: string; label: string }> = {
   block: { icon: '🧱', label: 'Message Block' },
   zalo_account: { icon: '🟢', label: 'Nick Zalo' },
   webhook: { icon: '🔌', label: 'Webhook' },
+  public_api: { icon: '🔑', label: 'Khóa Public API' },
   engagement_score: { icon: '📊', label: 'Engagement / Score' },
   audit_log: { icon: '📜', label: 'Audit Log' },
   settings: { icon: '⚙', label: 'Cài đặt' },
@@ -414,6 +431,7 @@ let pendingGrants: Record<string, Record<string, boolean>> | null = null;
 let saveChain: Promise<void> = Promise.resolve();
 
 function scheduleSave() {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   pendingGroupId = selected.value.id;
   // Chụp nguyên trạng bản nháp tại đúng thời điểm tick — flush sau dùng snapshot này.
@@ -430,10 +448,11 @@ function flushSave() {
   const grants = pendingGrants;
   pendingGroupId = null;
   pendingGrants = null;
-  if (!gid || !grants) { saving.value = false; return; }
+  if (!canEditGroups.value || !gid || !grants) { saving.value = false; return; }
   // Nối chuỗi: PATCH chạy lần lượt theo thứ tự lên lịch (snapshot sau ⊇ snapshot trước).
   saveChain = saveChain.then(async () => {
     try {
+      if (!canEditGroups.value) return;
       await store.updateGroupGrants(gid, grants);
       justSaved.value = true;
       setTimeout(() => { justSaved.value = false; }, 1500);
@@ -461,6 +480,7 @@ watch(selectedId, (_newId, oldId) => {
 onBeforeUnmount(() => { if (pendingGroupId) flushSave(); });
 
 function toggleGrant(r: string, a: string, v: boolean) {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   if (!localGrants.value[r]) localGrants.value[r] = {};
   localGrants.value[r][a] = v;
@@ -468,6 +488,7 @@ function toggleGrant(r: string, a: string, v: boolean) {
 }
 
 function tickAll(value: boolean) {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   if (value && !confirm(`Tick TẤT CẢ quyền cho nhóm "${selected.value.name}"?`)) return;
   if (!value && !confirm(`Bỏ tick TẤT CẢ quyền cho nhóm "${selected.value.name}"?`)) return;
@@ -481,6 +502,7 @@ function tickAll(value: boolean) {
 }
 
 function tickRow(r: string) {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   const allOn = rowFull(r);
   if (!localGrants.value[r]) localGrants.value[r] = {};
@@ -489,6 +511,7 @@ function tickRow(r: string) {
 }
 
 function tickColumn(a: string) {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   // Cột đang bật hết chưa?
   let allOn = true;
@@ -505,6 +528,7 @@ function tickColumn(a: string) {
 }
 
 async function doCopyFrom() {
+  if (!canEditGroups.value) return;
   if (!selected.value || !copyFromId.value) return;
   const src = flatGroupsList.value.find((g) => g.id === copyFromId.value);
   if (!src) return;
@@ -515,6 +539,7 @@ async function doCopyFrom() {
 }
 
 async function confirmArchive() {
+  if (!canEditGroups.value) return;
   if (!selected.value) return;
   if (!confirm(`Xóa nhóm "${selected.value.name}"? Chỉ xóa được khi nhóm rỗng.`)) return;
   try {
@@ -536,6 +561,7 @@ const createError = ref('');
 const nameInput = ref<HTMLInputElement | null>(null);
 
 function openCreate(parent: PermissionGroupNode | null) {
+  if (!canEditGroups.value) return;
   createParentId.value = parent?.id ?? null;
   createParentName.value = parent?.name ?? '';
   newName.value = '';
@@ -545,6 +571,7 @@ function openCreate(parent: PermissionGroupNode | null) {
   setTimeout(() => nameInput.value?.focus(), 50);
 }
 async function submitCreate() {
+  if (!canEditGroups.value) return;
   if (!newName.value.trim()) return;
   try {
     await store.createPermissionGroup({
@@ -562,6 +589,7 @@ async function submitCreate() {
 }
 
 async function seedDefaults() {
+  if (!canEditGroups.value) return;
   seeding.value = true;
   try {
     await store.seedDefaultGroups();

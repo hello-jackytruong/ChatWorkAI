@@ -10,6 +10,7 @@
   return this.toString();
 };
 
+import { AdministrationError } from './modules/rbac/administration-policy.js';
 import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyJwt from '@fastify/jwt';
@@ -25,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { Prisma } from '@prisma/client';
 import { config } from './config/index.js';
 import { isEnabledByDefault, isMcpOAuthEnabled } from './config/features.js';
-import { prisma } from './shared/database/prisma-client.js';
+import { checkDatabaseConnection, prisma } from './shared/database/prisma-client.js';
+import { runSystemQuery, withTenant } from './shared/tenant/tenant-context.js';
 import { logger } from './shared/utils/logger.js';
 import { authRoutes } from './modules/auth/auth-routes.js';
 import { brandingRoutes } from './modules/branding/branding-routes.js';
@@ -348,7 +350,7 @@ async function bootstrap() {
   // Liveness/readiness probe — also checks DB connectivity
   app.get('/health', async () => {
     try {
-      await prisma.$queryRaw`SELECT 1`;
+      await checkDatabaseConnection();
       return { status: 'ok', db: 'connected', timestamp: new Date().toISOString(), release: process.env.CRM_RELEASE_ID };
     } catch {
       return { status: 'error', db: 'disconnected', timestamp: new Date().toISOString() };
@@ -377,14 +379,16 @@ async function bootstrap() {
     logger.error('Request error:', error.message);
     reply.status(error.statusCode ?? 500).send({
       error: error.message || 'Internal Server Error',
+      ...(error instanceof AdministrationError && error.code ? { code: error.code } : {}),
     });
   });
 
   // ── Start ─────────────────────────────────────────────────────────────────
 
   try {
+    const { mountMcpStdioAuthorization, registerMcpAuth } = await import('./modules/mcp-auth/routes.js');
+    if (isEnabledByDefault(process.env.MCP_STDIO_ENABLED)) mountMcpStdioAuthorization(app);
     if (isMcpOAuthEnabled()) {
-      const { registerMcpAuth } = await import('./modules/mcp-auth/routes.js');
       await registerMcpAuth(app);
     }
     await app.listen({ port: config.port, host: config.host });
@@ -507,22 +511,20 @@ async function bootstrap() {
     // FIX 2 nick-ghost (2026-06-13): boot reconnect chỉ kéo nick THẬT (zaloUid != null)
     // chưa ẩn. Guard chính ở zaloPool.reconnect; đây là lớp 2 chặn thẻ ma bật WS lúc khởi
     // động server → tránh tranh chấp session với nick thật ngay sau boot.
-    const accounts = await prisma.zaloAccount.findMany({
+    const accounts = await runSystemQuery(() => prisma.zaloAccount.findMany({
       where: { sessionData: { not: Prisma.JsonNull }, archivedAt: null, zaloUid: { not: null } },
-      select: { id: true, sessionData: true },
-    });
+      select: { id: true, orgId: true },
+    }));
     logger.info(`Attempting reconnect for ${accounts.length} Zalo account(s)`);
     for (const account of accounts) {
-      const session = account.sessionData as {
-        cookie: any;
-        imei: string;
-        userAgent: string;
-      } | null;
-      if (session?.imei) {
-        zaloPool.reconnect(account.id, session).catch((err) => {
-          logger.warn(`Auto-reconnect failed for account ${account.id}:`, err);
+      void withTenant(account.orgId, async () => {
+        const saved = await prisma.zaloAccount.findFirst({
+          where: { id: account.id, orgId: account.orgId, archivedAt: null },
+          select: { sessionData: true },
         });
-      }
+        const session = saved?.sessionData as { cookie: unknown; imei: string; userAgent: string } | null;
+        if (session?.imei) await zaloPool.reconnect(account.id, session);
+      }).catch(err => logger.warn(`Auto-reconnect failed for account ${account.id}:`, err));
     }
   } catch (err) {
     logger.error('Failed to load accounts for reconnect:', err);

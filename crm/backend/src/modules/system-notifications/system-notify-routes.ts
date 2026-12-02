@@ -10,7 +10,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
 import { getZaloScope, requireAccountVisible } from '../zalo/zalo-scope.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
-import { resolveSystemNotifyRecipient, sendSystemNotificationToUser, resolveUidBySenderFindUser } from './system-notify-service.js';
+import { PASSWORD_RESET_NOTICE, resolveSystemNotifyRecipient, sendSystemNotificationToUser, resolveUidBySenderFindUser } from './system-notify-service.js';
 import { DEFAULT_WELCOME_TEMPLATE, buildWelcomeMessage, validateTemplate, toZaloStyles } from './welcome-message-builder.js';
 import { formatMessage } from '../../shared/text-formatter.js';
 import { uploadBuffer } from '../../shared/storage/minio-client.js';
@@ -764,7 +764,10 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
           id: r.id,
           type: r.type,
           title: r.title,
-          ...(isOrganizationMcp(request) ? {} : { content: r.content, error: r.error }),
+          ...(isOrganizationMcp(request) ? {} : {
+            content: r.type === 'password_reset' ? PASSWORD_RESET_NOTICE : r.content,
+            error: r.type === 'password_reset' ? null : r.error,
+          }),
           priority: r.priority,
           channel: r.channel,
           status: r.status,
@@ -804,6 +807,12 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true, type: true, title: true, content: true, priority: true, targetUserId: true, status: true },
       });
       if (!original) return reply.status(404).send({ error: 'Không tìm thấy thông báo' });
+      if (original.type === 'password_reset') {
+        return reply.code(409).send({
+          code: 'NOTIFICATION_RETRY_REQUIRES_WEB',
+          error: 'Dùng chức năng đặt lại mật khẩu để gửi một mật khẩu mới',
+        });
+      }
 
       if (original.status !== 'failed') return reply.code(409).send({ code: 'NOTIFICATION_NOT_FAILED' });
       if (isOrganizationMcp(request) && !retryableNotificationTypes.has(original.type)) {

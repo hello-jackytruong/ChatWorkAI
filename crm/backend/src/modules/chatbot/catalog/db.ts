@@ -1,9 +1,10 @@
 import { Prisma } from '@prisma/client';
+import type { Db } from '../store.js';
 import { tenantTransaction } from '../../../shared/database/prisma-client.js';
 
 export const sql = Prisma.sql;
 export type Tx = Parameters<Parameters<typeof tenantTransaction>[0]>[0];
-export function rows<T>(q: Prisma.Sql, tx?: Tx): Promise<T[]> {
+export function rows<T>(q: Prisma.Sql, tx?: Pick<Db, '$queryRaw'>): Promise<T[]> {
   return tx ? tx.$queryRaw<T[]>(q) : tenantTransaction((t) => t.$queryRaw<T[]>(q));
 }
 export class CatalogError extends Error {

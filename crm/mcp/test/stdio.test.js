@@ -42,6 +42,7 @@ const messagePage = {
 
 test('MCP stdio tools map scoped REST requests and preserve errors', async (t) => {
   const requests = [];
+  const authorizations = [];
   const uploads = await mkdtemp(join(tmpdir(), 'zalocrm-mcp-'));
   t.after(() => rm(uploads, { recursive: true, force: true }));
   await writeFile(join(uploads, 'sample.pdf'), '%PDF-fixture');
@@ -50,9 +51,22 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    if (req.url === '/api/v1/mcp/stdio/authorize') {
+      assert.equal(req.headers.authorization, 'Bearer fixture-token');
+      authorizations.push(JSON.parse(body));
+      if (JSON.parse(body).url.includes('/no-mcp-grant/')) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ code: 'RBAC_FORBIDDEN' }));
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ credential: 'fixture-credential' }));
+      return;
+    }
     requests.push({
       method: req.method, url: req.url, token: req.headers.authorization,
-      type: req.headers['content-type'], body: Buffer.concat(chunks).toString(),
+      type: req.headers['content-type'], body,
     });
     res.setHeader('content-type', 'application/json');
     if (req.url.includes('/denied/')) {
@@ -196,7 +210,8 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
     const request = requests.at(-1);
     assert.equal(request.method, method);
     assert.equal(request.url, url);
-    assert.equal(request.token, 'Bearer fixture-token');
+    assert.equal(request.token, 'McpStdio fixture-credential');
+    assert.deepEqual(authorizations.at(-1), { method: request.method, url: request.url });
     if (name === 'update_contact_status') assert.deepEqual(JSON.parse(request.body), { statusId: 's' });
     if (name === 'update_appointment') assert.deepEqual(JSON.parse(request.body), { appointmentTime: '09:30' });
     if (name === 'forward_message') assert.deepEqual(JSON.parse(request.body), { msgId: 'm', targetConversationIds: ['d'] });
@@ -311,6 +326,9 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   }
   assert.equal((await call('remove_group_members', { accountId: 'a', groupId: 'g', userIds: ['-1'] })).isError, true);
   assert.equal(requests.length, count);
+  const denied = await call('list_contact_notes', { contactId: 'no-mcp-grant' });
+  assert.equal(denied.isError, true);
+  assert.equal(requests.length, count);
 });
 
 test('expanded reports, health, internal AI and replay are available via stdio', async (t) => {
@@ -327,8 +345,14 @@ test('expanded reports, health, internal AI and replay are available via stdio',
     const method = req.method + ' ' + req.url.split('?')[0];
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (method === 'POST /api/v1/mcp/stdio/authorize') {
+      assert.equal(req.headers.authorization, 'Bearer fixture-token');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ credential: 'fixture-credential' }));
+      return;
+    }
     calls.push({ method, args: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined,
-      adapter: req.headers['x-zalocrm-mcp-client'] });
+      authorization: req.headers.authorization });
     res.writeHead(routes[method] ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(routes[method] ?? {}));
   });
@@ -365,5 +389,5 @@ test('expanded reports, health, internal AI and replay are available via stdio',
   assert.equal((await call('get_chatbot_replay_operation', { operationId: replay.operationId })).runId, 'fixture-replay');
   assert.deepEqual(calls.map(entry => entry.method), Object.keys(routes));
   assert.deepEqual(calls[4].args, { revision: 'original', idempotencyKey: 'operation-key' });
-  assert(calls.every(entry => entry.adapter === 'stdio'));
+  assert(calls.every(entry => entry.authorization === 'McpStdio fixture-credential'));
 });

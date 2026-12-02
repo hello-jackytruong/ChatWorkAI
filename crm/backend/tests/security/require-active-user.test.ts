@@ -1,3 +1,4 @@
+import { issueRefreshToken } from '../../src/modules/auth/refresh-token-service.js';
 /**
  * require-active-user.test.ts — Phase 3 C1 (Bảo mật xác thực 2026-06-08)
  * Re-check isActive cho route nhạy cảm: user bị khoá (dù access token còn hạn)
@@ -14,9 +15,9 @@ const ORG_ID = 'test-c1-org';
 const ACTIVE_ID = 'test-c1-active';
 const LOCKED_ID = 'test-c1-locked';
 
-function sign(app: FastifyInstance, id: string) {
-  // Access token (typ:'access') cho user id.
-  return app.jwt.sign({ id, email: `${id}@x.com`, role: 'owner', orgId: ORG_ID, tv: 0, typ: 'access' });
+async function sign(app: FastifyInstance, id: string) {
+  const session = await issueRefreshToken(id);
+  return app.jwt.sign({ id, email: `${id}@x.com`, role: 'owner', orgId: ORG_ID, tv: session.tokenVersion, sid: session.familyId, typ: 'access' });
 }
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -32,7 +33,7 @@ beforeAll(async () => {
   await prisma.organization.deleteMany({ where: { id: ORG_ID } });
   await prisma.organization.create({ data: { id: ORG_ID, name: 'C1 Org' } });
   await prisma.user.create({ data: { id: ACTIVE_ID, orgId: ORG_ID, email: 'a@x.com', passwordHash: 'x', fullName: 'A', role: 'owner', isActive: true } });
-  await prisma.user.create({ data: { id: LOCKED_ID, orgId: ORG_ID, email: 'l@x.com', passwordHash: 'x', fullName: 'L', role: 'owner', isActive: false } });
+  await prisma.user.create({ data: { id: LOCKED_ID, orgId: ORG_ID, email: 'l@x.com', passwordHash: 'x', fullName: 'L', role: 'owner', isActive: true } });
 });
 
 afterAll(async () => {
@@ -44,16 +45,18 @@ afterAll(async () => {
 describe('requireActiveUser (C1)', () => {
   it('user active + access token -> 200', async () => {
     const app = await buildApp();
-    const res = await app.inject({ method: 'GET', url: '/sensitive', headers: { authorization: `Bearer ${sign(app, ACTIVE_ID)}` } });
+    const res = await app.inject({ method: 'GET', url: '/sensitive', headers: { authorization: `Bearer ${await sign(app, ACTIVE_ID)}` } });
     expect(res.statusCode).toBe(200);
     await app.close();
   });
 
-  it('user bị khoá (isActive=false) + access token CÒN HẠN -> 401 user_inactive', async () => {
+  it('tài khoản bị khoá không dùng được access token còn hạn', async () => {
     const app = await buildApp();
-    const res = await app.inject({ method: 'GET', url: '/sensitive', headers: { authorization: `Bearer ${sign(app, LOCKED_ID)}` } });
+    const token = await sign(app, LOCKED_ID);
+    await prisma.user.update({ where: { id: LOCKED_ID }, data: { isActive: false } });
+    const res = await app.inject({ method: 'GET', url: '/sensitive', headers: { authorization: `Bearer ${token}` } });
     expect(res.statusCode).toBe(401);
-    expect(res.json().code).toBe('user_inactive');
+    expect(res.json().code).toBe('token_revoked');
     await app.close();
   });
 });

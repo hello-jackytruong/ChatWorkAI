@@ -18,7 +18,7 @@
           <section class="section">
             <h3 class="section-title">Thông tin</h3>
             <label class="field-label">Tên phòng ban</label>
-            <input v-model="localName" class="field-input" @blur="saveName" @keyup.enter="saveName" />
+            <input v-model="localName" class="field-input" :disabled="!canEditDepartment || busy" @blur="saveName" @keyup.enter="saveName" />
             <div v-if="parentName" class="parent-hint">
               <span class="hint-label">Thuộc:</span>
               <strong>{{ parentName }}</strong>
@@ -33,7 +33,7 @@
               <div class="role-head">
                 <span class="role-tag role-leader">👑 Trưởng phòng</span>
                 <button
-                  v-if="localLeaderId"
+                  v-if="localLeaderId && canManageEmployee(localLeaderId)"
                   class="btn-unassign"
                   :disabled="busy"
                   @click="unassignRole('leader', localLeaderId)"
@@ -44,11 +44,11 @@
               <select
                 v-model="leaderPicker"
                 class="field-input"
-                :disabled="busy"
+                :disabled="!canEditDepartment || busy"
                 @change="assignRole('leader', leaderPicker)"
               >
                 <option value="">— Chưa bổ nhiệm —</option>
-                <option v-for="u in allUsers" :key="u.id" :value="u.id">
+                <option v-for="u in allUsers" :key="u.id" :value="u.id" :disabled="!canManageEmployee(u.id)">
                   {{ u.fullName }} ({{ u.email }})
                 </option>
               </select>
@@ -58,7 +58,7 @@
               <div class="role-head">
                 <span class="role-tag role-deputy">🎖️ Phó phòng</span>
                 <button
-                  v-if="localDeputyId"
+                  v-if="localDeputyId && canManageEmployee(localDeputyId)"
                   class="btn-unassign"
                   :disabled="busy"
                   @click="unassignRole('deputy', localDeputyId)"
@@ -69,11 +69,11 @@
               <select
                 v-model="deputyPicker"
                 class="field-input"
-                :disabled="busy"
+                :disabled="!canEditDepartment || busy"
                 @change="assignRole('deputy', deputyPicker)"
               >
                 <option value="">— Chưa bổ nhiệm —</option>
-                <option v-for="u in allUsers" :key="u.id" :value="u.id">
+                <option v-for="u in allUsers" :key="u.id" :value="u.id" :disabled="!canManageEmployee(u.id)">
                   {{ u.fullName }} ({{ u.email }})
                 </option>
               </select>
@@ -84,7 +84,7 @@
           <section class="section">
             <div class="section-title-row">
               <h3 class="section-title">Nhân viên ({{ memberRows.length }})</h3>
-              <button class="btn-add-member" :disabled="busy" @click="showAddMember = !showAddMember">
+              <button v-if="canEditDepartment" class="btn-add-member" :disabled="busy" @click="showAddMember = !showAddMember">
                 {{ showAddMember ? '× Hủy thêm' : '+ Thêm nhân viên' }}
               </button>
             </div>
@@ -92,7 +92,7 @@
             <div v-if="showAddMember" class="add-member-row">
               <select v-model="newMemberId" class="field-input flex-grow">
                 <option value="">— Chọn nhân viên cần thêm —</option>
-                <option v-for="u in availableForAdd" :key="u.id" :value="u.id">
+                <option v-for="u in availableForAdd" :key="u.id" :value="u.id" :disabled="!canManageEmployee(u.id)">
                   {{ u.fullName }} ({{ u.email }})
                 </option>
               </select>
@@ -111,16 +111,16 @@
                 <span class="member-role-tag" :class="`role-tag-${m.deptRole}`">
                   {{ roleLabel(m.deptRole) }}
                 </span>
-                <button v-if="m.deptRole === 'member'" class="btn-remove-member" :disabled="busy" @click="removeMember(m.userId)">×</button>
+                <button v-if="m.deptRole === 'member' && canManageEmployee(m.userId)" class="btn-remove-member" :disabled="busy" @click="removeMember(m.userId)">×</button>
               </li>
             </ul>
             <div v-else class="empty-members">
-              Chưa có nhân viên. Click "+ Thêm nhân viên" để bổ sung.
+              Chưa có nhân viên.
             </div>
           </section>
 
           <!-- ── Danger zone ─────────────────────── -->
-          <section class="section section-danger">
+          <section v-if="canEditDepartment" class="section section-danger">
             <h3 class="section-title danger-title">Vùng nguy hiểm</h3>
             <p class="danger-desc">
               Xóa phòng ban — chỉ được phép khi phòng đã rỗng (không còn nhân viên + không còn phòng con).
@@ -137,7 +137,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import { useRbacStore, type DepartmentNode, type RbacUser } from '@/stores/rbac';
+import { canManageRbacEmployee, useRbacStore, type DepartmentNode, type RbacUser } from '@/stores/rbac';
 import { api } from '@/api/index';
 
 const props = defineProps<{
@@ -145,7 +145,14 @@ const props = defineProps<{
   node: DepartmentNode | null;
   parentName?: string | null;
   allUsers: RbacUser[];
+  currentUserId: string;
+  currentUserRole: string;
 }>();
+const canEditDepartment = computed(() => props.currentUserRole === 'owner' || props.currentUserRole === 'admin');
+function canManageEmployee(userId: string) {
+  const employee = props.allUsers.find((user) => user.id === userId);
+  return !!employee && canManageRbacEmployee({ id: props.currentUserId, role: props.currentUserRole }, employee);
+}
 const emit = defineEmits<{ close: []; archived: [] }>();
 
 const store = useRbacStore();
@@ -204,6 +211,7 @@ const availableForAdd = computed(() => {
 });
 
 async function saveName() {
+  if (!canEditDepartment.value) return;
   if (!props.node || !localName.value.trim() || localName.value === props.node.name) return;
   busy.value = true;
   try {
@@ -217,6 +225,7 @@ async function saveName() {
 }
 
 async function assignRole(role: 'leader' | 'deputy', userId: string) {
+  if (!canManageEmployee(userId)) return;
   if (!props.node) return;
   if (!userId) return;
   busy.value = true;
@@ -234,6 +243,7 @@ async function assignRole(role: 'leader' | 'deputy', userId: string) {
 }
 
 async function unassignRole(role: 'leader' | 'deputy', userId: string) {
+  if (!canManageEmployee(userId)) return;
   if (!props.node) return;
   // Chuyển role này sang 'member' (keep user in dept)
   busy.value = true;
@@ -251,6 +261,7 @@ async function unassignRole(role: 'leader' | 'deputy', userId: string) {
 }
 
 async function addMember() {
+  if (!canManageEmployee(newMemberId.value)) return;
   if (!props.node || !newMemberId.value) return;
   busy.value = true;
   error.value = '';
@@ -267,6 +278,7 @@ async function addMember() {
 }
 
 async function removeMember(userId: string) {
+  if (!canManageEmployee(userId)) return;
   if (!props.node) return;
   if (!confirm('Xóa nhân viên này khỏi phòng ban?')) return;
   busy.value = true;
@@ -282,6 +294,7 @@ async function removeMember(userId: string) {
 }
 
 async function confirmArchive() {
+  if (!canEditDepartment.value) return;
   if (!props.node) return;
   if (!confirm(`Xóa phòng "${props.node.name}"? Phải rỗng (không còn nhân viên + không còn phòng con).`)) return;
   busy.value = true;

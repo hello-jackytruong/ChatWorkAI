@@ -18,8 +18,19 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 
-import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import {
+  AdministrationError,
+  type AdministrationTx,
+  type AdministrationPrincipal,
+  requireAssignablePermissionGroup,
+  requireCurrentGrant,
+  requireManagedEmployee,
+  requireOrganizationAdmin,
+  withAdministration,
+  writeAdministrationAudit,
+} from '../rbac/administration-policy.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
@@ -528,7 +539,30 @@ async function waitForFriendshipPropagation(senderId: string, uid: string, maxMs
   return false;
 }
 
-export async function createUserAndSendLogin(input: CreateUserInput): Promise<CreateUserResult> {
+async function authorizeZaloOnboarding(
+  tx: AdministrationTx,
+  actor: Parameters<Parameters<typeof withAdministration>[2]>[1],
+  input: CreateUserInput,
+) {
+  const role = input.role ?? 'member';
+  if (role !== 'member' && role !== 'admin') throw new AdministrationError(400, 'Vai trò nhân viên không hợp lệ');
+  if (role === 'admin' && actor.role !== 'owner') throw new AdministrationError(403, 'Chỉ owner có thể tạo admin');
+  await requireCurrentGrant(tx, actor, 'user', 'create');
+  if (input.permissionGroupId != null || input.departmentId != null) requireOrganizationAdmin(actor);
+  if (input.permissionGroupId != null) {
+    if (typeof input.permissionGroupId !== 'string' || !input.permissionGroupId.trim()) {
+      throw new AdministrationError(400, 'Mã nhóm quyền không hợp lệ');
+    }
+    await requireAssignablePermissionGroup(tx, actor.orgId, input.permissionGroupId);
+  }
+  if (input.departmentId != null && (typeof input.departmentId !== 'string' || !await tx.department.findFirst({
+    where: { id: input.departmentId, orgId: actor.orgId, archivedAt: null }, select: { id: true },
+  }))) throw new AdministrationError(400, 'Phòng ban không tồn tại');
+}
+
+export async function createUserAndSendLogin(principal: AdministrationPrincipal, input: CreateUserInput): Promise<CreateUserResult> {
+  await withAdministration(principal, [], (tx, actor) => authorizeZaloOnboarding(tx, actor, input));
+
   const normalizedPhone = normalizePhone(input.phone);
   if (!normalizedPhone) {
     throw new UserCreateWithZaloError(400, 'INVALID_PHONE', 'SĐT không hợp lệ');
@@ -614,26 +648,6 @@ export async function createUserAndSendLogin(input: CreateUserInput): Promise<Cr
     );
   }
 
-  // FIX codex HIGH-3 + MED-6 2026-05-27: validate permissionGroupId + departmentId in-org + active.
-  if (input.permissionGroupId) {
-    const group = await prisma.permissionGroup.findFirst({
-      where: { id: input.permissionGroupId, orgId: input.orgId, archivedAt: null },
-      select: { id: true },
-    });
-    if (!group) {
-      throw new UserCreateWithZaloError(400, 'INVALID_PERMISSION_GROUP', 'Nhóm quyền không tồn tại trong tổ chức');
-    }
-  }
-  if (input.departmentId) {
-    const dept = await prisma.department.findFirst({
-      where: { id: input.departmentId, orgId: input.orgId, archivedAt: null },
-      select: { id: true },
-    });
-    if (!dept) {
-      throw new UserCreateWithZaloError(400, 'INVALID_DEPARTMENT', 'Phòng ban không tồn tại trong tổ chức');
-    }
-  }
-
   // Generate password + hash
   const tempPassword = generateTempPassword();
   const passwordHash = await bcrypt.hash(tempPassword, 10);
@@ -653,7 +667,8 @@ export async function createUserAndSendLogin(input: CreateUserInput): Promise<Cr
   const userId = randomUUID();
   let user: { id: string; fullName: string; email: string | null; phone: string | null; role: string };
   try {
-    const txResult = await tenantTransaction(async (tx) => {
+    const txResult = await withAdministration(principal, [], async (tx, actor) => {
+      await authorizeZaloOnboarding(tx, actor, input);
       const u = await tx.user.create({
         data: {
           id: userId,
@@ -701,6 +716,10 @@ export async function createUserAndSendLogin(input: CreateUserInput): Promise<Cr
           lastVerifiedAt: new Date(),
           error: null,
         },
+      });
+      await writeAdministrationAudit(tx, actor, 'user.create_with_zalo', 'user', u.id, {
+        before: null,
+        after: { role: u.role, permissionGroupId: input.permissionGroupId ?? null, departmentId: input.departmentId ?? null },
       });
       return u;
     });
@@ -785,7 +804,7 @@ export async function createUserAndSendLogin(input: CreateUserInput): Promise<Cr
   zaloResult.autoAccepted = autoAccepted;
 
   logger.info(
-    `[user-create-with-zalo] user=${user.id} (${user.fullName}, ${input.phone}) ` +
+    `[user-create-with-zalo] user=${user.id} ` +
       `relation=${finalRelation} autoAccepted=${autoAccepted} ` +
       `sent=${zaloResult.messageSent} delivery=${zaloResult.deliveryChannel} fallback=${zaloResult.fallbackSentToAdmin}`,
   );
@@ -804,57 +823,61 @@ export async function createUserAndSendLogin(input: CreateUserInput): Promise<Cr
  * Phải GENERATE PASSWORD MỚI (BE không lưu plaintext, không thể resend pass cũ).
  * User cũng được update passwordChangedAt=null để force-change-on-next-login.
  */
-export async function resendLoginMessage(args: {
-  orgId: string;
-  currentUserId: string;
-  targetUserId: string;
-}): Promise<CreateUserResult> {
-  const target = await prisma.user.findFirst({
-    where: { id: args.targetUserId, orgId: args.orgId },
-    select: {
-      id: true, fullName: true, email: true, phone: true, role: true,
-      permissionGroupId: true,
-      permissionGroup: { select: { name: true } },
-      departmentMember: { select: { id: true, deptRole: true, department: { select: { name: true } } } },
-    },
-  });
-  if (!target) {
-    throw new UserCreateWithZaloError(404, 'USER_NOT_FOUND', 'User không tồn tại trong org');
-  }
-  if (!target.phone) {
-    throw new UserCreateWithZaloError(400, 'USER_NO_PHONE', 'User không có SĐT để gửi lại login');
-  }
-
-  const recipient = await prisma.systemNotifyRecipient.findFirst({
-    where: { orgId: args.orgId, targetUserId: target.id },
-    select: { threadIdInSenderView: true, senderZaloAccountId: true },
-  });
-  if (!recipient?.threadIdInSenderView) {
-    throw new UserCreateWithZaloError(400, 'USER_NO_ZALO_LINK', 'User chưa có UID Zalo — vào Sửa nick nhận thông báo để setup');
-  }
-
-  const org = await prisma.organization.findUnique({
-    where: { id: args.orgId },
-    select: {
-      name: true,
-      systemNotifyZaloAccountId: true,
-      welcomeMessageTemplate: true,
-      welcomeImageUrl: true,
-      adminFallbackPhone: true,
-    },
-  });
-  if (!org?.systemNotifyZaloAccountId) {
-    throw new UserCreateWithZaloError(400, 'NO_SYSTEM_NOTIFY_SENDER', 'Org đã bỏ nick gửi thông báo hệ thống');
-  }
-  const senderId = org.systemNotifyZaloAccountId;
-
-  // Generate new password + update user
+export async function resendLoginMessage(principal: AdministrationPrincipal, targetUserId: string): Promise<CreateUserResult> {
   const tempPassword = generateTempPassword();
   const passwordHash = await bcrypt.hash(tempPassword, 10);
-  await prisma.user.update({
-    where: { id: target.id },
-    data: { passwordHash, passwordChangedAt: null, jwtTokenVersion: { increment: 1 } },
-  });
+  const { target, recipient, org, senderId } = await withAdministration(
+    principal, [targetUserId], async (tx, actor, [employee]) => {
+      requireOrganizationAdmin(actor);
+      requireManagedEmployee(actor, employee);
+      if (actor.id === employee.id) throw new AdministrationError(403, 'Dùng chức năng đổi mật khẩu của tài khoản');
+
+      const target = await tx.user.findUniqueOrThrow({
+        where: { id: employee.id, orgId: actor.orgId },
+        select: {
+          id: true, fullName: true, email: true, phone: true, role: true,
+          permissionGroup: { select: { name: true } },
+          departmentMember: { select: { deptRole: true, department: { select: { name: true } } } },
+        },
+      });
+      if (!target.phone) {
+        throw new UserCreateWithZaloError(400, 'USER_NO_PHONE', 'User không có SĐT để gửi lại login');
+      }
+
+      const recipient = await tx.systemNotifyRecipient.findFirst({
+        where: { orgId: actor.orgId, targetUserId: target.id },
+        select: { threadIdInSenderView: true, senderZaloAccountId: true },
+      });
+      if (!recipient?.threadIdInSenderView) {
+        throw new UserCreateWithZaloError(400, 'USER_NO_ZALO_LINK', 'User chưa có UID Zalo — vào Sửa nick nhận thông báo để setup');
+      }
+
+      const org = await tx.organization.findUnique({
+        where: { id: actor.orgId },
+        select: {
+          name: true,
+          systemNotifyZaloAccountId: true,
+          welcomeMessageTemplate: true,
+          welcomeImageUrl: true,
+          adminFallbackPhone: true,
+        },
+      });
+      if (!org?.systemNotifyZaloAccountId) {
+        throw new UserCreateWithZaloError(400, 'NO_SYSTEM_NOTIFY_SENDER', 'Org đã bỏ nick gửi thông báo hệ thống');
+      }
+      await tx.user.update({
+        where: { id: target.id, orgId: actor.orgId },
+        data: { passwordHash, passwordChangedAt: null, jwtTokenVersion: { increment: 1 } },
+      });
+      await writeAdministrationAudit(tx, actor, 'user.resend_credentials', 'user', target.id, {});
+      return {
+        target: { ...target, phone: target.phone },
+        recipient: { ...recipient, threadIdInSenderView: recipient.threadIdInSenderView },
+        org,
+        senderId: org.systemNotifyZaloAccountId,
+      };
+    },
+  );
 
   // Re-check relation + auto-accept if pending
   let relation: FriendRelation = 'none';
@@ -903,7 +926,7 @@ export async function resendLoginMessage(args: {
   zaloResult.autoAccepted = autoAccepted;
 
   logger.info(
-    `[user-create-with-zalo] RESEND user=${target.id} (${target.fullName}) ` +
+    `[user-create-with-zalo] RESEND user=${target.id} ` +
       `relation=${relation} sent=${zaloResult.messageSent} delivery=${zaloResult.deliveryChannel}`,
   );
 

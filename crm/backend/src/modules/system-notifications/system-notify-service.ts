@@ -289,8 +289,11 @@ export async function resolveSystemNotifyRecipient(orgId: string, targetUserId: 
   return { recipient, status, senderZaloAccountId: senderId, internalContactZaloAccountId: internalId, conversationId, threadIdInSenderView, error };
 }
 
+export const PASSWORD_RESET_NOTICE = 'Quản trị viên đã đặt lại mật khẩu của nhân viên.';
+
 export async function sendSystemNotificationToUser(input: SendToUserInput) {
   const priority = input.priority ?? 'normal';
+  const isPasswordReset = input.type === 'password_reset';
   const resolved = await resolveSystemNotifyRecipient(input.orgId, input.targetUserId);
   const notification = await prisma.systemNotification.create({
     data: {
@@ -298,7 +301,7 @@ export async function sendSystemNotificationToUser(input: SendToUserInput) {
       orgId: input.orgId,
       type: input.type,
       title: input.title,
-      content: input.content,
+      content: isPasswordReset ? PASSWORD_RESET_NOTICE : input.content,
       priority,
       senderZaloAccountId: resolved.senderZaloAccountId,
       targetUserId: input.targetUserId,
@@ -370,7 +373,7 @@ export async function sendSystemNotificationToUser(input: SendToUserInput) {
           senderType: 'self',
           senderUid: resolved.senderZaloAccountId,
           senderName: 'System',
-          content: msg,
+          content: isPasswordReset ? PASSWORD_RESET_NOTICE : msg,
           contentType: 'text',
           sentAt: now,
           sentVia: 'system',
@@ -384,10 +387,11 @@ export async function sendSystemNotificationToUser(input: SendToUserInput) {
       data: { status: 'sent', channel: 'zalo', zaloMsgId, conversationId, sentAt: now, error: null },
     });
   } catch (err: any) {
-    logger.warn(`[system-notify] send failed target=${input.targetUserId}: ${err?.message || err}`);
+    const error = isPasswordReset ? 'Gửi thông báo đặt lại mật khẩu thất bại' : err?.message || String(err);
+    logger.warn(`[system-notify] send failed target=${input.targetUserId}: ${error}`);
     return prisma.systemNotification.update({
       where: { id: notification.id },
-      data: { status: 'failed', channel: 'crm_panel', error: err?.message || String(err) },
+      data: { status: 'failed', channel: 'crm_panel', error },
     });
   }
 }

@@ -10,34 +10,39 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { logActivity, computeDiff } from '../activity/activity-logger.js';
-import { getContactScope, assertContactVisible } from './contact-scope.js';
+import { visibleZaloContentWhere } from '../zalo/zalo-access-middleware.js';
+import { buildPrivacyContext } from '../privacy/redact.js';
+import { getContactScope, assertContactVisible, contactWriteWhere } from './contact-scope.js';
 
 type QueryParams = Record<string, string>;
 
-const APPOINTMENT_INCLUDE = {
-  contact: {
-    select: {
-      id: true,
-      fullName: true,
-      phone: true,
-      avatarUrl: true,
-      // Per-nick Zalo avatar fallback — Contact.avatarUrl thường null cho KH import từ Zalo,
-      // avatar thật ở Friend.zaloAvatarUrl. FE resolveAvatarUrl chọn cái nào có trước.
-      friends: {
-        select: { id: true, zaloAvatarUrl: true, zaloDisplayName: true, lastInboundAt: true },
-        orderBy: { lastInboundAt: { sort: 'desc' as const, nulls: 'last' as const } },
-        take: 5,
+async function appointmentInclude(request: FastifyRequest) {
+  const { id, orgId } = request.user;
+  const { privacyUnlocked } = await buildPrivacyContext(request);
+  return {
+    contact: {
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        avatarUrl: true,
+        // Per-nick Zalo avatar fallback — Contact.avatarUrl thường null cho KH import từ Zalo,
+        // avatar thật ở Friend.zaloAvatarUrl. FE resolveAvatarUrl chọn cái nào có trước.
+        friends: {
+          where: { orgId, zaloAccount: { orgId, archivedAt: null, ...visibleZaloContentWhere(id, privacyUnlocked) } },
+          select: { id: true, zaloAvatarUrl: true, zaloDisplayName: true, lastInboundAt: true },
+          orderBy: { lastInboundAt: { sort: 'desc' as const, nulls: 'last' as const } },
+          take: 5,
+        },
       },
     },
-  },
-  assignedUser: { select: { id: true, fullName: true } },
-  statusChangedBy: { select: { id: true, fullName: true, email: true } },
-} as const;
+    assignedUser: { select: { id: true, fullName: true } },
+    statusChangedBy: { select: { id: true, fullName: true, email: true } },
+  } as const;
+}
 
-async function canAccessAppointmentContact(
-  user: NonNullable<FastifyRequest['user']>, contactId: string,
-) {
-  return assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId });
+function writableContact(user: NonNullable<FastifyRequest['user']>) {
+  return contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role });
 }
 
 function appointmentQueuePage(query: { page?: string; limit?: string }) {
@@ -52,7 +57,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
   // ── GET /api/v1/appointments/today — today's appointments ─────────────────
-  app.get('/api/v1/appointments/today', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/today', { preHandler: requireGrant('appointment', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const today = new Date();
@@ -70,7 +75,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const [appointments, total] = await Promise.all([
         prisma.appointment.findMany({
           where: whereToday,
-          include: APPOINTMENT_INCLUDE,
+          include: await appointmentInclude(request),
           ...pagination,
           orderBy: [{ appointmentTime: 'asc' }, { appointmentDate: 'asc' }, { id: 'asc' }],
         }),
@@ -85,7 +90,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/appointments/upcoming — next 7 days ───────────────────────
-  app.get('/api/v1/appointments/upcoming', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/upcoming', { preHandler: requireGrant('appointment', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const now = new Date();
@@ -107,7 +112,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const [appointments, total] = await Promise.all([
         prisma.appointment.findMany({
           where: whereUpcoming,
-          include: APPOINTMENT_INCLUDE,
+          include: await appointmentInclude(request),
           ...pagination,
           orderBy: [{ appointmentDate: 'asc' }, { appointmentTime: 'asc' }, { id: 'asc' }],
         }),
@@ -123,7 +128,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
   // ── GET /api/v1/appointments — list with filters ──────────────────────────
   // Hỗ trợ filter source ('zalo' | 'manual' | 'all'); trả counts per source cho filter chip.
-  app.get('/api/v1/appointments', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments', { preHandler: requireGrant('appointment', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const {
@@ -165,11 +170,11 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const pageNum = parseInt(page);
       const limitNum = parseInt(limit);
 
-      const { source: _source, ...sourceScope } = where;
+      const { source: _sourceFilter, ...countScope } = where;
       const [appointments, total, sourceCounts] = await Promise.all([
         prisma.appointment.findMany({
           where,
-          include: APPOINTMENT_INCLUDE,
+          include: await appointmentInclude(request),
           orderBy: [{ appointmentDate: 'desc' }, { appointmentTime: 'asc' }],
           skip: (pageNum - 1) * limitNum,
           take: limitNum,
@@ -178,7 +183,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         // Counts per source — ignore current source filter để chip luôn show số đầy đủ
         prisma.appointment.groupBy({
           by: ['source'],
-          where: sourceScope,
+          where: countScope,
           _count: true,
         }),
       ]);
@@ -189,8 +194,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         .map((a) => a.zaloMessageId as string);
       let convMap: Record<string, string> = {};
       if (zaloMsgIds.length > 0) {
+        const { privacyUnlocked } = await buildPrivacyContext(request);
         const msgs = await prisma.message.findMany({
-          where: { id: { in: zaloMsgIds } },
+          where: { id: { in: zaloMsgIds }, isDeleted: false, conversation: { orgId: user.orgId, deletedAt: null, zaloAccount: { orgId: user.orgId, ...visibleZaloContentWhere(user.id, privacyUnlocked) } } },
           select: { id: true, conversationId: true },
         });
         convMap = Object.fromEntries(msgs.map((m) => [m.id, m.conversationId]));
@@ -199,6 +205,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       return {
         appointments: appointments.map((a) => ({
           ...a,
+          zaloMessageId: a.zaloMessageId && convMap[a.zaloMessageId] ? a.zaloMessageId : null,
           conversationId: a.zaloMessageId ? convMap[a.zaloMessageId] || null : null,
         })),
         total,
@@ -213,14 +220,14 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/appointments/:id — detail ─────────────────────────────────
-  app.get('/api/v1/appointments/:id', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/:id', { preHandler: requireGrant('appointment', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
 
       const appointment = await prisma.appointment.findFirst({
         where: { id, orgId: user.orgId },
-        include: APPOINTMENT_INCLUDE,
+        include: await appointmentInclude(request),
       });
 
       if (!appointment) return reply.status(404).send({ error: 'Appointment not found' });
@@ -239,7 +246,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/appointments — create ────────────────────────────────────
-  app.post('/api/v1/appointments', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/appointments', { preHandler: requireGrant('appointment', 'create') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const body = request.body as Record<string, any>;
@@ -249,9 +256,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const contact = await prisma.contact.findFirst({
-        where: { id: body.contactId, orgId: user.orgId }, select: { id: true },
+        where: { id: body.contactId, ...writableContact(user) }, select: { id: true },
       });
-      if (!contact || !(await canAccessAppointmentContact(user, contact.id))) {
+      if (!contact) {
         return reply.status(404).send({ error: 'Contact not found' });
       }
       if (!(await canAssignContact(user, body.assignedUserId))) {
@@ -303,7 +310,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
           durationMin: typeof body.durationMin === 'number' ? body.durationMin : 15,
           location: body.location ?? null,
         },
-        include: APPOINTMENT_INCLUDE,
+        include: await appointmentInclude(request),
       });
 
       // ── ACTIVITY LOG — appointment_create — entity = contact để timeline KH có log
@@ -354,27 +361,27 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   // ── PUT /api/v1/appointments/:id — update ─────────────────────────────────
   // Khi body.status đổi so với existing.status → set statusChangedByUserId + statusChangedAt
   // để track sale nào ra quyết định (cron auto-flip overdue KHÔNG đi qua route này).
-  app.put('/api/v1/appointments/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/appointments/:id', { preHandler: requireGrant('appointment', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
       const body = request.body as Record<string, any>;
 
       const existing = await prisma.appointment.findFirst({
-        where: { id, orgId: user.orgId },
+        where: { id, orgId: user.orgId, contact: writableContact(user) },
         select: {
           id: true, status: true, contactId: true,
           appointmentDate: true, appointmentTime: true, type: true, notes: true,
         },
       });
-      if (!existing || !(await canAccessAppointmentContact(user, existing.contactId))) {
+      if (!existing) {
         return reply.status(404).send({ error: 'Appointment not found' });
       }
       if (body.contactId && body.contactId !== existing.contactId) {
         const contact = await prisma.contact.findFirst({
-          where: { id: body.contactId, orgId: user.orgId }, select: { id: true },
+          where: { id: body.contactId, ...writableContact(user) }, select: { id: true },
         });
-        if (!contact || !(await canAccessAppointmentContact(user, contact.id))) {
+        if (!contact) {
           return reply.status(404).send({ error: 'Contact not found' });
         }
       }
@@ -389,7 +396,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const rescheduled = Boolean(dateChanging) || timeChanging;
 
       const updated = await prisma.appointment.update({
-        where: { id },
+        where: { id, orgId: user.orgId, contact: writableContact(user) },
         data: {
           // FIX 2026-06-09 (Anh báo "Failed to update appointment"): contactId là relation FK
           // BẮT BUỘC — truyền null (editor gửi khi KH chưa link / đã gỡ link) làm Prisma ném
@@ -412,7 +419,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
             ? { actionPromptCount: 0, lastActionPromptAt: null, managerDigestedAt: null, managerDigestFirstAt: null }
             : {}),
         },
-        include: APPOINTMENT_INCLUDE,
+        include: await appointmentInclude(request),
       });
 
       // ── ACTIVITY LOG — pick action based on what changed ────────────────
@@ -497,7 +504,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
   // ── PATCH /api/v1/appointments/:id/status — quick status change ───────────
   // Endpoint riêng cho 1-click action buttons trên row (Hoàn thành / Huỷ / Không đến)
-  app.patch('/api/v1/appointments/:id/status', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.patch('/api/v1/appointments/:id/status', { preHandler: requireGrant('appointment', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -506,21 +513,21 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       if (!VALID.includes(status)) return reply.status(400).send({ error: 'Invalid status' });
 
       const existing = await prisma.appointment.findFirst({
-        where: { id, orgId: user.orgId },
+        where: { id, orgId: user.orgId, contact: writableContact(user) },
         select: { id: true, status: true, contactId: true },
       });
-      if (!existing || !(await canAccessAppointmentContact(user, existing.contactId))) {
+      if (!existing) {
         return reply.status(404).send({ error: 'Appointment not found' });
       }
 
       const updated = await prisma.appointment.update({
-        where: { id },
+        where: { id, orgId: user.orgId, contact: writableContact(user) },
         data: {
           status,
           statusChangedByUserId: user.id,
           statusChangedAt: new Date(),
         },
-        include: APPOINTMENT_INCLUDE,
+        include: await appointmentInclude(request),
       });
       logger.info(`[appointments] User ${user.email} changed appt ${id} status: ${existing.status} → ${status}`);
 
@@ -553,7 +560,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
   // ── Cài đặt Lịch hẹn → Nhắc hẹn Zalo (2026-06-16) ─────────────────────────
   // GET trả cấu hình org; PUT (admin/owner) lưu bật/tắt + delay (phút) gửi link đánh dấu.
-  app.get('/api/v1/appointments/settings', { preHandler: requireGrant('settings', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/settings', { preHandler: requireGrant('appointment', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const org = await prisma.organization.findUnique({
@@ -577,7 +584,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(500).send({ error: 'Failed to load settings' });
     }
   });
-  app.put('/api/v1/appointments/settings', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/appointments/settings', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       if (!['owner', 'admin'].includes(user.role)) return reply.status(403).send({ error: 'forbidden' });
@@ -633,15 +640,15 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── DELETE /api/v1/appointments/:id — delete ──────────────────────────────
-  app.delete('/api/v1/appointments/:id', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/appointments/:id', { preHandler: requireGrant('appointment', 'delete') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
 
-      const existing = await prisma.appointment.findFirst({ where: { id, orgId: user.orgId }, select: { id: true, contactId: true } });
-      if (!existing || !(await canAccessAppointmentContact(user, existing.contactId))) return reply.status(404).send({ error: 'Appointment not found' });
+      const existing = await prisma.appointment.findFirst({ where: { id, orgId: user.orgId, contact: writableContact(user) }, select: { id: true } });
+      if (!existing) return reply.status(404).send({ error: 'Appointment not found' });
 
-      await prisma.appointment.delete({ where: { id } });
+      await prisma.appointment.delete({ where: { id, orgId: user.orgId, contact: writableContact(user) } });
       return { success: true };
     } catch (err) {
       logger.error('[appointments] Delete error:', err);

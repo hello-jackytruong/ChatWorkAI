@@ -1,3 +1,4 @@
+import { signFixtureAccess } from './auth-session-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -122,25 +123,23 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('assistant resource selectio
       return fetchLoopback(input, init);
     });
     restoreFetch = () => fetchGuard.mockRestore();
-    await f.pool().query(
-      "INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES($1,$2,'ai_openai_base_url',$3,now())",
-      [randomUUID(), f.org(), baseUrl],
-    );
+    const { config } = await import('../src/config/index.js');
+    config.openaiBaseUrl = baseUrl;
     const foreign = await f.pool().query('SELECT id FROM organizations WHERE id<>$1', [f.org()]);
     vi.stubEnv(
       'CHATBOT_MCP_CONNECTIONS_JSON',
       JSON.stringify([
         {
           id: 'catalog', orgId: f.org(), name: 'Course catalog', url: `${baseUrl}/mcp/catalog`,
-          token: connectorToken, readOnlyTools: ['lookup_catalog', 'lookup_archive', 'edit_catalog'],
+          token: connectorToken, readOnlyCredentials: true, readOnlyTools: ['lookup_catalog', 'lookup_archive', 'edit_catalog'],
         },
         {
           id: 'archive', orgId: f.org(), name: 'Archive', url: `${baseUrl}/mcp/archive`,
-          readOnlyTools: ['lookup'],
+          readOnlyCredentials: true, readOnlyTools: ['lookup'],
         },
         {
           id: 'foreign', orgId: foreign.rows[0].id, name: 'Foreign service', url: `${baseUrl}/mcp/foreign`,
-          readOnlyTools: ['lookup'],
+          readOnlyCredentials: true, readOnlyTools: ['lookup'],
         },
       ]),
     );
@@ -152,7 +151,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('assistant resource selectio
     engine = Fastify();
     await engine.register(jwt, { secret: randomUUID() });
     await engine.register((await import('../src/modules/chatbot/engine/routes.js')).registerEngineRoutes);
-    token = engine.jwt.sign({ ...owner.rows[0], orgId: f.org(), role: 'owner', typ: 'access' });
+    token = await signFixtureAccess(engine, f.pool(), owner.rows[0].id, f.org());
   });
 
   afterAll(async () => {

@@ -41,7 +41,7 @@ const { customerListRoutes } = await import('../src/modules/lists/list-routes.js
 const prefix = '/api/v1/zalo-accounts';
 const stdio = { 'x-zalocrm-mcp-client': 'stdio' };
 const own = { id: 'own', ownerUserId: 'seller', orgId: 'org-a', status: 'disconnected', archivedAt: null,
-  disconnectReason: 'manual', sessionData: { imei: 'fixture-imei' } };
+  privacyMode: 'sub', disconnectReason: 'manual', sessionData: { imei: 'fixture-imei' } };
 const other = { ...own, id: 'other', ownerUserId: 'peer' };
 let app: ReturnType<typeof Fastify>;
 

@@ -10,6 +10,7 @@ import { createRequire } from 'module';
 import type { Server, Socket } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { emitNickEvent, emitQrEvent } from '../../shared/realtime/emit-scoped.js';
 import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
 import { logger } from '../../shared/utils/logger.js';
 import { attachZaloListener, type UserInfoCacheEntry } from './zalo-listener-factory.js';
@@ -112,32 +113,18 @@ class ZaloAccountPool {
     return this.io;
   }
 
-  /**
-   * FIX #A (2026-06-16): emit sự kiện account-level vào ĐÚNG room org thay vì `io.emit` BARE.
-   *
-   * Trước đây `zalo:connected`/`zalo:error`/`zalo:reconnect-failed` dùng `this.io.emit(...)`
-   * = broadcast TOÀN server (mọi org, mọi sale). Hệ quả:
-   *   1. Bất kỳ nick nào (kể cả cron tự reconnect) connect → bắn tới FE đang treo QR của
-   *      người KHÁC → FE tưởng "kết nối thành công" giả (gốc trigger bug báo-giả).
-   *   2. Lỗ cross-tenant: org A nhận {accountId, zaloUid} của org B.
-   * Sửa: gửi vào `org:${orgId}` (room đã auto-join từ token ở socket-auth.ts) → chỉ sale
-   * cùng org nhận. orgId cache trong instance để tránh query lặp. (qr/scanned/duplicate đã
-   * `.to(account:)` từ trước — đây gom connected/error/reconnect-failed cho nhất quán.)
-   */
-  private async emitAccountEventToOrg(accountId: string, event: string, payload: Record<string, unknown>): Promise<void> {
+  private async emitAccountEvent(accountId: string, event: string, payload: Record<string, unknown>): Promise<void> {
     if (!this.io) return;
     try {
-      const inst = this.instances.get(accountId);
-      let orgId = inst?.orgId;
-      if (!orgId) {
-        const rec = await prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } });
-        orgId = rec?.orgId;
-        if (orgId && inst) inst.orgId = orgId; // cache cho lần sau
-      }
-      if (orgId) this.io.to(`org:${orgId}`).emit(event, payload);
-      else logger.warn(`[zalo-pool] emitAccountEventToOrg: không tìm orgId cho account ${accountId} (event=${event})`);
+      const instance = this.instances.get(accountId);
+      const orgId = instance?.orgId ?? (await runSystemQuery(() =>
+        prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } }),
+      ))?.orgId;
+      if (!orgId) return;
+      if (instance) instance.orgId = orgId;
+      await emitNickEvent(this.io, { orgId, accountId }, event, payload);
     } catch (err) {
-      logger.error(`[zalo-pool] emitAccountEventToOrg lỗi (event=${event}):`, err);
+      logger.warn(`[zalo-pool] Could not scope ${event}:`, err);
     }
   }
 
@@ -164,17 +151,24 @@ class ZaloAccountPool {
     stopMessageSync(accountId);
   }
 
-  resumeQr(accountId: string, socket: Pick<Socket, 'emit'>): void {
+  resumeQr(accountId: string, socket: Socket): void {
     const instance = this.instances.get(accountId);
     const snapshot = instance?.qrState;
     if (snapshot && snapshot.expiresAt > Date.now()
       && (instance.status === 'qr_pending' || snapshot.event === 'zalo:qr-session-dead')) {
-      socket.emit(snapshot.event, snapshot.data);
+      // An acknowledged packet is live-only, including when recovery is configured.
+      socket.timeout(5000).emit(snapshot.event, snapshot.data, () => {});
     }
   }
 
   // Initiate QR-based login; emits QR events to frontend via Socket.IO
-  async loginQR(accountId: string, proxyUrl?: string | null): Promise<void> {
+  async loginQR(accountId: string, proxyUrl?: string | null, orgId?: string): Promise<void> {
+    const accountOrg = orgId ?? (await runSystemQuery(() => prisma.zaloAccount.findUnique({
+      where: { id: accountId, archivedAt: null },
+      select: { orgId: true },
+    })))?.orgId;
+    if (!accountOrg) return;
+    const scope = { orgId: accountOrg, accountId };
     // Fix lifecycle 2026-06-10: nick kẹt qr_pending/connecting do logout bên ngoài hoặc
     // breaker chặn. User CHỦ ĐỘNG quét QR lại → phải dọn SẠCH mọi state cũ trước khi tạo
     // instance mới, nếu không QR mới không sinh / bị instance ma ghi đè.
@@ -204,7 +198,7 @@ class ZaloAccountPool {
     // (5) Bump epoch + set instance mới NGAY → mọi autoReconnect timer cũ đang chờ (30s/2min)
     //     khi fire sẽ thấy epoch lệch / status mới và bỏ qua, không ghi đè instance QR mới.
     const zalo = new Zalo({ logging: false, selfListen: true, imageMetadataGetter });
-    this.instances.set(accountId, { zalo, api: null, status: 'qr_pending', lastActivity: new Date(), epoch });
+    this.instances.set(accountId, { zalo, api: null, status: 'qr_pending', lastActivity: new Date(), epoch, orgId: scope.orgId });
     logger.info(`[zalo:${accountId}] loginQR — fresh instance created (epoch=${epoch}), waiting for QR event…`);
 
     // FIX #2 (2026-06-16): giới hạn số lần QR tự sinh lại. Trước đây QRCodeExpired luôn gọi
@@ -228,7 +222,9 @@ class ZaloAccountPool {
       qrReplayTimer = setTimeout(() => {
         if (instance.qrState === snapshot) instance.qrState = undefined;
       }, 60_000).unref();
-      this.io?.to(`account:${accountId}`).emit(event, data);
+      void emitQrEvent(this.io, scope, event, data, () =>
+        isCurrentEpoch() && instance.qrState === snapshot && snapshot.expiresAt > Date.now(),
+      );
     };
 
     try {
@@ -307,18 +303,12 @@ class ZaloAccountPool {
         await this.updateAccountDB(accountId, 'connected', ownId, 'qr_scan');
       } catch (err) {
         if ((err as { code?: string })?.code === 'DUPLICATE_ZALO_UID') {
-          const dup = await this.findOwnerOfZaloUid(ownId, accountId);
-          const ownerName = dup?.ownerName ?? null;
           this.teardownExisting(accountId); // ngắt WS vừa mở của record rác
-          this.io?.to(`account:${accountId}`).emit('zalo:duplicate', {
+          await emitQrEvent(this.io, scope, 'zalo:duplicate', {
             accountId,
-            zaloUid: ownId,
-            existingAccountId: dup?.accountId ?? null,
-            owner: ownerName,
-            message: ownerName
-              ? `Nick này đang do ${ownerName} quản lý. Liên hệ chủ tổ chức để chuyển giao.`
-              : 'Nick này đã tồn tại trong hệ thống. Dùng "Kết nối lại" trên nick cũ.',
-          });
+            owner: null,
+            message: 'Nick này đã tồn tại trong hệ thống. Dùng "Kết nối lại" trên nick cũ.',
+          }, isCurrentEpoch);
           await this.cleanupGhostAccount(accountId);
           return; // dừng luồng login — không attach listener cho record đã xoá
         }
@@ -326,7 +316,7 @@ class ZaloAccountPool {
       }
 
       this.attachListener(accountId, api);
-      void this.emitAccountEventToOrg(accountId, 'zalo:connected', { accountId, zaloUid: ownId });
+      void emitQrEvent(this.io, scope, 'zalo:connected', { accountId, zaloUid: ownId }, isCurrentEpoch);
       // Emit webhook (orgId lookup is async, fire-and-forget)
       prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } })
         .then((rec) => rec && emitWebhook(rec.orgId, 'zalo.connected', { accountId }))
@@ -352,7 +342,7 @@ class ZaloAccountPool {
         if (instance.qrState?.event !== 'zalo:qr-session-dead') instance.qrState = undefined;
       }
       if (!isCurrentEpoch()) return;
-      void this.emitAccountEventToOrg(accountId, 'zalo:error', { accountId, error: String(err) });
+      void emitQrEvent(this.io, scope, 'zalo:error', { accountId, error: String(err) }, isCurrentEpoch);
       throw err;
     }
   }
@@ -425,7 +415,7 @@ class ZaloAccountPool {
         this.teardownExisting(accountId);
         if (instance) instance.status = 'disconnected';
         await this.updateAccountDB(accountId, 'qr_pending', null, 'reconnect_failed'); // uid lệch (chi tiết ở log error trên)
-        void this.emitAccountEventToOrg(accountId, 'zalo:reconnect-failed', {
+        void this.emitAccountEvent(accountId, 'zalo:reconnect-failed', {
           accountId, error: 'Phiên đăng nhập không khớp nick này — cần quét QR lại.',
         });
         this.reconnecting.delete(accountId);
@@ -448,7 +438,7 @@ class ZaloAccountPool {
 
       this.attachListener(accountId, api);
       await this.updateAccountDB(accountId, 'connected', ownId, 'reconnect_ok');
-      void this.emitAccountEventToOrg(accountId, 'zalo:connected', { accountId, zaloUid: ownId });
+      void this.emitAccountEvent(accountId, 'zalo:connected', { accountId, zaloUid: ownId });
       prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } })
         .then((rec) => rec && emitWebhook(rec.orgId, 'zalo.connected', { accountId }))
         .catch(() => {});
@@ -475,7 +465,7 @@ class ZaloAccountPool {
       const instance = this.instances.get(accountId);
       if (instance) instance.status = 'disconnected';
       await this.updateAccountDB(accountId, 'qr_pending', null, 'reconnect_failed');
-      void this.emitAccountEventToOrg(accountId, 'zalo:reconnect-failed', { accountId, error: String(err) });
+      void this.emitAccountEvent(accountId, 'zalo:reconnect-failed', { accountId, error: String(err) });
     } finally {
       // Fix flap 2026-06-06: luôn nhả in-flight guard dù thành công hay lỗi.
       this.reconnecting.delete(accountId);
@@ -559,7 +549,7 @@ class ZaloAccountPool {
           // >5 disconnects in 5 min → stop reconnecting, require QR re-login
           logger.error(`[zalo:${id}] Circuit breaker: ${history.length} disconnects in 5 min — stopping auto-reconnect. QR re-login required.`);
           this.updateAccountDB(id, 'qr_pending', null, 'session_expired');
-          void this.emitAccountEventToOrg(id, 'zalo:reconnect-failed', { accountId: id, error: 'Session không ổn định, cần đăng nhập QR lại' });
+          void this.emitAccountEvent(id, 'zalo:reconnect-failed', { accountId: id, error: 'Session không ổn định, cần đăng nhập QR lại' });
           this.disconnectHistory.delete(key);
           return; // DON'T reconnect
         }
@@ -714,24 +704,6 @@ class ZaloAccountPool {
     }
   }
 
-  /**
-   * Tra nick đang SỞ HỮU một zaloUid (để báo "nick đã thuộc ai" khi quét trùng). Fix ②.
-   * T9 (YC2 2026-06-20): `includeArchived` — khi true, tìm cả nick ĐÃ XÓA (archived) giữ uid
-   * để báo "nick đã xóa của người khác". Mặc định false → giữ nguyên hành vi loginQR (chỉ nick
-   * sống). Lưu ý: chống đẻ record mồ côi nằm ở T8 (revive clear archivedAt) + T9b (check-phone
-   * cho FE login đúng id cũ), KHÔNG ở đây; updateMany nhả uid (FIX 0) giữ nguyên.
-   */
-  private async findOwnerOfZaloUid(
-    zaloUid: string,
-    excludeAccountId: string,
-    includeArchived = false,
-  ): Promise<{ accountId: string; ownerName: string | null; ownedByMe: false } | null> {
-    const rec = await prisma.zaloAccount.findFirst({
-      where: { zaloUid, NOT: { id: excludeAccountId }, ...(includeArchived ? {} : { archivedAt: null }) },
-      select: { id: true, owner: { select: { fullName: true } } },
-    });
-    return rec ? { accountId: rec.id, ownerName: rec.owner?.fullName ?? null, ownedByMe: false } : null;
-  }
 
   /**
    * Dọn record qr_pending RÁC vừa tạo khi quét trúng nick trùng (Fix ②). An toàn:
@@ -790,7 +762,7 @@ class ZaloAccountPool {
         await this.reconnect(accountId, session, account?.proxyUrl);
       } else {
         logger.warn(`[zalo:${accountId}] No saved session, cannot auto-reconnect`);
-        void this.emitAccountEventToOrg(accountId, 'zalo:reconnect-failed', { accountId, error: 'No saved session' });
+        void this.emitAccountEvent(accountId, 'zalo:reconnect-failed', { accountId, error: 'No saved session' });
       }
     } catch (err) {
       logger.error(`[zalo:${accountId}] Auto-reconnect failed:`, err);

@@ -34,12 +34,14 @@ function assistantFields(body: Input) {
 export type AssistantFields = ReturnType<typeof assistantFields>;
 async function validateResources(v: Viewer, id: string, draft: AssistantFields, tx?: Tx) {
   if (draft.documentIds?.length) {
+    check(v.canReadKnowledge, 'Cần quyền đọc tài liệu để gắn cho trợ lý.', 403);
     const allowed = await rows(sql`SELECT d.id FROM chatbot_documents d WHERE ${documentAccess(v)}
       AND (d.assistant_id IS NULL OR d.assistant_id=${id})
       AND d.id IN (${Prisma.join(draft.documentIds)})`, tx);
     check(allowed.length === draft.documentIds.length, 'Một số tài liệu nằm ngoài phạm vi truy cập hoặc thuộc trợ lý khác.');
   }
   if (draft.mcpToolIds?.length) {
+    check(v.canUseMcp, 'Cần quyền dùng MCP để chọn công cụ.', 403);
     const allowed = new Set((await connectedToolOptions(v.orgId, tx)).connections.flatMap(c => c.tools.map(t => t.id)));
     check(draft.provider === 'openai' && draft.mcpToolIds.every(id => allowed.has(id)), 'Model hoặc tổ chức chưa hỗ trợ một công cụ MCP đã chọn.');
   }
@@ -50,7 +52,7 @@ export async function assistantResourceOptions(v: Viewer, id: string | null) {
     const current = await assistant(org, id);
     check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
   }
-  const documents = await rows(sql`SELECT d.id,d.title,(CASE
+  const documents = v.canReadKnowledge ? await rows(sql`SELECT d.id,d.title,(CASE
     WHEN d.thread_id IS NOT NULL THEN 'Hội thoại · ' || a.display_name
     WHEN d.account_id IS NOT NULL THEN 'Nick · ' || a.display_name
     WHEN d.assistant_id IS NULL THEN 'Tổ chức' ELSE 'Trợ lý này' END) AS scope
@@ -61,8 +63,8 @@ export async function assistantResourceOptions(v: Viewer, id: string | null) {
     ) v ON v.state='published' AND (v.effective_until IS NULL OR v.effective_until>now())
     LEFT JOIN zalo_accounts a ON a.org_id=d.org_id AND a.id=d.account_id
     WHERE ${documentAccess(v)} AND (d.assistant_id IS NULL OR d.assistant_id=${id})
-    ORDER BY d.title,d.id`);
-  return { documents, connections: (await connectedToolOptions(org)).connections };
+    ORDER BY d.title,d.id`) : [];
+  return { documents, connections: v.canUseMcp ? (await connectedToolOptions(org)).connections : [] };
 }
 type AssistantRow = {
   id: string;

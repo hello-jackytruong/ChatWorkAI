@@ -3,6 +3,7 @@
  * for appointments scheduled tomorrow.
  * Runs daily at 08:00 Vietnam time (01:00 UTC).
  */
+import { emitContactEvent } from '../../shared/realtime/emit-scoped.js';
 import cron from 'node-cron';
 import type { Server } from 'socket.io';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -42,39 +43,41 @@ export function startAppointmentReminder(io: Server): void {
       const startOfDay = new Date(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate(), 0, 0, 0);
       const endOfDay = new Date(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate(), 23, 59, 59, 999);
 
-      const appointments = await prisma.appointment.findMany({
-        where: {
-          appointmentDate: { gte: startOfDay, lte: endOfDay },
-          status: 'scheduled',
-          reminderSent: false,
-        },
-        include: {
-          contact: { select: { fullName: true, phone: true } },
-          assignedUser: { select: { id: true, fullName: true } },
-        },
-      });
-
-      for (const apt of appointments) {
-        io.emit('appointment:reminder', {
-          appointmentId: apt.id,
-          contactName: apt.contact.fullName,
-          contactPhone: apt.contact.phone,
-          date: apt.appointmentDate,
-          time: apt.appointmentTime,
-          type: apt.type,
-          assignedUserId: apt.assignedUserId,
-          assignedUserName: apt.assignedUser?.fullName,
+      const orgs = await prisma.organization.findMany({ select: { id: true } });
+      let reminded = 0;
+      for (const { id: orgId } of orgs) {
+        await withTenant(orgId, async () => {
+          const appointments = await prisma.appointment.findMany({
+            where: {
+              orgId,
+              appointmentDate: { gte: startOfDay, lte: endOfDay },
+              status: 'scheduled',
+              reminderSent: false,
+            },
+            include: {
+              contact: { select: { fullName: true, phone: true } },
+              assignedUser: { select: { id: true, fullName: true } },
+            },
+          });
+          for (const apt of appointments) {
+            if (apt.assignedUserId) await emitContactEvent(io, {
+              orgId, contactId: apt.contactId, userIds: [apt.assignedUserId],
+            }, 'appointment:reminder', {
+              appointmentId: apt.id,
+              contactName: apt.contact.fullName,
+              contactPhone: apt.contact.phone,
+              date: apt.appointmentDate,
+              time: apt.appointmentTime,
+              type: apt.type,
+              assignedUserId: apt.assignedUserId,
+              assignedUserName: apt.assignedUser?.fullName,
+            });
+            await prisma.appointment.update({ where: { id: apt.id, orgId }, data: { reminderSent: true } });
+            reminded++;
+          }
         });
-
-        await withTenant(apt.orgId, () =>
-          prisma.appointment.update({
-            where: { id: apt.id },
-            data: { reminderSent: true },
-          })
-        );
       }
-
-      logger.info(`[reminder] Sent ${appointments.length} reminder(s)`);
+      logger.info(`[reminder] Sent ${reminded} reminder(s)`);
     } catch (err) {
       logger.error('[reminder] Cron job error:', err);
     }
@@ -88,12 +91,13 @@ export function startAppointmentReminder(io: Server): void {
   async function flipOverdue() {
     try {
       const now = new Date();
-      const result = await prisma.appointment.updateMany({
-        where: { status: 'scheduled', appointmentDate: { lt: now } },
-        data: { status: 'overdue' },
-      });
-      if (result.count > 0) {
-        logger.info(`[appointment] Auto-flipped ${result.count} scheduled → overdue`);
+      const orgs = await prisma.organization.findMany({ select: { id: true } });
+      for (const { id: orgId } of orgs) {
+        const result = await withTenant(orgId, () => prisma.appointment.updateMany({
+          where: { orgId, status: 'scheduled', appointmentDate: { lt: now } },
+          data: { status: 'overdue' },
+        }));
+        if (result.count > 0) logger.info(`[appointment] Auto-flipped ${result.count} scheduled → overdue`);
       }
     } catch (err) {
       logger.error('[appointment] Overdue auto-flip error:', err);
@@ -120,46 +124,40 @@ export function startAppointmentReminder(io: Server): void {
       const now = new Date();
       // Prefilter rộng (buffer 12h): appointmentDate là 00:00 UTC của NGÀY; lọc chính xác bằng dueMs.
       const prefilterMax = new Date(now.getTime() + 12 * 60 * 60_000);
-      const candidates = await prisma.appointment.findMany({
-        where: {
-          status: { in: ['scheduled', 'overdue'] },
-          actionPromptCount: { lt: 3 },
-          assignedUserId: { not: null },
-          assignedUser: { is: { isActive: true } }, // sale nghỉ việc → ngừng bắn tin (Luật D3)
-          appointmentDate: { lte: prefilterMax },
-        },
-        select: { id: true, orgId: true, appointmentDate: true, appointmentTime: true, actionPromptCount: true },
-        take: 200,
-      });
-      if (!candidates.length) return;
-      const orgIds = [...new Set(candidates.map((c) => c.orgId))];
       const orgs = await prisma.organization.findMany({
-        where: { id: { in: orgIds } },
-        select: { id: true, appointmentZaloReminderEnabled: true, appointmentReminderOffsetsHours: true, timezone: true },
+        where: { appointmentZaloReminderEnabled: true },
+        select: { id: true, appointmentReminderOffsetsHours: true, timezone: true },
       });
-      const orgMap = new Map(orgs.map((o) => [o.id, o]));
       const { sendAppointmentActionPrompt, appointmentStartMs } = await import('./appointment-zalo-service.js');
       let sent = 0;
-      for (const c of candidates) {
-        const o = orgMap.get(c.orgId);
-        if (!o?.appointmentZaloReminderEnabled) continue;
-        const offsets = parseOffsetsHours(o.appointmentReminderOffsetsHours);
-        const n = c.actionPromptCount; // đã gửi n lần → tính mốc lần kế (n+1)
-        const startMs = appointmentStartMs(c.appointmentDate, c.appointmentTime, o.timezone || '+07:00');
-        const dueMs = reminderDueMs(startMs, offsets, n);
-        if (dueMs === null) continue; // đã gửi hết số lần cấu hình
-        if (now.getTime() < dueMs) continue; // chưa tới mốc nhắc lần (n+1)
-        const result = await sendAppointmentActionPrompt(c.id, n + 1);
-        // Luật D4: CHỈ tăng count khi gửi Zalo OK. 'failed' → giữ count, nhịp sau thử lại (không mất nhắc).
-        if (result === 'sent') {
-          await withTenant(c.orgId, () =>
-            prisma.appointment.update({
-              where: { id: c.id },
+      for (const org of orgs) {
+        await withTenant(org.id, async () => {
+          const candidates = await prisma.appointment.findMany({
+            where: {
+              orgId: org.id,
+              status: { in: ['scheduled', 'overdue'] },
+              actionPromptCount: { lt: 3 },
+              assignedUserId: { not: null },
+              assignedUser: { is: { isActive: true } },
+              appointmentDate: { lte: prefilterMax },
+            },
+            select: { id: true, appointmentDate: true, appointmentTime: true, actionPromptCount: true },
+            take: 200,
+          });
+          const offsets = parseOffsetsHours(org.appointmentReminderOffsetsHours);
+          for (const candidate of candidates) {
+            const n = candidate.actionPromptCount;
+            const start = appointmentStartMs(candidate.appointmentDate, candidate.appointmentTime, org.timezone || '+07:00');
+            const dueAt = reminderDueMs(start, offsets, n);
+            if (dueAt === null || now.getTime() < dueAt) continue;
+            if (await sendAppointmentActionPrompt(candidate.id, n + 1) !== 'sent') continue;
+            await prisma.appointment.update({
+              where: { id: candidate.id, orgId: org.id },
               data: { actionPromptCount: { increment: 1 }, lastActionPromptAt: new Date(), actionPromptSent: true },
-            }),
-          );
-          sent++;
-        }
+            });
+            sent++;
+          }
+        });
       }
       if (sent > 0) logger.info(`[appointment] Đã gửi ${sent} nhắc hoàn thành`);
     } catch (err) {

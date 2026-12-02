@@ -56,7 +56,7 @@ export async function getResponseTimeAnalysis(
     tenantTransaction(tx => tx.$queryRaw<Array<{ user_id: string; full_name: string; avg_rt: number }>>`
       SELECT d.user_id, u.full_name, AVG(d.avg_response_time_seconds)::float AS avg_rt
       FROM daily_message_stats d
-      JOIN users u ON u.id = d.user_id
+      JOIN users u ON u.id = d.user_id AND u.org_id = d.org_id
       WHERE d.org_id = ${orgId}
         ${idsSql(Prisma.sql`d.user_id`, scope.userIds)}
         ${idsSql(Prisma.sql`d.zalo_account_id`, scope.accountIds)}

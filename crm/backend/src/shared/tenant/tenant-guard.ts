@@ -25,14 +25,14 @@ import { logger } from '../utils/logger.js';
 export function checkTenantGuard(model: string | undefined, operation = ''): void {
   const mode = config.tenantGuardMode;
   if (mode === 'off') return;
-  if (!model || !ORG_SCOPED_MODELS.has(model)) return;
+  if (model && !ORG_SCOPED_MODELS.has(model)) return;
 
-  // Có context (request authMiddleware, withTenant, hoặc runSystemQuery bypass) → ok.
-  if (getTenantContext()) return;
+  const context = getTenantContext();
+  if (context?.bypassTenantGuard === true || (context?.orgId && context.orgId !== '*')) return;
 
   const msg =
-    `[tenant-guard] ${model}.${operation} chạy NGOÀI tenant context. ` +
-    `Worker/cron phải bọc withTenant(orgId, fn); auth-path dùng runSystemQuery().`;
+    `[tenant-guard] ${model ?? 'SQL'}.${operation} requires a tenant context. ` +
+    `Use withTenant() for organization work and runSystemQuery() for explicit system lookups.`;
 
   if (mode === 'enforce') {
     throw new Error(msg);

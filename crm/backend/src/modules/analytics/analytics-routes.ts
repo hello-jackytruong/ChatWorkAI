@@ -39,7 +39,7 @@ export async function analyticsRoutes(app: FastifyInstance): Promise<void> {
   for (const [key, buildReport] of Object.entries(periodReports)) {
     app.get('/api/v1/analytics/' + key, async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const scope = await authorizedReportScope(request, reply);
+        const scope = await authorizedReportScope(request, reply, 'analytics');
         if (!scope) return;
         const period = reportPeriod(request.query as { from?: string; to?: string });
         if (!period) return reply.code(400).send(invalidReportPeriod);
@@ -54,7 +54,7 @@ export async function analyticsRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/v1/analytics/custom', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      const scope = await authorizedReportScope(request, reply);
+      const scope = await authorizedReportScope(request, reply, 'analytics');
       if (!scope) return;
       const config = request.body;
       if (!validReportConfig(config)) return reply.code(400).send(invalidReportConfig);

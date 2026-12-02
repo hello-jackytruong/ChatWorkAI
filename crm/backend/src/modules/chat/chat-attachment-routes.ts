@@ -1,3 +1,4 @@
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend } from '../chatbot/store.js';
@@ -72,7 +73,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
 
   app.post(
     '/api/v1/conversations/:id/attachments',
-    { preHandler: requireZaloAccess('chat') },
+    { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const user = request.user!;
       const { id } = request.params as { id: string };

@@ -22,6 +22,7 @@
  * Errors logged via logActivity({systemSource:'friend_sync_error'}) để observable
  * qua activity dashboard, KHÔNG throw lên caller (best-effort sync).
  */
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import type { Server } from 'socket.io';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -429,7 +430,7 @@ async function processFriend(args: ProcessFriendArgs): Promise<void> {
       zaloUidInNick: updated.zaloUidInNick,
       patch,
     });
-    args.io.to(`org:${args.orgId}`).emit('friend:updated', payload);
+    await emitNickEvent(args.io, { orgId: args.orgId, accountId: args.accountId }, 'friend:updated', payload);
     args.result.emittedCount++;
   }
 }

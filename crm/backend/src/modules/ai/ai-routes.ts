@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
@@ -5,7 +6,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { DISPLAYABLE_NICK_WHERE, getZaloScope } from '../zalo/zalo-scope.js';
 import { hasZaloAccess } from '../zalo/zalo-access-middleware.js';
-import { assertContactVisible, assertContactEditable } from '../contacts/contact-scope.js';
+import { assertContactVisible, contactWriteWhere } from '../contacts/contact-scope.js';
 import { buildPrivacyContext, canSeeConversationContent, isBlurContaminated } from '../privacy/redact.js';
 import { DailyQuotaExceeded } from '../chatbot/engine/quota.js';
 import { AiError } from './ai-errors.js';
@@ -16,12 +17,12 @@ import { DEFAULT_VIRTUAL_CHAT_PROMPT } from './prompts/virtual-chat-assistant.js
 import { getAvailableProviders, isValidProvider, resolveProviderConnection, updateProviderConnection } from './provider-registry.js';
 import { listProviderModels, invalidateModelCache } from './providers/list-models.js';
 import { logger } from '../../shared/utils/logger.js';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 
 type Nick = { privacyMode: string; ownerUserId: string };
-const settingsRead = { preHandler: requireGrant('settings', 'access') };
-const settingsWrite = { preHandler: requireGrant('settings', 'edit') };
-const conversationRead = { preHandler: requireGrant('conversation', 'access') };
+const settingsRead = { preHandler: requireGrant('ai', 'edit') };
+const settingsWrite = settingsRead;
+const conversationRead = { preHandler: [requireGrant('ai', 'access'), requireGrant('conversation', 'access')] };
 
 async function authorizeAiStatus(request: FastifyRequest, reply: FastifyReply) {
   const userId = request.user?.id;
@@ -30,8 +31,8 @@ async function authorizeAiStatus(request: FastifyRequest, reply: FastifyReply) {
     return null;
   }
   const mcp = request.headers['x-zalocrm-mcp-credential'] !== undefined || request.headers['x-zalocrm-mcp-client'] === 'stdio';
-  if (await userHasGrant(userId, 'settings', 'access')) return mcp ? 'status' : 'settings';
-  if (!mcp && await userHasGrant(userId, 'conversation', 'access')) return 'status';
+  if (await userHasGrant(userId, 'ai', 'edit')) return mcp ? 'status' : 'settings';
+  if (!mcp && await userHasGrant(userId, 'ai', 'access')) return 'status';
   reply.status(403).send({ error: 'Bạn không có quyền truy cập cấu hình AI', code: 'RBAC_FORBIDDEN' });
   return null;
 }
@@ -209,9 +210,8 @@ export async function aiRoutes(app: FastifyInstance) {
     }
   });
 
-  app.get('/api/v1/ai/usage', async (request, reply) => {
+  app.get('/api/v1/ai/usage', { preHandler: requireGrant('ai_usage', 'access') }, async (request, reply) => {
     try {
-      if (!(await authorizeAiStatus(request, reply))) return;
       return await getAiUsage(request.user!.orgId);
     } catch (err) {
       return sendHandledError(reply, err, 'Failed to fetch AI usage');
@@ -404,7 +404,7 @@ export async function aiRoutes(app: FastifyInstance) {
   // Body: { messageId, acceptedFields: [{field, value}], rejectedFields?: string[] }
   app.patch(
     '/api/v1/contacts/:contactId/apply-ai-suggestion',
-    { preHandler: [requireGrant('contact', 'edit'), requireGrant('conversation', 'access')] },
+    { preHandler: [requireGrant('ai', 'access'), requireGrant('contact', 'edit'), requireGrant('conversation', 'access')] },
     async (request, reply) => {
       try {
         const user = request.user!;
@@ -414,19 +414,12 @@ export async function aiRoutes(app: FastifyInstance) {
             rejectedFields !== undefined && (!Array.isArray(rejectedFields) || rejectedFields.length > 25 || rejectedFields.some((v) => !isId(v)))) {
           throw new AiError('AI_INPUT_INVALID');
         }
+        const writeScope = { ...contactWriteWhere(contactAccessArgs(user, contactId)), mergedInto: null };
         const contact = await prisma.contact.findFirst({
-          where: { id: contactId, orgId: user.orgId, mergedInto: null },
+          where: writeScope,
           select: { id: true, metadata: true, notes: true },
         });
         if (!contact) throw new AiError('AI_SOURCE_NOT_FOUND');
-        try {
-          await assertContactEditable(contactAccessArgs(user, contactId));
-        } catch (err) {
-          if (err && typeof err === 'object' && 'statusCode' in err && err.statusCode === 403) {
-            return reply.status(403).send({ error: 'KH này không thuộc danh sách chăm của bạn', code: 'CONTACT_EDIT_FORBIDDEN' });
-          }
-          throw err;
-        }
         const message = await prisma.message.findFirst({
           where: {
             id: messageId, senderType: 'ai_assistant', isDeleted: false,
@@ -447,6 +440,7 @@ export async function aiRoutes(app: FastifyInstance) {
         // - tags: MERGE với tags hiện tại (không overwrite, dedup)
         // - propertyNeed: serialize vào Contact.metadata.propertyNeed + tóm tắt vào notes
         const update: Record<string, unknown> = {};
+        const tagNames = new Set<string>();
         const acceptedLog: Array<{ field: string; value: unknown }> = [];
 
         for (const item of requested) {
@@ -454,28 +448,8 @@ export async function aiRoutes(app: FastifyInstance) {
             update[item.field] = item.value;
             acceptedLog.push(item);
           } else if (item.field === 'tags' && Array.isArray(item.value)) {
-            // M57 Wave 3 /plan-eng-review: route qua tag-service (source=ai_suggest).
-            // tag-service dual-write Contact.tags + ContactTag junction trong $transaction.
-            // KHÔNG còn set update.tags ở đây.
-            const newTags = (item.value as unknown[]).filter((t): t is string => typeof t === 'string');
-            const { addCrmTag } = await import('../tags/tag-service.js');
-            for (const tagName of newTags) {
-              try {
-                const res = await addCrmTag({
-                  contactId,
-                  tagName,
-                  source: 'ai_suggest',
-                  addedBy: user.id,
-                  autoCreate: true,
-                });
-                // CareSession 2026-06-07: gắn CRM tag (AI) → đóng phiên nếu ∈ closeConditions.
-                if (res?.tag?.id) {
-                  const { onTagAdded } = await import('../../shared/ee-registry/automation.js');
-                  await onTagAdded({ orgId: user.orgId, contactId, tagKind: 'crmTag', tagId: res.tag.id });
-                }
-              } catch {
-                logger.warn('[ai] Could not apply suggested tag');
-              }
+            for (const tagName of item.value) {
+              if (typeof tagName === 'string' && tagName.trim()) tagNames.add(tagName.trim());
             }
             acceptedLog.push(item);
           } else if (item.field === 'propertyNeed' && item.value && typeof item.value === 'object') {
@@ -510,37 +484,48 @@ export async function aiRoutes(app: FastifyInstance) {
           }
         }
 
-        if (Object.keys(update).length > 0) {
-          await prisma.contact.update({ where: { id: contactId }, data: update });
+        const { addCrmTag, retryOnUniqueViolation } = await import('../tags/tag-service.js');
+        const added = await retryOnUniqueViolation(() => tenantTransaction(async tx => {
+          await tx.contact.update({ where: writeScope, data: update as Prisma.ContactUpdateInput });
+
+          const tagIds: string[] = [];
+          for (const tagName of tagNames) {
+            const { tag } = await addCrmTag({ contactId, tagName, source: 'ai_suggest', addedBy: user.id, autoCreate: true }, tx);
+            tagIds.push(tag.id);
+          }
+
+          await tx.aiSuggestionApplied.create({
+            data: {
+              orgId: user.orgId,
+              contactId,
+              messageId,
+              userId: user.id,
+              acceptedFields: acceptedLog,
+              rejectedFields: (rejectedFields as string[] | undefined) ?? [],
+            },
+          });
+
+          await tx.activityLog.create({
+            data: {
+              orgId: user.orgId,
+              userId: user.id,
+              actorType: 'user',
+              botName: null,
+              category: 'customer_info',
+              action: 'ai_suggestion_applied',
+              entityType: 'contact',
+              entityId: contactId,
+              details: { acceptedFields: acceptedLog, messageId },
+            },
+          });
+
+          return tagIds;
+        }), 'apply AI suggestion');
+        const { onTagAdded } = await import('../../shared/ee-registry/automation.js');
+        for (const tagId of added) {
+          void onTagAdded({ orgId: user.orgId, contactId, tagKind: 'crmTag', tagId })
+            .catch(err => logger.warn('[ai-routes] tag automation failed:', err));
         }
-
-        // Audit log
-        await prisma.aiSuggestionApplied.create({
-          data: {
-            orgId: user.orgId,
-            contactId,
-            messageId,
-            userId: user.id,
-            acceptedFields: acceptedLog,
-            rejectedFields: rejectedFields ?? [],
-          },
-        });
-
-        // ActivityLog
-        await prisma.activityLog.create({
-          data: {
-            orgId: user.orgId,
-            userId: user.id,
-            actorType: 'user',
-            botName: null,
-            category: 'customer_info',
-            action: 'ai_suggestion_applied',
-            entityType: 'contact',
-            entityId: contactId,
-            details: { acceptedFields: acceptedLog, messageId },
-          },
-        });
-
         return { ok: true, applied: Object.keys(update) };
       } catch (err) {
         return sendHandledError(reply, err, 'Failed to apply suggestion');

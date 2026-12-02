@@ -6,6 +6,10 @@ import {resolveRunGrant} from '../chatbot/engine/mcp.js';
 import { config } from '../../config/index.js';
 import { getRedis } from '../../shared/redis-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import { authMiddleware } from '../auth/auth-middleware.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
+import { withTenant } from '../../shared/tenant/tenant-context.js';
 import { buildAccessPayload, login } from '../auth/auth-service.js';
 import { issueCredential, restSecrets, type Operation } from './credential.js';
 import { getMcpOperation } from './operation-policy.js';
@@ -108,7 +112,7 @@ export function createRestExchange(exchange: ReturnType<typeof createOAuthProvid
     const rule = operation && getMcpOperation(operation);
     if (operation && !rule) throw new Error('Unsupported MCP REST operation');
     const auth = await exchange(token);
-    if (!auth) return null;
+    if (!auth || !await withTenant(auth.identity.orgId, () => userHasGrant(auth.identity.id, 'mcp', 'access'))) return null;
     const { identity, scopes, actor, clientId } = auth;
     if (rule && (!scopes.includes(rule.scope) || (auth.chatbot && !rule.chatbot))) return null;
     return {
@@ -116,6 +120,21 @@ export function createRestExchange(exchange: ReturnType<typeof createOAuthProvid
       ...(operation && { crmToken: issueCredential(restSecrets.key, identity, operation, actor, clientId) }),
     };
   };
+}
+
+export function mountMcpStdioAuthorization(app: FastifyInstance) {
+  app.post('/api/v1/mcp/stdio/authorize', {
+    preHandler: [authMiddleware, requireGrant('mcp', 'access')],
+  }, async (request, reply) => {
+    const actor = request.user;
+    if (actor.typ !== 'access' || !actor.sid || actor.tv === undefined) return reply.code(401).send();
+    const operation = request.body as Operation;
+    if (!getMcpOperation(operation)) return reply.code(400).send({ code: 'MCP_OPERATION_NOT_ALLOWED' });
+    const credential = issueCredential(restSecrets.key, { ...actor, tv: actor.tv }, operation, 'stdio', 'stdio');
+    reply.header('Cache-Control', 'no-store');
+    logger.info('mcp_stdio_authorized', { userId: actor.id, orgId: actor.orgId, method: operation.method });
+    return { credential };
+  });
 }
 
 export async function registerMcpAuth(app: FastifyInstance) {

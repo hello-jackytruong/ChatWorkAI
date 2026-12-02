@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
+import { signFixtureAccess } from './auth-session-fixture.js';
 
 describe.runIf(process.env.CHATBOT_DB_TEST === '1')('CRM activity pagination on PostgreSQL', () => {
   it('uses stable cursors across a representative timeline and excludes the other tenant', async () => {
@@ -38,7 +39,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('CRM activity pagination on 
       `, [otherOrgId, contactId]);
       await fixture.pool.query('ANALYZE activity_logs');
 
-      const authorization = 'Bearer ' + app.jwt.sign({ id: userId, orgId, email, role: 'owner', tv: 0 });
+      const authorization = 'Bearer ' + await signFixtureAccess(app, fixture.pool, userId, orgId);
       const observed = new Set<string>();
       let cursor: string | null = null;
       let cursorId: string | null = null;

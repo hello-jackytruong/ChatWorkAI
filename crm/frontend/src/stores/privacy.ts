@@ -7,6 +7,7 @@
  */
 import { defineStore } from 'pinia';
 import { api } from '@/api/index';
+import { reconnectAppSocket } from '@/api/socket';
 
 export interface PrivacyStatus {
   hasPin: boolean;
@@ -77,6 +78,7 @@ export const usePrivacyStore = defineStore('privacy', {
     async lock() {
       try {
         await api.post('/privacy/lock');
+        reconnectAppSocket();
       } catch { /* best effort */ }
       await this.fetchStatus(true);
     },
@@ -114,7 +116,10 @@ export const usePrivacyStore = defineStore('privacy', {
         durationMinutes?: number;
       }>('/privacy/otp/verify', { tokenId, code });
       // Chỉ refresh status khi thực sự mở phiên (unlock) — gạt không đổi session.
-      if (data.action === 'unlock') await this.fetchStatus(true);
+      if (data.action === 'unlock') {
+        reconnectAppSocket();
+        await this.fetchStatus(true);
+      }
       return data;
     },
   },

@@ -16,12 +16,13 @@ import { createOAuthProvider } from '../src/modules/mcp-auth/provider.js';
 
 const testContext = vi.hoisted(() => ({ redis: null as Redis | null, findUser: vi.fn() }));
 vi.mock('../src/shared/database/prisma-client.js', () => ({
-  prisma: { user: { findUnique: testContext.findUser } }, tenantTransaction: vi.fn(),
+  prisma: { user: { findUnique: testContext.findUser, findFirst: testContext.findUser } }, tenantTransaction: vi.fn(),
 }));
 vi.mock('../src/shared/redis-client.js', () => ({ getRedis: async () => testContext.redis }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 
 import { authMiddleware } from '../src/modules/auth/auth-middleware.js';
-import { createRestExchange, mountMcpRoutes } from '../src/modules/mcp-auth/routes.js';
+import { createRestExchange, mountMcpRoutes, mountMcpStdioAuthorization } from '../src/modules/mcp-auth/routes.js';
 import { restSecrets } from '../src/modules/mcp-auth/credential.js';
 
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -49,6 +50,35 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
     redis = new Redis(socket, { lazyConnect: true, retryStrategy: () => null });
     await redis.connect();
     testContext.redis = redis;
+  });
+
+  it('completes a signed stdio request with HTTP OAuth disabled', async () => {
+    vi.stubEnv('MCP_OAUTH_ENABLED', 'false');
+    vi.stubEnv('MCP_STDIO_ENABLED', 'true');
+    const app = Fastify();
+    const sid = randomUUID();
+    testContext.findUser.mockResolvedValue({ ...human, jwtTokenVersion: human.tv, isActive: true });
+    try {
+      await app.register(fastifyJwt, { secret: 'fixture-stdio-secret' });
+      mountMcpStdioAuthorization(app);
+      app.get('/api/v1/contacts', { preHandler: authMiddleware }, request => ({ actor: request.user.id }));
+      const token = app.jwt.sign({ ...human, sid, typ: 'access' });
+      const issue = await app.inject({
+        method: 'POST', url: '/api/v1/mcp/stdio/authorize',
+        headers: { authorization: 'Bearer ' + token },
+        payload: { method: 'GET', url: '/api/v1/contacts' },
+      });
+      expect(issue.statusCode).toBe(200);
+      const request = { url: '/api/v1/contacts', headers: { authorization: 'McpStdio ' + issue.json().credential } };
+      vi.stubEnv('MCP_STDIO_ENABLED', 'false');
+      expect((await app.inject(request)).statusCode).toBe(403);
+      vi.stubEnv('MCP_STDIO_ENABLED', 'true');
+      expect((await app.inject(request)).json()).toEqual({ actor: human.id });
+    } finally {
+      testContext.findUser.mockReset();
+      await app.close();
+      vi.unstubAllEnvs();
+    }
   });
 
   afterAll(async () => {
@@ -288,7 +318,9 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
         const getContact = vi.fn((org: string) => ({ contacts: [{ id: org === worker.orgId ? 'contact-b' : 'contact-a' }] }));
         testContext.findUser.mockImplementation(async ({ where }: { where: { id: string } }) => {
           const user = identity.get(where.id);
-          return user && { jwtTokenVersion: user.tv, isActive: true, orgId: user.orgId, role: user.role };
+          return user && {
+            ...user, jwtTokenVersion: user.tv, isActive: true, permissionGroup: { orgId: user.orgId, archivedAt: null, grants: { mcp: { access: true } } },
+          };
         });
         backend.get('/api/v1/contacts', { preHandler: authMiddleware }, (req) => getContact(req.user.orgId));
         backend.get('/api/v1/ai/config', { preHandler: authMiddleware }, req => ({
@@ -496,7 +528,7 @@ describe('MCP REST operation authorization', () => {
     app.get('/api/v1/ai/config', { preHandler: authMiddleware }, handler);
     app.get('/api/v1/contacts/duplicates', { preHandler: authMiddleware }, handler);
     const headers = {
-      authorization: 'Bearer ' + app.jwt.sign({ ...identity, typ: 'access' }),
+      authorization: 'Bearer ' + app.jwt.sign({ ...identity, typ: 'access', sid: 'fixture-family' }),
       'x-zalocrm-mcp-client': 'stdio',
     };
     vi.stubEnv('MCP_CRM_MANAGEMENT_ENABLED', 'false');

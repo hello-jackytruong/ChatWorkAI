@@ -1,3 +1,4 @@
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend } from '../chatbot/store.js';
@@ -19,10 +20,11 @@ import { logger } from '../../shared/utils/logger.js';
 import { sendNativeVideo } from '../../shared/video-processor.js';
 import { applyContactAggregateFromMessage, applyContactInteraction, applyFriendAggregate } from '../contacts/contact-aggregate.js';
 import { markExpected as markReactionEchoExpected } from './reaction-echo-cache.js';
-import { getSocketAuth } from '../../shared/realtime/socket-auth.js';
+import { canReceivePrivateSocketContent, getCurrentSocketAuth } from '../../shared/realtime/socket-auth.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
-import { hasActivePrivacySession } from '../privacy/session-service.js';
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { getUserFullName } from './chat-helpers.js';
 import { archiveVideoThumbnail, archiveDownloadedMedia, downloadMediaToTemp, extractZaloMsgId } from './chat-media-helpers.js';
 
@@ -193,7 +195,7 @@ function handleError(err: unknown, reply: FastifyReply) {
 export async function chatOperationsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
 
-  const chatAccess = { preHandler: requireZaloAccess('chat') };
+  const chatAccess = { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] };
 
   // ── POST /reactions ──────────────────────────────────────────────────────────
   app.post('/api/v1/conversations/:id/reactions', chatAccess, async (request: FastifyRequest, reply: FastifyReply) => {
@@ -265,7 +267,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       const io = (app as any).io as Server;
       // 2026-06-20 (anh chốt): sale thả qua CRM → realtime hiện DANH TÍNH NICK ZALO (tên+avatar nick),
       // KHÔNG phải email tài khoản sale CRM.
-      io?.to(`org:${user.orgId}`).emit('chat:reactions', {
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:reactions', {
         conversationId: id,
         messageId: refs.messageId,
         msgId: refs.messageId,
@@ -321,7 +323,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
           totalCount: await prisma.messageReaction.count({ where: { messageId: refs.messageId, emoji } }),
         })));
         const io = (app as any).io as Server;
-        io?.to(`org:${user.orgId}`).emit('chat:reactions', { conversationId: id, messageId: refs.messageId, msgId: refs.messageId, reactions });
+        await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:reactions', { conversationId: id, messageId: refs.messageId, msgId: refs.messageId, reactions });
         return { success: true, zaloSynced: true, removed: count };
       } catch (err) { return handleError(err, reply); }
     }
@@ -335,7 +337,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       where: { messageId: refs.messageId, emoji: displayEmoji },
     });
     const io = (app as any).io as Server;
-    io?.to(`org:${user.orgId}`).emit('chat:reactions', {
+    await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:reactions', {
       conversationId: id,
       messageId: refs.messageId,
       msgId: refs.messageId,
@@ -361,7 +363,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
   });
 
   // ── DELETE /messages/:msgId ──────────────────────────────────────────────────
-  app.delete('/api/v1/conversations/:id/messages/:msgId', chatAccess, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/conversations/:id/messages/:msgId', { preHandler: [requireGrant('conversation', 'delete'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id, msgId } = request.params as { id: string; msgId: string };
     const { onlyMe = false } = (request.body ?? {}) as { onlyMe?: boolean };
@@ -381,13 +383,13 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       }
 
       const io = (app as any).io as Server;
-      io?.to(`org:${user.orgId}`).emit('chat:deleted', { conversationId: id, messageId: refs.messageId, zaloMsgId: refs.zaloMsgId });
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:deleted', { conversationId: id, messageId: refs.messageId, zaloMsgId: refs.zaloMsgId });
       return { success: true };
     } catch (err) { return handleError(err, reply); }
   });
 
   // ── POST /messages/:msgId/undo ───────────────────────────────────────────────
-  app.post('/api/v1/conversations/:id/messages/:msgId/undo', chatAccess, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/messages/:msgId/undo', { preHandler: [requireGrant('conversation', 'delete'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id, msgId } = request.params as { id: string; msgId: string };
 
@@ -416,7 +418,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       await prisma.message.update({ where: { id: refs.messageId }, data: { isDeleted: true, deletedAt: new Date() } });
 
       const io = (app as any).io as Server;
-      io?.to(`org:${user.orgId}`).emit('chat:deleted', { conversationId: id, messageId: refs.messageId, zaloMsgId: refs.zaloMsgId });
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:deleted', { conversationId: id, messageId: refs.messageId, zaloMsgId: refs.zaloMsgId });
       return { success: true };
     } catch (err) { return handleError(err, reply); }
   });
@@ -470,17 +472,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         originalContent: updated.originalContent,
         editedAt: updated.editedAt,
       };
-      if (conv.zaloAccount.privacyMode === 'main') {
-        io?.to(`org:${user.orgId}`).except(`user:${user.id}`).emit('chat:message-edited', {
-          ...edit, content: '', originalContent: null,
-        });
-        void hasActivePrivacySession(user.id).then(unlocked => {
-          io?.to(`user:${user.id}`).emit('chat:message-edited', unlocked
-            ? edit : { ...edit, content: '', originalContent: null });
-        }).catch(err => logger.warn('[chat-ops] check edit privacy session failed:', err));
-      } else {
-        io?.to(`org:${user.orgId}`).emit('chat:message-edited', edit);
-      }
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:message-edited', edit);
       return {
         success: true,
         zaloSynced: false,
@@ -674,7 +666,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         });
       }
 
-      io?.to(`org:${user.orgId}`).emit('chat:forwarded', { conversationId: id, messageId: refs.messageId, succeeded, failed });
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:forwarded', { conversationId: id, messageId: refs.messageId, succeeded, failed });
       return { success: true, forwarded: succeeded, failed };
     } catch (err) { return handleError(err, reply); }
   });
@@ -696,7 +688,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         create: { id: randomUUID(), orgId: user.orgId, zaloAccountId: conv.zaloAccountId, conversationId: id },
       });
       const io = (app as any).io as Server;
-      io?.to(`org:${user.orgId}`).emit('chat:pinned', { conversationId: id, isPinned: true });
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:pinned', { conversationId: id, isPinned: true });
       return { success: true, result };
     } catch (err) { return handleError(err, reply); }
   });
@@ -716,7 +708,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         where: { zaloAccountId: conv.zaloAccountId, conversationId: id },
       });
       const io = (app as any).io as Server;
-      io?.to(`org:${user.orgId}`).emit('chat:unpinned', { conversationId: id, isPinned: false });
+      await emitNickEvent(io, { orgId: user.orgId, accountId: conv.zaloAccountId }, 'chat:unpinned', { conversationId: id, isPinned: false });
       return { success: true, result };
     } catch (err) { return handleError(err, reply); }
   });
@@ -901,19 +893,21 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
 export function registerChatSocketHandlers(io: Server): void {
   io.on('connection', (socket) => {
     socket.on('chat:typing', async (data: { conversationId: string }) => {
-      const context = getSocketAuth(socket);
-      if (!context || typeof data?.conversationId !== 'string' || !data.conversationId) return;
+      if (typeof data?.conversationId !== 'string' || !data.conversationId) return;
       try {
+        const context = await getCurrentSocketAuth(socket);
+        if (!context) return;
         await withTenant(context.orgId, async () => {
+          if (!await userHasGrant(context.userId, 'conversation', 'edit')) return;
           const conversation = await prisma.conversation.findFirst({
-            where: { id: data.conversationId, orgId: context.orgId },
-            select: { zaloAccountId: true },
+            where: { id: data.conversationId, orgId: context.orgId, deletedAt: null, zaloAccount: { archivedAt: null } },
+            select: { zaloAccountId: true, zaloAccount: { select: { ownerUserId: true, privacyMode: true } } },
           });
           if (!conversation || !socket.connected) return;
           const allowed = await checkZaloAccess({
             ...context, zaloAccountId: conversation.zaloAccountId, minPermission: 'chat',
           });
-          if (allowed !== 'ok' || !socket.connected) return;
+          if (allowed !== 'ok' || !await canReceivePrivateSocketContent(socket, conversation.zaloAccount) || !socket.connected) return;
           const userName = await getUserFullName(context.userId);
           await eventBuffer.recordTyping(data.conversationId, context.userId, userName, context.orgId);
         });

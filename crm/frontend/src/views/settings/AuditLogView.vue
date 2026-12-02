@@ -74,11 +74,26 @@ const ACTION_FILTERS = [
   { value: 'user.handoff', label: '🔄 Bàn giao' },
   { value: 'user.reset_password', label: '🔑 Reset mật khẩu' },
   { value: 'user.deactivate', label: '🚫 Vô hiệu' },
+  { value: 'user.assign_permission_group', label: 'Gán nhóm quyền' },
+  { value: 'permission_group.update', label: 'Sửa ma trận quyền' },
 ];
 const ACTION_LABELS: Record<string, string> = {
   'user.handoff': 'Bàn giao khách hàng',
   'user.reset_password': 'Đặt lại mật khẩu',
   'user.deactivate': 'Vô hiệu hóa',
+  'user.assign_permission_group': 'Gán nhóm quyền',
+  'user.assign_department': 'Gán phòng ban',
+  'user.assign_team': 'Gán nhóm nhân viên',
+  'user.create': 'Tạo nhân viên',
+  'user.create_with_zalo': 'Tạo nhân viên qua Zalo',
+  'user.update_profile': 'Sửa hồ sơ nhân viên',
+  'user.resend_credentials': 'Cấp lại mật khẩu qua Zalo',
+  'user.reset_privacy_lock': 'Mở khóa Riêng tư',
+  'permission_group.create': 'Tạo nhóm quyền',
+  'permission_group.update': 'Sửa ma trận quyền',
+  'permission_group.archive': 'Lưu trữ nhóm quyền',
+  'permission_group.seed': 'Tạo nhóm quyền mặc định',
+  'department.move': 'Chuyển phòng ban',
 };
 
 const logs = ref<AuditLog[]>([]);
@@ -129,7 +144,10 @@ function fmtTime(iso: string) {
 function detailText(log: AuditLog): string {
   const d = log.details || {};
   if (log.action === 'user.handoff') {
-    return `→ ${d.toName || '?'}: ${d.contacts ?? 0} khách, ${d.nicks ?? 0} nick, ${d.appointments ?? 0} lịch hẹn`;
+    return `→ ${d.toName || d.toUserId || '?'}: ${d.contacts ?? 0} khách, ${d.nicks ?? 0} nick, ${d.appointments ?? 0} lịch hẹn`;
+  }
+  if (log.action === 'user.assign_permission_group') {
+    return `${d.before?.permissionGroupId ?? 'Chưa gán'} → ${d.after?.permissionGroupId ?? 'Chưa gán'}`;
   }
   return '';
 }

@@ -7,7 +7,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
     let db: Awaited<ReturnType<typeof createChatbotDb>>,
       history: typeof import('../src/modules/chatbot/engine/history.js');
     let orm: typeof import('../src/shared/database/prisma-client.js').prisma;
-    const employee = { orgId: 'org', userId: 'user', manager: false, allAccounts: false, unlocked: false };
+    const employee = { orgId: 'org', userId: 'user', manager: false, canReadConversations: true, canReadKnowledge: false, canApprove: false, canUseMcp: false, unlocked: false };
     beforeAll(async () => {
       db = await createChatbotDb();
       vi.stubEnv('DATABASE_URL', db.url);

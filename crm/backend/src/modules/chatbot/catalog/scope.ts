@@ -1,7 +1,10 @@
 import type { FastifyRequest } from 'fastify';
+import { loadCurrentPrincipal } from '../../auth/current-principal.js';
+import type { Resource, Action } from '../../rbac/permission-types.js';
 import { buildPrivacyContext } from '../../privacy/redact.js';
-import { userHasGrant } from '../../rbac/permission-group-service.js';
-import { check, field, found, rows, sql, type Tx } from './db.js';
+import { currentActorGrants } from '../channel-context.js';
+import { scopedSql, type Db } from '../store.js';
+import { check, field, found, rows, sql } from './db.js';
 
 export type KnowledgeScope = {
   orgId: string;
@@ -17,26 +20,38 @@ export type Viewer = {
   orgId: string;
   userId: string;
   manager: boolean;
-  allAccounts: boolean;
+  canReadConversations: boolean;
+  canApprove: boolean;
+  canReadKnowledge: boolean;
+  canUseMcp: boolean;
+  canManageMcp: boolean;
+  canManageBots: boolean;
   unlocked: boolean;
 };
-export async function viewer(req: FastifyRequest): Promise<Viewer> {
-  const { orgId, id: userId } = req.user!;
+export async function viewer(req: FastifyRequest, ...grants: ReadonlyArray<readonly [Resource, Action]>): Promise<Viewer> {
+  const user = req.user!;
+  const principal = await loadCurrentPrincipal(user, user.typ === 'access');
+  check(principal, 'Phiên đã hết hạn hoặc tài khoản đã bị khoá.', 401);
+  const { orgId, id: userId } = principal;
   const privacy = await buildPrivacyContext(req);
-  return actorViewer(orgId, userId, privacy.privacyUnlocked);
+  return actorViewer(orgId, userId, privacy.privacyUnlocked, ...grants);
 }
-export async function actorViewer(orgId: string, userId: string, unlocked: boolean): Promise<Viewer> {
-  const [manager, user] = await Promise.all([
-    userHasGrant(userId, 'settings', 'edit'),
-    rows<{ role: string }>(sql`SELECT role FROM users WHERE org_id=${orgId} AND id=${userId} AND is_active`),
-  ]);
-  found(user[0]);
-  check(manager || (await userHasGrant(userId, 'conversation', 'access')), 'Không có quyền truy cập.', 403);
+export async function actorViewer(
+  orgId: string, userId: string, unlocked: boolean,
+  ...grants: ReadonlyArray<readonly [Resource, Action]>
+): Promise<Viewer> {
+  const has = await currentActorGrants(scopedSql, orgId, userId);
+  check(has && grants.every(([resource, action]) => has(resource, action)), 'Không có quyền truy cập.', 403);
+  const creatingKnowledge = grants.some(([resource, action]) => resource === 'chatbot_knowledge' && action === 'create');
   return {
-    orgId,
-    userId,
-    manager,
-    allAccounts: ['owner', 'admin'].includes(user[0].role),
+    orgId, userId,
+    manager: creatingKnowledge || has('chatbot_knowledge', 'edit') || has('chatbot_publish', 'access'),
+    canReadConversations: has('conversation', 'access'),
+    canApprove: has('chatbot_approval', 'access') && has('conversation', 'edit'),
+    canReadKnowledge: has('chatbot_knowledge', 'access'),
+    canUseMcp: has('mcp', 'access'),
+    canManageMcp: has('mcp', 'edit'),
+    canManageBots: has('chatbot', 'edit'),
     unlocked,
   };
 }
@@ -44,9 +59,9 @@ export function manage(v: Viewer) {
   check(v.manager, 'Cần quyền chỉnh sửa cấu hình.', 403);
 }
 function readableAccount(v: Viewer) {
-  return sql`a.org_id=${v.orgId} AND a.archived_at IS NULL
+  return sql`${v.canReadConversations} AND a.org_id=${v.orgId} AND a.archived_at IS NULL
     AND (a.privacy_mode='sub' OR (a.privacy_mode='main' AND a.owner_user_id=${v.userId} AND ${v.unlocked}))
-    AND (${v.allAccounts} OR a.owner_user_id=${v.userId} OR EXISTS(SELECT 1 FROM zalo_account_access acl
+    AND (a.owner_user_id=${v.userId} OR EXISTS(SELECT 1 FROM zalo_account_access acl
       WHERE acl.zalo_account_id=a.id AND acl.user_id=${v.userId} AND acl.permission IN ('read','chat','admin')))`;
 }
 /** All catalog rows with access scopes are aliased 'd'. */
@@ -62,7 +77,7 @@ export function contextScope(s: KnowledgeScope) {
   return sql`d.org_id=${s.orgId} AND ${activeThread} AND (d.account_id IS NULL OR EXISTS(SELECT 1 FROM zalo_accounts a WHERE a.org_id=d.org_id AND a.id=d.account_id AND a.archived_at IS NULL)) AND (d.assistant_id IS NULL OR d.assistant_id=${s.assistantId ?? null})
     AND (d.account_id IS NULL OR d.account_id=${s.accountId ?? null}) AND (d.thread_id IS NULL OR (d.thread_id=${s.threadId ?? null} AND (d.original_thread_id IS NULL OR d.original_thread_id=${s.originalThreadId ?? null})))`;
 }
-export async function verifyScope(v: Viewer, body: Record<string, unknown>, tx?: Tx) {
+export async function verifyScope(v: Viewer, body: Record<string, unknown>, tx?: Pick<Db, '$queryRaw'>) {
   const assistantId = field(body.assistantId, 160) || null,
     threadId = field(body.threadId, 160) || null;
   let accountId = field(body.accountId, 160) || null;

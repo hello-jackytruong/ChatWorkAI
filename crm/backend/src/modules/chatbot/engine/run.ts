@@ -1,4 +1,6 @@
 import { draftScope } from './draft-trial-snapshot.js';
+import { actorHasGrants } from '../channel-context.js';
+import { scopedSql } from '../store.js';
 import { openConnectedTools, botTools } from './connected-tools.js';
 import { generateText } from '../../ai/ai-service.js';
 import { getProviderConfig, resolveProviderConnection } from '../../ai/provider-registry.js';
@@ -372,7 +374,9 @@ export async function runAssistant(i: RunInput) {
       await record('capability', 'connected_mcp', 'unavailable', { reason:'replay_does_not_call_external_mcp', selected: remoteSelection });
     if (remoteSelection.length && !dryRun) {
       await permitted();
-      connected = await openConnectedTools(i.orgId, remoteSelection);
+      if (await actorHasGrants(scopedSql, i.orgId, i.principalId, [['mcp', 'access']])) {
+        connected = await openConnectedTools(i.orgId, remoteSelection);
+      }
       await record('capability','connected_mcp', connected.length === remoteSelection.length ? 'ok' : 'unavailable',
         {selected:remoteSelection, available:connected.map(tool => tool.id)});
     }
@@ -429,6 +433,9 @@ export async function runAssistant(i: RunInput) {
           detail: Record<string, unknown> = {};
         try {
           if (remote) {
+            if (!await actorHasGrants(scopedSql, i.orgId, i.principalId, [['mcp', 'access']])) {
+              return await done('needs_staff', 'scope_revoked');
+            }
             result = await remote.call(call.args);
             detail = { remoteMcp: true, connection: remote.server, fields: Object.keys(call.args) };
           } else if (call.name === 'search_documents' || call.name === 'read_document') {

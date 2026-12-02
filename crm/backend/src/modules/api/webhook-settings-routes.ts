@@ -1,10 +1,10 @@
-import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { validatePublicHttpsUrl } from '../../shared/utils/public-https-post.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
+import { publicApiSettings, publicApiStatus } from './public-api-settings.js';
 import { deliverWebhook } from './webhook-service.js';
 
 const prefix = '/api/v1/settings';
@@ -12,6 +12,7 @@ const settingsPath = '/settings/dev/api';
 
 export async function webhookSettingsRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  publicApiSettings(app);
 
   app.get(prefix + '/webhook', { preHandler: requireGrant('webhook', 'access') }, async (request) => {
     const { orgId } = request.user!;
@@ -67,32 +68,10 @@ export async function webhookSettingsRoutes(app: FastifyInstance): Promise<void>
     });
   });
 
-  app.get(prefix + '/api-key/rotation-handoff', { preHandler: [requireGrant('webhook', 'access'), requireGrant('webhook', 'create')] }, async (request, reply) => {
-    const setting = await findSetting(request.user!.orgId, 'public_api_key');
+  app.get(prefix + '/api-key/rotation-handoff', { preHandler: [requireGrant('public_api', 'access'), requireGrant('public_api', 'create')] }, async (request, reply) => {
+    const metadata = await publicApiStatus(request.user!.orgId);
     reply.header('Cache-Control', 'no-store');
-    return { status: 'requires_web', settingsPath, configured: Boolean(setting?.valuePlain), updatedAt: setting?.updatedAt ?? null };
-  });
-
-  app.post(prefix + '/api-key/generate', { preHandler: requireGrant('webhook', 'create') }, async (request, reply) => {
-    if (isOrganizationMcp(request)) return reply.code(403).send({ code: 'USE_WEB_FOR_API_KEY' });
-    const actor = request.user!;
-    const key = 'zcrm_' + crypto.randomBytes(24).toString('hex');
-    try {
-      await prisma.appSetting.upsert(settingUpdate(actor.orgId, 'public_api_key', key));
-    } catch {
-      return reply.code(500).send({ code: 'API_KEY_ROTATION_FAILED' });
-    }
-    await auditOrganizationAction(actor, 'api_key.rotate', 'webhook', null);
-    reply.header('Cache-Control', 'no-store');
-    return { key };
-  });
-
-  app.get(prefix + '/api-key', { preHandler: requireGrant('webhook', 'access') }, async (request, reply) => {
-    const setting = await findSetting(request.user!.orgId, 'public_api_key');
-    const configured = Boolean(setting?.valuePlain);
-    reply.header('Cache-Control', 'no-store');
-    const metadata = { configured, updatedAt: setting?.updatedAt ?? null };
-    return isOrganizationMcp(request) ? metadata : { ...metadata, key: configured ? 'zcrm_••••••••' : null };
+    return { status: 'requires_web', settingsPath, ...metadata };
   });
 }
 

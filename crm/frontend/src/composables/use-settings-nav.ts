@@ -27,6 +27,7 @@ export interface SettingsItem {
   /** RBAC 2026-06-08 — resource cần để thấy item. Không có resource = luôn hiện (vd Cá nhân). */
   resource?: string;
   action?: string;
+  anyGrant?: ReadonlyArray<readonly [resource: string, action?: string]>;
   /** True nếu route trỏ tới SettingsComingSoon placeholder */
   comingSoon?: boolean;
   /** Search alias bổ sung (vd "phân quyền" → tìm "roles") */
@@ -129,7 +130,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     items: [
       { id: 'system-notifications', label: 'Thông báo hệ thống', icon: 'mdi-bell-cog-outline', route: '/settings/org/system-notifications', permission: 'admin', resource: 'settings', aliases: ['system notify', 'thông báo', 'zalo notify', 'uid', 'check live'] },
       { id: 'ai-assistant', label: 'Trợ lý AI', icon: 'mdi-robot-outline', route: '/settings/crm/ai-assistant', permission: 'admin', resource: 'settings', aliases: ['ai', 'tro ly', 'virtual chat', 'gemini', 'prompt'] },
-      { id: 'api', label: 'API & Webhook', icon: 'mdi-api', route: '/settings/dev/api', permission: 'owner', resource: 'webhook', aliases: ['webhook', 'api key', 'dev'] },
+      { id: 'api', label: 'API & Webhook', icon: 'mdi-api', route: '/settings/dev/api', permission: 'owner', anyGrant: [['webhook'], ['public_api'], ['public_api', 'create']], aliases: ['webhook', 'api key', 'dev'] },
     ],
   },
 ];
@@ -160,7 +161,8 @@ export function useSettingsNav() {
         items: g.items.filter(
           (item) =>
             (!item.extensionOnly || isExtension) &&
-            (!item.resource || auth.canAccess(item.resource, item.action)),
+            (!item.resource || auth.canAccess(item.resource, item.action)) &&
+            (!item.anyGrant || item.anyGrant.some(([resource, action]) => auth.canAccess(resource, action))),
         ),
       }))
       .filter((g) => g.items.length > 0);

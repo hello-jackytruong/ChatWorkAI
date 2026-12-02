@@ -12,7 +12,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { findAssignableGroup, mayDelegateGrants } from '../rbac/permission-delegation.js';
+import { isOrganizationMcp } from '../mcp-auth/organization-actions.js';
+import { AdministrationError, isOrganizationAdmin } from '../rbac/administration-policy.js';
 import {
   UserCreateWithZaloError,
   checkZaloByPhone,
@@ -48,6 +49,7 @@ export async function userCreateWithZaloRoutes(app: FastifyInstance): Promise<vo
     '/api/v1/users/create-with-zalo',
     { preHandler: requireGrant('user', 'create') },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      if (isOrganizationMcp(request)) return reply.code(403).send({ code: 'USE_WEB_FOR_PASSWORD' });
       const currentUser = request.user!;
       const body = (request.body ?? {}) as {
         fullName?: string;
@@ -59,31 +61,16 @@ export async function userCreateWithZaloRoutes(app: FastifyInstance): Promise<vo
         confirmedUid?: string;
       };
 
-      if (!body.fullName || !body.phone || !body.confirmedUid) {
+      if (typeof body.fullName !== 'string' || !body.fullName.trim() ||
+        typeof body.phone !== 'string' || !body.phone.trim() ||
+        typeof body.confirmedUid !== 'string' || !body.confirmedUid.trim() ||
+        (body.email != null && typeof body.email !== 'string')) {
         return reply.status(400).send({
           error: 'Thiếu field: fullName, phone, confirmedUid đều bắt buộc',
         });
       }
-      if (body.role === 'owner') {
-        return reply.status(400).send({ error: 'Không thể tạo thêm owner' });
-      }
-      if (body.role === 'admin' && currentUser.role !== 'owner') {
-        return reply.status(403).send({ error: 'Chỉ owner có thể tạo admin' });
-      }
-
-      if (body.role !== undefined && !['member', 'admin'].includes(body.role)) {
-        return reply.code(400).send({ code: 'INVALID_USER_ROLE' });
-      }
-      if (body.permissionGroupId) {
-        const group = await findAssignableGroup(currentUser, body.permissionGroupId);
-        if (!group) return reply.code(404).send({ code: 'PERMISSION_GROUP_NOT_FOUND' });
-        if (!await mayDelegateGrants(currentUser, group.grants)) {
-          return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
-        }
-      }
-
       try {
-        const result = await createUserAndSendLogin({
+        const result = await createUserAndSendLogin(currentUser, {
           orgId: currentUser.orgId,
           currentUserId: currentUser.id,
           fullName: body.fullName,
@@ -99,6 +86,9 @@ export async function userCreateWithZaloRoutes(app: FastifyInstance): Promise<vo
         if (err instanceof UserCreateWithZaloError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.errorCode });
         }
+        if (err instanceof AdministrationError) {
+          return reply.status(err.statusCode).send({ error: err.message, code: err.code });
+        }
         throw err;
       }
     },
@@ -106,21 +96,23 @@ export async function userCreateWithZaloRoutes(app: FastifyInstance): Promise<vo
 
   app.post(
     '/api/v1/users/:userId/resend-credentials',
-    { preHandler: requireGrant('user', 'edit') },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      if (isOrganizationMcp(request)) return reply.code(403).send({ code: 'USE_WEB_FOR_PASSWORD' });
       const currentUser = request.user!;
+      if (!isOrganizationAdmin(currentUser.role)) {
+        return reply.status(403).send({ error: 'Chỉ chủ tổ chức hoặc quản trị viên được cấp lại mật khẩu' });
+      }
       const { userId } = request.params as { userId: string };
 
       try {
-        const result = await resendLoginMessage({
-          orgId: currentUser.orgId,
-          currentUserId: currentUser.id,
-          targetUserId: userId,
-        });
+        const result = await resendLoginMessage(currentUser, userId);
         return result;
       } catch (err) {
         if (err instanceof UserCreateWithZaloError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.errorCode });
+        }
+        if (err instanceof AdministrationError) {
+          return reply.status(err.statusCode).send({ error: err.message, code: err.code });
         }
         throw err;
       }

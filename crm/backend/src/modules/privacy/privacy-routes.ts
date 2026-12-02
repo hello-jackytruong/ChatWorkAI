@@ -14,10 +14,14 @@
  *   POST   /api/v1/admin/privacy/reset-lock/:userId                           → owner reset lock (sai OTP nhiều)
  *   GET    /api/v1/admin/privacy/audit?userId=                                → audit log unlock events
  */
+import { emitUserEvent } from '../../shared/realtime/emit-scoped.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
+import {
+  requireManagedEmployee, requireOrganizationAdmin, withAdministration, writeAdministrationAudit,
+} from '../rbac/administration-policy.js';
 import {
   lock,
   getStatus,
@@ -247,34 +251,20 @@ export async function registerPrivacyRoutes(app: FastifyInstance): Promise<void>
     });
 
     const io = (request.server as any).io;
-    io?.emit('privacy:mode-changed', { accountId: id, mode: body.mode });
+    await emitUserEvent(io, { orgId: user.orgId, userId }, 'privacy:mode-changed', { accountId: id, mode: body.mode });
 
     return reply.send({ ok: true, mode: body.mode });
   });
 
-  // POST /admin/privacy/reset-lock/:userId — owner reset lock cho sale (sai OTP nhiều lần).
-  app.post('/api/v1/admin/privacy/reset-lock/:userId', {
-    preHandler: [
-      authMiddleware,
-      async (req: any, rep: any) => {
-        const u = req.user;
-        if (!u) return rep.status(401).send({ error: 'unauthorized' });
-        const allowed = await userHasGrant(u.userId ?? u.id, 'user', 'edit');
-        if (!allowed) return rep.status(403).send({ error: 'Cần quyền user.edit để reset' });
-      },
-    ],
-  }, async (request, reply) => {
-    const user = (request as any).user;
+  app.post('/api/v1/admin/privacy/reset-lock/:userId', { preHandler: authMiddleware }, async (request) => {
     const { userId } = request.params as { userId: string };
-
-    const target = await prisma.user.findFirst({
-      where: { id: userId, orgId: user.orgId },
-      select: { id: true },
+    await withAdministration(request.user!, [userId], async (tx, actor, [target]) => {
+      requireOrganizationAdmin(actor);
+      requireManagedEmployee(actor, target);
+      await adminResetLock(tx, userId);
+      await writeAdministrationAudit(tx, actor, 'user.reset_privacy_lock', 'user', userId, {});
     });
-    if (!target) return reply.status(404).send({ error: 'User không tồn tại' });
-
-    await adminResetLock(userId);
-    return reply.send({ ok: true });
+    return { ok: true };
   });
 
   // GET /admin/privacy/audit?userId= — audit log unlock events.

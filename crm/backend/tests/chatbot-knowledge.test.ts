@@ -115,7 +115,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('private knowledge and lesso
       .pool()
       .query(
         "INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES(gen_random_uuid()::text,$1,'Reader',$2::jsonb,now()) RETURNING id",
-        [f.org(), { conversation: { access: true } }],
+        [f.org(), { conversation: { access: true }, chatbot_knowledge: { access: true } }],
       );
     const user = await f
       .pool()

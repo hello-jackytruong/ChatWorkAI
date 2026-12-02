@@ -8,7 +8,11 @@ import { validateProviderBaseUrl } from './providers/provider-http.js';
 const catalog = {
   anthropic: { name: 'Anthropic', baseUrl: config.anthropicBaseUrl, authToken: config.anthropicAuthToken },
   gemini: { name: 'Gemini', baseUrl: config.geminiBaseUrl, authToken: config.geminiAuthToken },
-  openai: { name: 'OpenAI', baseUrl: config.openaiBaseUrl, authToken: config.openaiAuthToken },
+  openai: {
+    name: 'OpenAI',
+    get baseUrl() { return config.openaiBaseUrl; },
+    get authToken() { return config.openaiAuthToken; },
+  },
   qwen: { name: 'Qwen', baseUrl: config.qwenBaseUrl, authToken: config.qwenAuthToken },
   kimi: { name: 'Kimi', baseUrl: config.kimiBaseUrl, authToken: config.kimiAuthToken },
 };
@@ -26,6 +30,16 @@ export function trustedProviderBaseUrl(baseUrl: string, deploymentBaseUrl?: stri
   if (!deploymentBaseUrl) return undefined;
   const deployment = validateProviderBaseUrl(deploymentBaseUrl, deploymentBaseUrl);
   return validateProviderBaseUrl(baseUrl, deployment) === deployment ? deployment : undefined;
+}
+
+function validateOrganizationEndpoint(value: string, deploymentBaseUrl: string): string {
+  const baseUrl = validateProviderBaseUrl(value, deploymentBaseUrl);
+  if (baseUrl !== deploymentBaseUrl) {
+    const origin = new URL(baseUrl).origin;
+    const allowed = (process.env.AI_CUSTOM_PROVIDER_ORIGINS ?? '').split(',').some(item => item.trim() === origin);
+    if (!allowed) throw new AiError('AI_ENDPOINT_INVALID');
+  }
+  return baseUrl;
 }
 
 const keySetting = (provider: string) => `ai_${provider}_api_key`;
@@ -47,7 +61,7 @@ export async function resolveProviderConnection(orgId: string, provider: string)
   if (!isValidProvider(provider)) throw new AiError('AI_PROVIDER_INVALID');
   const fallback = validateProviderBaseUrl(catalog[provider].baseUrl, catalog[provider].baseUrl);
   const { endpoint, key } = await providerRows(prisma, orgId, provider);
-  const baseUrl = endpoint ? validateProviderBaseUrl(endpoint, fallback) : fallback;
+  const baseUrl = endpoint ? validateOrganizationEndpoint(endpoint, fallback) : fallback;
   if (key?.valueEncrypted) {
     // Encrypted rows store only the destination alongside the ciphertext. Old rows have no destination field.
     if (!key.valuePlain || key.valuePlain === baseUrl) {
@@ -71,7 +85,7 @@ type ProviderChanges = { apiKey?: string | null; baseUrl?: string | null };
 export async function updateProviderConnection(orgId: string, provider: string, input: ProviderChanges): Promise<void> {
   if (!isValidProvider(provider)) throw new AiError('AI_PROVIDER_INVALID');
   const fallback = validateProviderBaseUrl(catalog[provider].baseUrl, catalog[provider].baseUrl);
-  const endpoint = input.baseUrl?.trim() ? validateProviderBaseUrl(input.baseUrl.trim(), fallback) : null;
+  const endpoint = input.baseUrl?.trim() ? validateOrganizationEndpoint(input.baseUrl.trim(), fallback) : null;
   await tenantTransaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'ai-provider/' + orgId + '/' + provider}, 0))`;
     const current = await providerRows(tx, orgId, provider);
@@ -83,10 +97,10 @@ export async function updateProviderConnection(orgId: string, provider: string, 
       currentEndpoint = current.endpoint ?? fallback;
     }
     const target = input.baseUrl === undefined ? currentEndpoint : endpoint ?? fallback;
-    if (target !== currentEndpoint && current.key && input.apiKey === undefined) {
+    if (target !== currentEndpoint && target !== fallback && !input.apiKey?.trim()) {
       throw new AiError('AI_ENDPOINT_KEY_REQUIRED');
     }
-    if (input.apiKey !== undefined) {
+    if (input.apiKey !== undefined || (target !== currentEndpoint && target === fallback)) {
       const settingKey = keySetting(provider);
       if (input.apiKey?.trim()) {
         const valueEncrypted = Buffer.from(encryptToken(input.apiKey.trim()), 'utf8');

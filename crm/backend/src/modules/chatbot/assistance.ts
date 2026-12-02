@@ -1,3 +1,4 @@
+import { prisma } from '../../shared/database/prisma-client.js';
 import { chatbotSchemaReady } from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
 import { resolveOrCreateUserConversation } from '../chat/conversation-resolver.js';
@@ -14,7 +15,7 @@ import {
   type Db,
 } from './store.js';
 import { evaluatePolicy, type BotConfig, type Mode, type PolicyContext } from './policy.js';
-import { contextFor, labelNames, accountPermission } from './channel-context.js';
+import { contextFor, labelNames, approverCanDispatch, workerCanAct } from './channel-context.js';
 
 type Gap = {
   orgId: string;
@@ -45,6 +46,9 @@ type Request = {
   mode: Mode;
   kind: 'friend' | 'staff';
   approved_by: string | null;
+  approval_session_id: string | null;
+  approval_token_version: number | null;
+  assistant_revision_id: string | null;
   trigger_ids: string[];
   expires_at: Date;
 };
@@ -74,15 +78,15 @@ export function staffAnswer(text: string) {
 export async function recordStaffGap(tx: Db, g: Gap) {
   if (!runtimeOn() || g.mode === 'human') return;
   const [origin] = await tx.$queryRaw<
-    { revision: number; permission: string; group: boolean; chat: string }[]
+    { revision: number; assistantRevision: string | null; permission: string; group: boolean; chat: string }[]
   >`
-    SELECT r.bot_revision AS revision,r.permission,c."threadType"='group' AS "group",c.external_thread_id AS chat
+    SELECT r.bot_revision AS revision,r.revision_id AS "assistantRevision",r.permission,c."threadType"='group' AS "group",c.external_thread_id AS chat
     FROM chatbot_runs r JOIN chatbot_threads t ON t.org_id=r.org_id AND t.conversation_id=r.thread_id
     JOIN conversations c ON c.org_id=r.org_id AND c.id=t.conversation_id
     WHERE r.id=${g.runId} AND r.org_id=${g.orgId} AND r.kind='customer' AND r.decision='needs_staff'
       AND r.bot_id=${g.botId} AND r.account_id=${g.accountId} AND r.thread_id=${g.conversationId}
       AND t.id=${g.threadId} AND t.account_id=${g.accountId} AND t.epoch=${g.epoch} FOR UPDATE OF t`;
-  if (!origin) return;
+  if (!origin?.assistantRevision) return;
   const staff = g.config.staffContact;
   const escalate = origin.group || (g.config.escalatePrivate ?? g.config.replyWhen === 'auto');
   const mayAsk =
@@ -94,9 +98,9 @@ export async function recordStaffGap(tx: Db, g: Gap) {
   const status = !mayAsk ? 'notice' : g.mode === 'draft' ? 'proposed' : 'queued';
   const n =
     await tx.$executeRaw`INSERT INTO chatbot_assistance(org_id,kind,bot_id,bot_revision,account_id,conversation_id,
-    thread_id,epoch,run_id,trigger_ids,peer_id,mode,question,status,notify_owner)
+    thread_id,epoch,run_id,trigger_ids,peer_id,mode,question,status,assistant_revision_id,notify_owner)
     VALUES(${g.orgId},'staff',${g.botId},${origin.revision},${g.accountId},${g.conversationId},${g.threadId},${g.epoch},
-      ${g.runId},${g.triggerIds}::text[],${mayAsk ? staff!.chatId : null},${g.mode},${g.text.slice(0, 2400)},${status},
+      ${g.runId},${g.triggerIds}::text[],${mayAsk ? staff!.chatId : null},${g.mode},${g.text.slice(0, 2400)},${status},${origin.assistantRevision},
       (${escalate} AND NOT EXISTS(SELECT 1 FROM chatbot_assistance WHERE org_id=${g.orgId} AND thread_id=${g.threadId} AND kind='staff' AND notify_owner
         AND created_at>now()-make_interval(mins=>${g.config.bellGapMinutes ?? 10}::int)))) ON CONFLICT DO NOTHING`;
   if (n)
@@ -138,6 +142,8 @@ export async function receiveStaffAnswer(
     bot?.enabled &&
     bot.id === r.bot_id &&
     bot.revision === r.bot_revision &&
+    !!r.assistant_revision_id &&
+    bot.assistantRevisionId === r.assistant_revision_id &&
     contact?.chatId === sender &&
     contact.accountId === account &&
     thread.id === r.thread_id &&
@@ -149,7 +155,7 @@ export async function receiveStaffAnswer(
     (thread.override ?? bot.mode) === 'auto' &&
     r.mode === 'auto' &&
     sendsOn() &&
-    (await accountPermission(tx, org, bot.principalId, account, 'admin'))
+    (await workerCanAct(tx, org, bot.principalId, account, thread.override ?? bot.mode))
   ) {
     await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,account_id,chat_thread_id,bot_id,epoch,bot_revision,
       run_id,kind,trigger_ids,text) VALUES(${org},${r.conversation_id},${account},${r.thread_id},${bot.id},${thread.epoch},${bot.revision},
@@ -199,7 +205,7 @@ export async function observeFriend(org: string, account: string, event: FriendE
   });
   await transaction(org, async (tx) => {
     const bot = await binding(tx, org, account);
-    if (!bot?.enabled || bot.id !== source.botId || !bot.enabledAt || bot.enabledAt > observedAt) return;
+    if (!bot?.enabled || !bot.assistantRevisionId || bot.id !== source.botId || !bot.enabledAt || bot.enabledAt > observedAt) return;
     const ctx = await contextFor(tx, org, account, conv);
     if (!ctx || ctx.deleted || ctx.archived || ctx.group || ctx.external !== peer || ctx.privacy !== 'sub')
       return;
@@ -207,6 +213,7 @@ export async function observeFriend(org: string, account: string, event: FriendE
       thread = await readThread(tx, org, conv, true);
     if (!thread) return;
     const mode = thread.override ?? bot.mode;
+    if (!await workerCanAct(tx, org, bot.principalId, account, mode)) return;
     const labels = bot.config.skipLabels.length ? await labelNames(tx, org, account, peer) : [];
     const status = friendPolicy(bot.config, {
       accountId: account,
@@ -222,8 +229,8 @@ export async function observeFriend(org: string, account: string, event: FriendE
     });
     if (!status || (status === 'queued' && !sendsOn())) return;
     await tx.$executeRaw`INSERT INTO chatbot_assistance(org_id,kind,bot_id,bot_revision,account_id,conversation_id,thread_id,
-      epoch,peer_id,mode,question,status) VALUES(${org},'friend',${bot.id},${bot.revision},${account},${conv},${threadId},
-      ${thread.epoch},${peer},${mode},${typeof data.message === 'string' ? data.message.slice(0, 2400) : ''},${status}) ON CONFLICT DO NOTHING`;
+      epoch,peer_id,mode,question,status,assistant_revision_id) VALUES(${org},'friend',${bot.id},${bot.revision},${account},${conv},${threadId},
+      ${thread.epoch},${peer},${mode},${typeof data.message === 'string' ? data.message.slice(0, 2400) : ''},${status},${bot.assistantRevisionId}) ON CONFLICT DO NOTHING`;
   });
 }
 
@@ -256,17 +263,19 @@ async function mayDispatch(tx: Db, r: Request) {
   if (
     !bot?.enabled ||
     bot.revision !== r.bot_revision ||
+    !r.assistant_revision_id ||
+    bot.assistantRevisionId !== r.assistant_revision_id ||
     !ctx ||
     ctx.privacy !== 'sub' ||
     ctx.deleted ||
     ctx.archived ||
     !r.peer_id ||
-    !(await accountPermission(tx, org, bot.principalId, account, 'admin'))
+    !(await workerCanAct(tx, org, bot.principalId, account, thread.override ?? bot.mode))
   )
     return false;
   const mode = thread.override ?? bot.mode;
   if (mode !== r.mode || mode === 'human' || (mode === 'draft' && !r.approved_by)) return false;
-  if (r.approved_by && !(await accountPermission(tx, org, r.approved_by, account, 'admin'))) return false;
+  if (r.approved_by && !(await approverCanDispatch(tx, org, r.approved_by, account, r, 'admin'))) return false;
   const labels = bot.config.skipLabels.length ? await labelNames(tx, org, account, ctx.external) : [];
   const inputs = r.trigger_ids.length
     ? await tx.$queryRaw<
@@ -378,7 +387,8 @@ export async function dispatchAssistance(org: string, account: string, adapter =
   if (!r) return false;
   let next = 'unknown',
     remote: string | null = null;
-  if (!sendsOn() || adapter.session(account) !== session) next = 'cancelled';
+  if (!sendsOn() || adapter.session(account) !== session ||
+      !await transaction(org, (tx) => mayDispatch(tx, r))) next = 'cancelled';
   else {
     try {
       if (r.kind === 'friend') {
@@ -429,5 +439,9 @@ export async function staffReplyAvailable(org: string, runId: string, text: stri
   const reply = staffAnswer(row.content);
   if (reply?.id !== row.id || reply.text !== row.answer) return false;
   const { checkAssistantEvidence } = await import('./catalog/service.js');
-  return checkAssistantEvidence(org, row.assistantId, row.revisionId);
+  const current = await prisma.chatbotAssistant.findFirst({
+    where: { id: row.assistantId, orgId: org, archived: false, publishedRevisionId: row.revisionId },
+    select: { id: true },
+  });
+  return !!current && await checkAssistantEvidence(org, row.assistantId, row.revisionId);
 }

@@ -2,13 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'socket.io';
 import { registerZaloSocketHandlers } from '../../src/modules/zalo/zalo-socket.js';
 
-const { findAccount, resumeQr } = vi.hoisted(() => ({ findAccount: vi.fn(), resumeQr: vi.fn() }));
+const { findAccount, resumeQr, currentAuth } = vi.hoisted(() => ({
+  findAccount: vi.fn(), resumeQr: vi.fn(), currentAuth: vi.fn(),
+}));
 vi.mock('../../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: { resumeQr } }));
 vi.mock('../../src/shared/database/prisma-client.js', () => ({
-  prisma: { zaloAccount: { findUnique: findAccount } },
+  prisma: { zaloAccount: { findFirst: findAccount } },
 }));
 vi.mock('../../src/shared/realtime/socket-auth.js', () => ({
   getSocketAuth: () => ({ orgId: 'org-a', userId: 'owner-a', role: 'member' }),
+  getCurrentSocketAuth: currentAuth,
 }));
 vi.mock('../../src/shared/tenant/tenant-context.js', () => ({
   withTenant: (_orgId: string, run: () => unknown) => run(),
@@ -34,13 +37,17 @@ function connect() {
   };
 }
 
-beforeEach(() => { findAccount.mockReset(); resumeQr.mockClear(); });
+beforeEach(() => {
+  findAccount.mockReset();
+  resumeQr.mockClear();
+  currentAuth.mockReset().mockResolvedValue({ orgId: 'org-a', userId: 'owner-a', role: 'member' });
+});
 
 describe('QR socket room subscription', () => {
   it('acknowledges after joining so the first QR event has a listener', async () => {
     findAccount.mockResolvedValue({ orgId: 'org-a', ownerUserId: 'owner-a' });
     const { socket, subscribe } = connect();
-    const ack = vi.fn(() => expect(socket.join).toHaveBeenCalledWith('account:nick'));
+    const ack = vi.fn(() => expect(socket.join).toHaveBeenCalledWith('org:org-a:qr:nick'));
     await subscribe(ack);
     expect(ack).toHaveBeenCalledExactlyOnceWith({ ok: true });
   });
@@ -60,11 +67,26 @@ describe('QR socket room subscription', () => {
   });
 
   it('rejects a subscription to an account from another organization', async () => {
-    findAccount.mockResolvedValue({ orgId: 'org-b' });
+    findAccount.mockResolvedValue(null);
     const { socket, subscribe } = connect();
     const ack = vi.fn();
     await subscribe(ack);
     expect(socket.join).not.toHaveBeenCalled();
+    expect(findAccount).toHaveBeenCalledWith({
+      where: { id: 'nick', orgId: 'org-a', archivedAt: null },
+      select: { ownerUserId: true },
+    });
+    expect(ack).toHaveBeenCalledExactlyOnceWith({ ok: false });
+  });
+
+  it('requires the current owner of the nick even for organization administrators', async () => {
+    currentAuth.mockResolvedValue({ orgId: 'org-a', userId: 'admin-a', role: 'admin' });
+    findAccount.mockResolvedValue({ ownerUserId: 'owner-a' });
+    const { socket, subscribe } = connect();
+    const ack = vi.fn();
+    await subscribe(ack, true);
+    expect(socket.join).not.toHaveBeenCalled();
+    expect(resumeQr).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledExactlyOnceWith({ ok: false });
   });
 
@@ -74,11 +96,12 @@ describe('QR socket room subscription', () => {
     const { socket, subscribe, unsubscribe } = connect();
     const ack = vi.fn();
     const pending = subscribe(ack);
+    await Promise.resolve();
     unsubscribe();
     finishLookup({ orgId: 'org-a', ownerUserId: 'owner-a' });
     await pending;
     expect(socket.join).not.toHaveBeenCalled();
-    expect(socket.leave).toHaveBeenCalledExactlyOnceWith('account:nick');
+    expect(socket.leave).toHaveBeenCalledExactlyOnceWith('org:org-a:qr:nick');
     expect(ack).toHaveBeenCalledExactlyOnceWith({ ok: false });
   });
 });

@@ -25,7 +25,9 @@ vi.mock('../../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (request: any) => { request.user = { id: 'seller', orgId: request.headers['test-org'] ?? 'org-a', role: 'member' }; },
 }));
 vi.mock('../../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: f.grant }));
-vi.mock('../../src/modules/contacts/contact-scope.js', () => ({ assertContactVisible: f.contactVisible, assertContactEditable: f.contactEditable }));
+vi.mock('../../src/modules/contacts/contact-scope.js', async (original) => ({
+  ...await original<typeof import('../../src/modules/contacts/contact-scope.js')>(), assertContactVisible: f.contactVisible,
+}));
 vi.mock('../../src/modules/zalo/zalo-scope.js', () => ({ getZaloScope: f.zaloScope, DISPLAYABLE_NICK_WHERE: {} }));
 vi.mock('../../src/modules/privacy/session-service.js', () => ({ resolveSession: f.unlock }));
 vi.mock('../../src/modules/chatbot/engine/quota.js', () => ({
@@ -91,6 +93,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await app.close();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 const ai = '/api/v1/ai';
@@ -98,7 +101,7 @@ const apply = '/api/v1/contacts/contact/apply-ai-suggestion';
 const handoff = { contactId: 'contact', targetUserId: 'peer', targetZaloAccountId: 'shared-nick' };
 const suggestion = { messageId: 'msg', acceptedFields: [{ field: 'occupation', value: 'Engineer' }] };
 
-it('requires Settings read and edit grants before resolving AI configuration or contacting a provider', async () => {
+it('requires AI grants before resolving configuration or contacting a provider', async () => {
   f.grant.mockResolvedValue(false);
   for (const path of ['providers', 'providers/openai/models', 'config', 'usage', 'assistant-config']) {
     expect((await app.inject({ url: `${ai}/${path}` })).statusCode).toBe(403);
@@ -110,8 +113,8 @@ it('requires Settings read and edit grants before resolving AI configuration or 
   expect(f.fetch).not.toHaveBeenCalled();
 });
 
-it('lets Inbox staff read AI status and usage without exposing administrative config', async () => {
-  f.grant.mockImplementation(async (_user, resource, action) => resource === 'conversation' && action === 'access');
+it('uses separate AI status and AI usage grants without exposing administrative config', async () => {
+  f.grant.mockImplementation(async (_user, resource, action) => ['ai', 'ai_usage'].includes(resource) && action === 'access');
   const config = await app.inject({ url: `${ai}/config` });
   expect(config.statusCode).toBe(200);
   expect(config.json()).toEqual({ provider: 'openai', model: 'gpt-4o', maxDaily: 50, enabled: true });
@@ -122,16 +125,14 @@ it('lets Inbox staff read AI status and usage without exposing administrative co
   expect((await app.inject({ url: `${ai}/assistant-config` })).statusCode).toBe(403);
   expect((await app.inject({ url: `${ai}/providers` })).statusCode).toBe(403);
   for (const headers of [{ 'x-zalocrm-mcp-credential': 'verified-fixture' }, { 'x-zalocrm-mcp-client': 'stdio' }]) {
-    for (const path of ['config', 'usage']) {
-      const result = await app.inject({ url: `${ai}/${path}`, headers });
-      expect(result.statusCode).toBe(403);
-      expect(result.json().code).toBe('RBAC_FORBIDDEN');
-    }
+    const result = await app.inject({ url: `${ai}/config`, headers });
+    expect(result.statusCode).toBe(403);
+    expect(result.json().code).toBe('RBAC_FORBIDDEN');
   }
 });
 
-it('keeps the administrative AI configuration available to Settings staff', async () => {
-  f.grant.mockImplementation(async (_user, resource, action) => resource === 'settings' && action === 'access');
+it('keeps the administrative AI configuration available with the AI edit grant', async () => {
+  f.grant.mockImplementation(async (_user, resource, action) => resource === 'ai' && action === 'edit');
   const response = await app.inject({ url: `${ai}/config` });
   expect(response.statusCode).toBe(200);
   expect(response.json()).toMatchObject({ aiAssistantPromptTemplate: 'Internal prompt', availableProviders: expect.any(Array) });
@@ -232,8 +233,8 @@ it('applies only a real AI suggestion for the contact, with edit access and unlo
   const run = (payload = suggestion) => app.inject({ method: 'PATCH', url: apply, payload });
   f.grant.mockResolvedValueOnce(false);
   expect((await run()).statusCode).toBe(403);
-  f.contactEditable.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
-  expect((await run()).statusCode).toBe(403);
+  f.prisma.contact.findFirst.mockResolvedValueOnce(null);
+  expect((await run()).statusCode).toBe(404);
   expect((await run({ ...suggestion, messageId: 'mismatched' })).statusCode).toBe(404);
   f.prisma.message.findFirst.mockResolvedValueOnce({ conversation: { ...conversation, contactId: 'another-contact' }, senderType: 'ai_assistant' });
   expect((await run()).statusCode).toBe(404);
@@ -242,7 +243,7 @@ it('applies only a real AI suggestion for the contact, with edit access and unlo
   expect((await run({ ...suggestion, acceptedFields: [{ field: 'occupation', value: 'Forged value' }] })).statusCode).toBe(400);
   expect(f.prisma.contact.update).not.toHaveBeenCalled();
   expect((await run()).json()).toEqual({ ok: true, applied: ['occupation'] });
-  expect(f.prisma.contact.update).toHaveBeenCalledWith({ where: { id: 'contact' }, data: { occupation: 'Engineer' } });
+  expect(f.prisma.contact.update).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'contact', orgId: 'org-a' }), data: { occupation: 'Engineer' } });
   expect(f.prisma.aiSuggestionApplied.create).toHaveBeenCalledTimes(1);
 });
 
@@ -284,17 +285,17 @@ it('rejects a concurrent provider/model update when a newer pair is saved during
 });
 
 it('refuses to carry a stored credential over to a new endpoint', async () => {
+  vi.stubEnv('AI_CUSTOM_PROVIDER_ORIGINS', 'https://new-provider.example.test');
   const update = (payload: object) => app.inject({ method: 'PUT', url: `${ai}/providers/openai`, payload });
   const refused = await update({ baseUrl: 'https://new-provider.example.test' });
   expect(refused.statusCode).toBe(400);
   expect(refused.json().code).toBe('AI_ENDPOINT_KEY_REQUIRED');
   expect(f.prisma.appSetting.upsert).not.toHaveBeenCalled();
-  const cleared = await update({ baseUrl: 'https://new-provider.example.test', apiKey: null });
+  expect((await update({ baseUrl: 'https://new-provider.example.test', apiKey: null })).json().code).toBe('AI_ENDPOINT_KEY_REQUIRED');
+  const cleared = await update({ baseUrl: null, apiKey: null });
   expect(cleared.statusCode).toBe(200);
   expect(f.prisma.appSetting.deleteMany).toHaveBeenCalledWith({ where: { orgId: 'org-a', settingKey: 'ai_openai_api_key' } });
-  expect(f.prisma.appSetting.upsert).toHaveBeenCalledWith(expect.objectContaining({
-    create: { orgId: 'org-a', settingKey: 'ai_openai_base_url', valuePlain: 'https://new-provider.example.test' },
-  }));
+  expect(f.prisma.appSetting.deleteMany).toHaveBeenCalledWith({ where: { orgId: 'org-a', settingKey: 'ai_openai_base_url' } });
   expect(f.fetch).not.toHaveBeenCalled();
 });
 

@@ -3,7 +3,7 @@ import { tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { decryptToken, encryptToken } from '../../integrations/_shared/token-encryption.util.js';
 import { validateConnectedEndpoint } from '../engine/connected-transport.js';
 import { check, field, found, revision, rows, sql, type Tx } from './db.js';
-import { manage, type Viewer } from './scope.js';
+import type { Viewer } from './scope.js';
 
 const prefix = 'org-';
 const table = sql`chatbot_mcp_connections c LEFT JOIN chatbot_mcp_secrets s
@@ -47,7 +47,7 @@ export async function connectionCredential(orgId: string, id: string, expected: 
   }
 }
 export async function saveOrganizationConnection(v: Viewer, body: Record<string, unknown>, id?: string) {
-  manage(v);
+  check(v.canManageMcp, 'Cần quyền chỉnh sửa kết nối MCP.', 403);
   await requireConnectionSchema();
   check(Object.keys(body).every(key => ['expectedRevision', 'name', 'url', 'secretRef', 'readOnlyTools', 'enabled'].includes(key)),
     'Thiết lập kết nối không được hỗ trợ.');
@@ -88,7 +88,7 @@ export async function saveOrganizationConnection(v: Viewer, body: Record<string,
 
 /** Credential values only enter through the signed-in CRM credential route. */
 export async function createConnectionSecret(v: Viewer, body: Record<string, unknown>) {
-  manage(v);
+  check(v.canManageMcp, 'Cần quyền chỉnh sửa kết nối MCP.', 403);
   await requireConnectionSchema();
   const url = endpoint(body.url);
   const token = field(body.token, 4096, true);
@@ -110,7 +110,7 @@ export async function createConnectionSecret(v: Viewer, body: Record<string, unk
   return { id, url };
 }
 export async function revokeConnectionSecret(v: Viewer, id: string) {
-  manage(v);
+  check(v.canManageMcp, 'Cần quyền chỉnh sửa kết nối MCP.', 403);
   await requireConnectionSchema();
   await tenantTransaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'chatbot-mcp-config/' + v.orgId},0))`;

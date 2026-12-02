@@ -9,7 +9,7 @@ services:
     env_file: ${ZALO_ENV_FILE:-.env.dev}
     environment:
       <<: *database
-      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-1d}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       APP_URL: ${APP_URL:-http://localhost:${APP_PORT:-3080}}
     build:

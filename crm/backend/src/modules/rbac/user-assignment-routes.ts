@@ -9,8 +9,16 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { seedDefaultPermissionGroups, migrateLegacyUsersToPermissionGroups } from './seed-default-groups.js';
 import { requireGrant } from './rbac-middleware.js';
-import { auditOrganizationAction, isOrganizationMcp } from '../mcp-auth/organization-actions.js';
-import { findAssignableGroup, mayDelegateGrants, mayManageEmployee } from './permission-delegation.js';
+import { isOrganizationMcp } from '../mcp-auth/organization-actions.js';
+import { mayManageEmployee } from './permission-delegation.js';
+import {
+  AdministrationError,
+  requireAssignablePermissionGroup,
+  requireManagedEmployee,
+  requireOrganizationAdmin,
+  setEmployeePermissionGroup,
+  withAdministration,
+} from './administration-policy.js';
 
 export async function registerUserAssignmentRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/rbac/users — list users với filter dept/group
@@ -128,117 +136,40 @@ export async function registerUserAssignmentRoutes(app: FastifyInstance): Promis
     return reply.send({ users: withOnboarding });
   });
 
-  // PATCH /api/v1/rbac/users/:id/permission-group — gán user vào permission group
-  app.patch('/api/v1/rbac/users/:id/permission-group', {
-    preHandler: [authMiddleware, requireGrant('user', 'edit')],
-  }, async (request, reply) => {
-    const user = (request as any).user;
+  app.patch('/api/v1/rbac/users/:id/permission-group', { preHandler: authMiddleware }, async (request) => {
     const { id } = request.params as { id: string };
-    const body = (request.body ?? {}) as { permissionGroupId?: string | null };
+    const groupId = (request.body as { permissionGroupId?: unknown } | null)?.permissionGroupId;
+    if (groupId !== null && (typeof groupId !== 'string' || !groupId.trim())) {
+      throw new AdministrationError(400, 'Cần truyền permissionGroupId hoặc null để gỡ nhóm', 'PERMISSION_GROUP_REQUIRED');
+    }
 
-    // Validate target user ∈ org
-    const target = await prisma.user.findFirst({
-      where: { id, orgId: user.orgId },
-      select: { id: true, role: true },
+    await withAdministration(request.user!, [id], async (tx, actor, [target]) => {
+      requireOrganizationAdmin(actor);
+      if (isOrganizationMcp(request) && !mayManageEmployee(actor, target)) {
+        throw new AdministrationError(403, 'Không có quyền quản trị nhân viên này', 'PERMISSION_DELEGATION_DENIED');
+      }
+      requireManagedEmployee(actor, target);
+      await requireAssignablePermissionGroup(tx, actor.orgId, groupId);
+      await setEmployeePermissionGroup(tx, actor, target, groupId);
     });
-    if (!target) return reply.status(404).send({ error: 'User không tồn tại' });
-
-    if (!mayManageEmployee(user, target) || target.id === user.id) {
-      return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
-    }
-    if (body.permissionGroupId !== null && typeof body.permissionGroupId !== 'string') {
-      return reply.code(400).send({ code: 'PERMISSION_GROUP_REQUIRED' });
-    }
-    if (body.permissionGroupId) {
-      const group = await findAssignableGroup(user, body.permissionGroupId);
-      if (!group) return reply.status(400).send({ error: 'Nhóm quyền không tồn tại' });
-      if (!await mayDelegateGrants(user, group.grants)) {
-        return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
-      }
-    }
-    await prisma.user.update({ where: { id, orgId: user.orgId }, data: { permissionGroupId: body.permissionGroupId || null } });
-    await auditOrganizationAction(user, 'user.assign_permission_group', 'user', id, { permissionGroupId: body.permissionGroupId || null });
-    return reply.send({ ok: true });
+    return { ok: true };
   });
 
-  // POST /api/v1/admin/rbac/seed-default-groups — admin endpoint seed 7 group
-  app.post('/api/v1/admin/rbac/seed-default-groups', {
-    preHandler: [authMiddleware, requireGrant('permission_group', 'create')],
-  }, async (request, reply) => {
-    const user = (request as any).user;
-    try {
-      const result = await seedDefaultPermissionGroups(user.orgId);
-      return reply.send({ ok: true, ...result });
-    } catch (e: any) {
-      return reply.status(500).send({ error: e.message });
-    }
+  app.post('/api/v1/admin/rbac/seed-default-groups', { preHandler: authMiddleware }, async (request) => {
+    const result = await withAdministration(request.user!, [], async (tx, actor) => {
+      requireOrganizationAdmin(actor);
+      return seedDefaultPermissionGroups(tx, actor);
+    });
+    return { ok: true, ...result };
   });
 
-  // POST /api/v1/admin/rbac/migrate-legacy-users — map legacy users.role → permission_group_id
-  app.post('/api/v1/admin/rbac/migrate-legacy-users', {
-    preHandler: [authMiddleware, requireGrant('user', 'edit')],
-  }, async (request, reply) => {
-    const user = (request as any).user;
-    try {
-      const result = await migrateLegacyUsersToPermissionGroups(user.orgId);
-      return reply.send({ ok: true, ...result });
-    } catch (e: any) {
-      return reply.status(500).send({ error: e.message });
-    }
-  });
-
-  // POST /api/v1/admin/rbac/create-test-users — tạo 6 test user (CEO/Manager/Sale Senior/Sale × 2/Marketing)
-  // Dùng cho D14-15 e2e test scenario "leader xem KH cấp dưới"
-  app.post('/api/v1/admin/rbac/create-test-users', {
-    preHandler: [authMiddleware, requireGrant('user', 'create')],
-  }, async (request, reply) => {
-    const user = (request as any).user;
-    try {
-      // Đảm bảo default groups đã seed
-      await seedDefaultPermissionGroups(user.orgId);
-
-      const groups = await prisma.permissionGroup.findMany({
-        where: { orgId: user.orgId, isSystem: true },
-        select: { id: true, name: true },
-      });
-      const grpByName = Object.fromEntries(groups.map((g) => [g.name, g.id]));
-
-      const testUsers = [
-        { email: 'test-ceo@rbac.local', fullName: 'TEST CEO Nguyễn Văn A', role: 'admin', group: 'CEO' },
-        { email: 'test-manager@rbac.local', fullName: 'TEST Trưởng phòng Trần B', role: 'admin', group: 'Trưởng phòng' },
-        { email: 'test-deputy@rbac.local', fullName: 'TEST Phó phòng Lê C', role: 'member', group: 'Trưởng phòng' },
-        { email: 'test-sale-sr@rbac.local', fullName: 'TEST Sale Senior Phạm D', role: 'member', group: 'Sale Senior' },
-        { email: 'test-sale-1@rbac.local', fullName: 'TEST Sale Nguyễn E', role: 'member', group: 'Sale' },
-        { email: 'test-sale-2@rbac.local', fullName: 'TEST Sale Hoàng F', role: 'member', group: 'Sale' },
-        { email: 'test-mkt@rbac.local', fullName: 'TEST Marketing Đỗ G', role: 'member', group: 'Marketing' },
-      ];
-
-      const { default: bcrypt } = await import('bcryptjs');
-      const defaultHash = await bcrypt.hash('Test@1234', 10);
-
-      const created: Array<{ id: string; email: string; group: string }> = [];
-      for (const tu of testUsers) {
-        const exists = await prisma.user.findUnique({ where: { email: tu.email }, select: { id: true } });
-        if (exists) continue;
-        const newUser = await prisma.user.create({
-          data: {
-            id: crypto.randomUUID(),
-            orgId: user.orgId,
-            email: tu.email,
-            passwordHash: defaultHash,
-            fullName: tu.fullName,
-            role: tu.role,
-            permissionGroupId: grpByName[tu.group] ?? null,
-            isActive: true,
-          },
-          select: { id: true, email: true },
-        });
-        created.push({ id: newUser.id, email: newUser.email ?? '', group: tu.group });
-      }
-
-      return reply.send({ ok: true, created, defaultPassword: 'Test@1234' });
-    } catch (e: any) {
-      return reply.status(500).send({ error: e.message });
-    }
+  app.post('/api/v1/admin/rbac/migrate-legacy-users', { preHandler: authMiddleware }, async (request) => {
+    const dryRun = (request.body as { dryRun?: unknown } | null)?.dryRun ?? true;
+    if (typeof dryRun !== 'boolean') throw new AdministrationError(400, 'dryRun phải là boolean');
+    const result = await withAdministration(request.user!, [], async (tx, actor) => {
+      requireOrganizationAdmin(actor);
+      return migrateLegacyUsersToPermissionGroups(tx, actor, dryRun);
+    });
+    return { ok: true, ...result };
   });
 }

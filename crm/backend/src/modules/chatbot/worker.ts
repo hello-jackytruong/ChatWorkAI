@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { withTenant, runSystemQuery } from '../../shared/tenant/tenant-context.js';
 import { logger } from '../../shared/utils/logger.js';
-import { contextFor, labelNames, accountPermission } from './channel-context.js';
+import { contextFor, labelNames, workerCanAct } from './channel-context.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { evaluatePolicy } from './policy.js';
 import { runIdleMinutes } from './engine/store.js';
@@ -73,7 +73,8 @@ async function claimBatch(org: string, account: string) {
     const thread = await readThread(tx, org, row.conv),
       bot = thread && (await loadBot(tx, org, thread.botId));
     const ctx = await contextFor(tx, org, account, row.conv);
-    if (!thread || !bot?.enabled || !ctx || ctx.deleted || ctx.archived || ctx.privacy === 'main') {
+    if (!thread || !bot?.enabled || !bot.assistantRevisionId || !ctx || ctx.deleted || ctx.archived || ctx.privacy === 'main' ||
+        !await workerCanAct(tx, org, bot.principalId, account, thread.override ?? bot.mode)) {
       await tx.$executeRaw`UPDATE chatbot_ingress SET covered=true WHERE org_id=${org} AND thread_id=${row.id} AND NOT covered`;
       await tx.$executeRaw`UPDATE chatbot_threads SET ready_at=NULL,claim=NULL,lease_until=NULL WHERE id=${row.id} AND org_id=${org}`;
       return;
@@ -182,7 +183,7 @@ export async function processNext(org: string, account: string, generate = runAs
       !context.deleted &&
       !context.archived &&
       context.privacy !== 'main' &&
-      (await accountPermission(scopedSql, org, bot.principalId, account, 'admin'))
+      await workerCanAct(scopedSql, org, bot.principalId, account, current.override ?? active.mode)
     );
   };
   const available = await recheck();
@@ -226,9 +227,11 @@ export async function processNext(org: string, account: string, generate = runAs
       return;
     }
     const active = await loadBot(tx, org, thread.botId);
+    const stillAllowed = active?.enabled && active.revision === bot.revision &&
+      active.assistantRevisionId === bot.assistantRevisionId &&
+      await workerCanAct(tx, org, active.principalId, account, current.override ?? active.mode);
     if (
-      active?.enabled &&
-      active.revision === bot.revision &&
+      stillAllowed &&
       result.decision === 'reply' &&
       result.text?.trim() &&
       available
@@ -241,8 +244,7 @@ export async function processNext(org: string, account: string, generate = runAs
         VALUES(${org},${thread.conversationId},${thread.id},${bot.id},${result.id},${account},${thread.epoch},${bot.revision},${result.text},${triggerIds}::text[]) ON CONFLICT(org_id,run_id,kind) DO NOTHING`;
     }
     if (
-      active?.enabled &&
-      active.revision === bot.revision &&
+      stillAllowed &&
       result.decision === 'needs_staff' &&
       available &&
       mode !== 'human'

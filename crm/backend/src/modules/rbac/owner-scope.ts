@@ -33,6 +33,7 @@ export async function getOwnerScope(args: {
   legacyRole: string;
   /** Resource for view_all grant check. Optional — skip nếu resource chưa có trong RBAC matrix. */
   resource?: Resource;
+  purpose?: 'read' | 'write';
 }): Promise<OwnerScope> {
   const { userId, orgId, legacyRole, resource } = args;
 
@@ -42,7 +43,7 @@ export async function getOwnerScope(args: {
   }
 
   // Check grant view_all qua permission group RBAC nếu resource cung cấp
-  if (resource) {
+  if (resource && args.purpose !== 'write') {
     const hasViewAll = await userHasGrant(userId, resource, 'view_all').catch(() => false);
     if (hasViewAll) {
       return { canViewAll: true, visibleUserIds: [] };
@@ -56,7 +57,7 @@ export async function getOwnerScope(args: {
       departmentMember: {
         select: {
           deptRole: true,
-          department: { select: { id: true, path: true } },
+          department: { select: { id: true, orgId: true, path: true, archivedAt: true } },
         },
       },
     },
@@ -64,12 +65,12 @@ export async function getOwnerScope(args: {
 
   const visible = new Set<string>([userId]);
   if (
-    me?.departmentMember &&
+    me?.departmentMember && me.departmentMember.department.orgId === orgId && !me.departmentMember.department.archivedAt &&
     (me.departmentMember.deptRole === 'leader' || me.departmentMember.deptRole === 'deputy')
   ) {
     const myPath = me.departmentMember.department.path;
     const subtreeDepts = await prisma.department.findMany({
-      where: { orgId, path: { startsWith: myPath } },
+      where: { orgId, archivedAt: null, path: { startsWith: myPath } },
       select: { id: true },
     });
     const subtreeDeptIds = subtreeDepts.map((d) => d.id);

@@ -9,7 +9,7 @@ export interface Db {
   $queryRaw<T = unknown>(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<T>;
   $executeRaw(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<number>;
 }
-// Raw SQL bypasses the Prisma model extension. Bind the tenant on its transaction connection.
+// Keep repository operations on the current tenant transaction when one is open.
 export const scopedSql: Db = {
   $queryRaw: <T>(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
     tenantTransaction((tx) => tx.$queryRaw<T>(query, ...values)),

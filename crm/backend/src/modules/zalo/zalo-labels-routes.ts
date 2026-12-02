@@ -13,6 +13,7 @@
  * Realtime: sync-now endpoint + periodic cron (every 60s for connected accounts).
  * Socket broadcast on change so UI auto-refresh.
  */
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
@@ -409,7 +410,7 @@ export async function syncLabelsForAccount(
         const { getIo } = await import('../../shared/event-buffer.js');
         const io = getIo();
         if (io) {
-          io.to(`org:${orgId}`).emit('friend:updated', {
+          await emitNickEvent(io, { orgId, accountId }, 'friend:updated', {
             friendId: f.id,
             contactId: f.contactId,
             zaloAccountId: accountId,

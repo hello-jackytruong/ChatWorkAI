@@ -16,7 +16,7 @@
  *   refresh(T1 lần 2, ngoài grace) ──▶ REUSE => revoke family F
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction, type TxClient } from '../../shared/database/prisma-client.js';
 import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
 import { config } from '../../config/index.js';
 import { auditSecurityCritical } from './security-audit.js';
@@ -32,6 +32,7 @@ export interface IssuedRefreshToken {
   token: string;
   familyId: string;
   expiresAt: Date;
+  tokenVersion: number;
 }
 
 export class RefreshReuseError extends Error {
@@ -56,134 +57,107 @@ function newOpaqueToken(): string {
   return randomBytes(32).toString('base64url');
 }
 
-/**
- * Cấp refresh token mới. familyId mới nếu không truyền (login mới); truyền lại
- * familyId khi rotate để giữ cùng chuỗi.
- */
-export async function issueRefreshToken(
-  userId: string,
-  meta: DeviceMeta = {},
-  familyId?: string,
-  expiresAtOverride?: Date,
+async function createRefreshToken(
+  tx: TxClient, userId: string, tokenVersion: number, meta: DeviceMeta, familyId: string, expiresAt: Date,
 ): Promise<IssuedRefreshToken> {
   const token = newOpaqueToken();
-  const fam = familyId ?? randomUUID();
-  // Grace path kế thừa hạn token gốc (không gia hạn) -> chống kéo dài lifetime.
-  const expiresAt = expiresAtOverride ?? new Date(Date.now() + config.refreshTokenTtlMs);
-
-  const rec = await runSystemQuery(() =>
-    prisma.refreshToken.create({
-      data: {
-        userId,
-        tokenHash: hashToken(token),
-        familyId: fam,
-        expiresAt,
-        createdIp: meta.ip ?? null,
-        userAgent: meta.userAgent ?? null,
-      },
-      select: { id: true },
-    }),
-  );
-
-  return { id: rec.id, token, familyId: fam, expiresAt };
+  const { id } = await tx.refreshToken.create({
+    data: {
+      userId, tokenHash: hashToken(token), tokenVersion, familyId, expiresAt,
+      createdIp: meta.ip ?? null, userAgent: meta.userAgent ?? null,
+    },
+    select: { id: true },
+  });
+  return { id, token, familyId, expiresAt, tokenVersion };
 }
 
-/** Thu hồi toàn bộ token còn sống của một family (reuse-detection / logout). */
-export async function revokeFamily(familyId: string): Promise<void> {
-  await runSystemQuery(() =>
-    prisma.refreshToken.updateMany({
-      where: { familyId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    }),
-  );
+async function lockAccount(tx: TxClient, userId: string) {
+  const [user] = await tx.$queryRaw<{ active: boolean; version: number }[]>`
+    SELECT is_active AS active, jwt_token_version AS version FROM users WHERE id = ${userId} FOR UPDATE
+  `;
+  return user;
 }
 
-/**
- * Logout: revoke family chứa rawToken. Im lặng nếu token không tồn tại (idempotent,
- * không lộ thông tin). Trả về true nếu tìm thấy + revoke.
- */
+export async function issueRefreshToken(
+  userId: string, meta: DeviceMeta = {}, expectedVersion?: number,
+): Promise<IssuedRefreshToken> {
+  return runSystemQuery(() => tenantTransaction(async tx => {
+    const user = await lockAccount(tx, userId);
+    if (!user?.active || (expectedVersion !== undefined && expectedVersion !== user.version)) {
+      throw new RefreshInvalidError();
+    }
+    const expiresAt = new Date(Date.now() + Math.min(config.refreshTokenTtlMs, config.refreshFamilyMaxMs));
+    return createRefreshToken(tx, userId, user.version, meta, randomUUID(), expiresAt);
+  }));
+}
+
+function revokeFamily(tx: TxClient, userId: string, familyId: string) {
+  return tx.refreshToken.updateMany({ where: { userId, familyId, revokedAt: null }, data: { revokedAt: new Date() } });
+}
+
 export async function logoutByToken(rawToken: string): Promise<{ userId: string } | null> {
-  const rec = await runSystemQuery(() =>
-    prisma.refreshToken.findUnique({
+  return runSystemQuery(() => tenantTransaction(async tx => {
+    const rec = await tx.refreshToken.findUnique({
       where: { tokenHash: hashToken(rawToken) },
       select: { familyId: true, userId: true },
-    }),
-  );
-  if (!rec) return null;
-  await revokeFamily(rec.familyId);
-  return { userId: rec.userId };
+    });
+    if (!rec || !await lockAccount(tx, rec.userId)) return null;
+    await revokeFamily(tx, rec.userId, rec.familyId);
+    return { userId: rec.userId };
+  }));
 }
 
-/**
- * Xoay refresh token. Trả về token mới (cùng family) + userId.
- * Throw RefreshReuseError (đã revoke family) hoặc RefreshInvalidError.
- */
 export async function rotateRefreshToken(
-  rawToken: string,
-  meta: DeviceMeta = {},
+  rawToken: string, meta: DeviceMeta = {},
 ): Promise<IssuedRefreshToken & { userId: string }> {
-  const rec = await runSystemQuery(() =>
-    prisma.refreshToken.findUnique({ where: { tokenHash: hashToken(rawToken) } }),
-  );
+  const tokenHash = hashToken(rawToken);
+  const identity = await runSystemQuery(() => prisma.refreshToken.findUnique({
+    where: { tokenHash }, select: { userId: true },
+  }));
+  if (!identity) throw new RefreshInvalidError();
 
-  if (!rec) {
-    throw new RefreshInvalidError();
-  }
+  const result = await runSystemQuery(() => tenantTransaction(async tx => {
+    const user = await lockAccount(tx, identity.userId);
+    const rec = await tx.refreshToken.findUnique({ where: { tokenHash } });
+    if (!user?.active || !rec || rec.userId !== identity.userId || rec.tokenVersion !== user.version) {
+      throw new RefreshInvalidError();
+    }
+    const { userId, familyId } = rec;
+    const now = Date.now();
+    const inGrace = rec.usedAt && config.refreshGraceMs > 0 &&
+      now - rec.usedAt.getTime() <= config.refreshGraceMs && rec.expiresAt.getTime() > now;
+    if (rec.revokedAt || (rec.usedAt && !inGrace)) {
+      await revokeFamily(tx, userId, familyId);
+      return { kind: 'reuse' as const, userId, familyId, reason: rec.revokedAt ? 'revoked_token_presented' : 'used_token_replayed' };
+    }
 
-  const reuse = async (reason: string): Promise<never> => {
-    await revokeFamily(rec.familyId);
+    if (rec.expiresAt.getTime() <= now) throw new RefreshInvalidError();
+    const oldest = await tx.refreshToken.findFirst({
+      where: { userId, familyId }, orderBy: { createdAt: 'asc' }, select: { createdAt: true },
+    });
+    const deadline = (oldest?.createdAt ?? rec.createdAt).getTime() + config.refreshFamilyMaxMs;
+    if (deadline <= now) {
+      await revokeFamily(tx, userId, familyId);
+      return { kind: 'expired' as const };
+    }
+    const expiresAt = new Date(Math.min(inGrace ? rec.expiresAt.getTime() : now + config.refreshTokenTtlMs, deadline));
+    const issued = await createRefreshToken(tx, userId, user.version, meta, familyId, expiresAt);
+    if (!inGrace) {
+      await tx.refreshToken.update({
+        where: { id: rec.id }, data: { usedAt: new Date(now), replacedById: issued.id },
+      });
+    }
+    return { kind: 'issued' as const, issued: { ...issued, userId } };
+  }));
+
+  // Report rejection only after the transaction commits the revocation.
+  if (result.kind === 'reuse') {
     await auditSecurityCritical({
-      action: 'refresh_reuse',
-      userId: rec.userId,
-      details: { familyId: rec.familyId, reason, ip: meta.ip ?? null },
+      action: 'refresh_reuse', userId: result.userId,
+      details: { familyId: result.familyId, reason: result.reason, ip: meta.ip ?? null },
     });
     throw new RefreshReuseError();
-  };
-
-  // 1. Token đã thu hồi -> trình lại = đánh cắp -> revoke family.
-  if (rec.revokedAt) {
-    return reuse('revoked_token_presented');
   }
-
-  // 2. Token đã xoay (usedAt) — CHECK TRƯỚC expiry: used+expired replay vẫn là
-  //    dấu hiệu đánh cắp, không được phân loại nhầm thành "invalid".
-  if (rec.usedAt) {
-    const sinceUsed = Date.now() - rec.usedAt.getTime();
-    if (sinceUsed <= config.refreshGraceMs && rec.expiresAt.getTime() > Date.now()) {
-      // Race đa tab benign: cấp token mới cùng family, KẾ THỪA hạn gốc (không
-      // gia hạn, không nhánh fresh-TTL né reuse-detection).
-      const issued = await issueRefreshToken(rec.userId, meta, rec.familyId, rec.expiresAt);
-      return { ...issued, userId: rec.userId };
-    }
-    return reuse('used_token_replayed');
-  }
-
-  // 3. Hết hạn tự nhiên (token chưa dùng) -> invalid (không phải đánh cắp).
-  if (rec.expiresAt.getTime() <= Date.now()) {
-    throw new RefreshInvalidError();
-  }
-
-  // 4. Tuổi thọ tuyệt đối family: rotate liên tục không vượt refreshFamilyMaxMs.
-  const oldest = await runSystemQuery(() =>
-    prisma.refreshToken.findFirst({
-      where: { familyId: rec.familyId },
-      orderBy: { createdAt: 'asc' },
-      select: { createdAt: true },
-    }),
-  );
-  if (oldest && Date.now() - oldest.createdAt.getTime() > config.refreshFamilyMaxMs) {
-    await revokeFamily(rec.familyId);
-    throw new RefreshInvalidError();
-  }
-
-  // 5. Đường bình thường: cấp token mới cùng family + đánh dấu token cũ đã dùng.
-  const issued = await issueRefreshToken(rec.userId, meta, rec.familyId);
-  await runSystemQuery(() =>
-    prisma.refreshToken.update({
-      where: { id: rec.id },
-      data: { usedAt: new Date(), replacedById: issued.id },
-    }),
-  );
-
-  return { ...issued, userId: rec.userId };
+  if (result.kind !== 'issued') throw new RefreshInvalidError();
+  return result.issued;
 }

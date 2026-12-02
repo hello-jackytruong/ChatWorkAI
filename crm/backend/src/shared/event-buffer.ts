@@ -7,6 +7,9 @@ import type { Server } from 'socket.io';
 import type { RedisClient } from './redis-client.js';
 import { logger } from './utils/logger.js';
 import { getRedis } from './redis-client.js';
+import { prisma } from './database/prisma-client.js';
+import { getTenantContext, withTenant } from './tenant/tenant-context.js';
+import { emitNickEvent } from './realtime/emit-scoped.js';
 
 interface TypingEntry {
   userId: string;
@@ -20,11 +23,12 @@ const TYPING_TTL_MS = 5_000;
 
 // In-memory fallback buffers
 const memTyping = new Map<string, Map<string, TypingEntry>>();
-const memReactions = new Map<string, { msgId: string; conversationId: string; reactions: Array<{ userId: string; userName: string; reaction: string; action: 'add' | 'remove' }> }>();
+const memReactions = new Map<string, { orgId: string; msgId: string; conversationId: string; reactions: Array<{ userId: string; userName: string; reaction: string; action: 'add' | 'remove' }> }>();
 
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let ioRef: Server | null = null;
 let redis: RedisClient | null = null;
+let flushing = false;
 
 const TYPING_KEY = (convId: string) => `eb:typing:${convId}`;
 const REACTION_KEY = (convId: string) => `eb:react:${convId}`;
@@ -52,7 +56,7 @@ async function start(io: Server): Promise<void> {
   ioRef = io;
   if (flushTimer) return;
   redis = await getRedis();
-  flushTimer = setInterval(() => flush(), FLUSH_INTERVAL_MS);
+  flushTimer = setInterval(() => { void flush(); }, FLUSH_INTERVAL_MS);
   logger.info('[event-buffer] Started (mode: %s)', redis ? 'redis' : 'in-memory');
 }
 
@@ -107,12 +111,14 @@ async function recordReaction(
   userId: string, userName: string,
   reaction: string, action: 'add' | 'remove' = 'add',
 ): Promise<void> {
+  const orgId = getTenantContext()?.orgId;
+  if (!orgId || orgId === '*') return;
   const entry = JSON.stringify({ userId, userName, reaction: normalizeReaction(reaction), action });
 
   if (redis) {
     try {
       const key = REACTION_KEY(conversationId);
-      await redis.hset(key, 'msgId', msgId);
+      await redis.hset(key, { msgId, orgId });
       await redis.rpush(`${key}:list`, entry);
       await redis.pexpire(key, FLUSH_INTERVAL_MS * 3);
       await redis.pexpire(`${key}:list`, FLUSH_INTERVAL_MS * 3);
@@ -122,40 +128,55 @@ async function recordReaction(
 
   let batch = memReactions.get(conversationId);
   if (!batch || batch.msgId !== msgId) {
-    batch = { msgId, conversationId, reactions: [] };
+    batch = { orgId, msgId, conversationId, reactions: [] };
     memReactions.set(conversationId, batch);
   }
   batch.reactions.push({ userId, userName, reaction, action });
 }
 
 async function flush(): Promise<void> {
-  if (!ioRef) return;
-
-  if (redis) {
-    await flushRedis();
-  } else {
-    flushMemory();
+  if (!ioRef || flushing) return;
+  flushing = true;
+  try {
+    if (redis) await flushRedis();
+    await flushMemory();
+  } catch (err) {
+    logger.warn('[event-buffer] Flush failed:', err);
+  } finally {
+    flushing = false;
   }
 }
 
-function flushMemory(): void {
+async function emitConversationEvent(orgId: string, conversationId: string, event: string, payload: Record<string, unknown>): Promise<void> {
+  if (!ioRef || !orgId || orgId === '*') return;
+  const conversation = await withTenant(orgId, () => prisma.conversation.findFirst({
+    where: { id: conversationId, orgId },
+    select: { zaloAccountId: true },
+  }));
+  if (conversation) {
+    await emitNickEvent(ioRef, { orgId, accountId: conversation.zaloAccountId }, event, { ...payload, conversationId });
+  }
+}
+
+async function flushMemory(): Promise<void> {
   const now = Date.now();
   for (const [conversationId, typers] of memTyping) {
     const orgId = typers.values().next().value?.orgId;
     for (const [uid, entry] of typers) {
-      if (entry.expiresAt <= now) typers.delete(uid);
+      if (entry.expiresAt <= now || entry.orgId !== orgId) typers.delete(uid);
     }
-    if (orgId) ioRef!.to(`org:${orgId}`).emit('chat:typing', {
-      conversationId,
-      typers: Array.from(typers.values()).map(t => ({ userId: t.userId, userName: t.userName })),
-    });
     if (typers.size === 0) memTyping.delete(conversationId);
+    if (orgId) await emitConversationEvent(orgId, conversationId, 'chat:typing', {
+      typers: Array.from(typers.values()).map(({ userId, userName }) => ({ userId, userName })),
+    });
   }
 
-  for (const [, batch] of memReactions) {
+  // Clear the captured batches before awaiting sends. New reactions can arrive during a flush.
+  const batches = Array.from(memReactions.values());
+  memReactions.clear();
+  for (const batch of batches) {
     if (batch.reactions.length > 0) {
-      ioRef!.emit('chat:reactions', {
-        conversationId: batch.conversationId,
+      await emitConversationEvent(batch.orgId, batch.conversationId, 'chat:reactions', {
         msgId: batch.msgId,
         reactions: batch.reactions.map(reaction => ({
           ...reaction,
@@ -164,7 +185,6 @@ function flushMemory(): void {
       });
     }
   }
-  memReactions.clear();
 }
 
 async function flushRedis(): Promise<void> {
@@ -183,7 +203,7 @@ async function flushRedis(): Promise<void> {
       for (const [uid, raw] of Object.entries(entries)) {
         const entry = JSON.parse(raw as string) as TypingEntry;
         orgId ??= entry.orgId;
-        if (!entry.orgId || entry.expiresAt <= now) {
+        if (!entry.orgId || entry.orgId !== orgId || entry.expiresAt <= now) {
           await redis.hdel(key, uid);
         } else {
           active.push({ userId: entry.userId, userName: entry.userName });
@@ -191,7 +211,7 @@ async function flushRedis(): Promise<void> {
       }
 
       if (orgId) {
-        ioRef!.to(`org:${orgId}`).emit('chat:typing', { conversationId, typers: active });
+        await emitConversationEvent(orgId, conversationId, 'chat:typing', { typers: active });
       }
     }
 
@@ -204,24 +224,22 @@ async function flushRedis(): Promise<void> {
       processed.add(base);
 
       const conversationId = base.replace('eb:react:', '');
-      const msgId = await redis.hget(base, 'msgId');
+      const [msgId, orgId] = await redis.hmget(base, 'msgId', 'orgId');
       const listKey = `${base}:list`;
       const items = await redis.lrange(listKey, 0, -1);
 
-      if (msgId && items.length > 0) {
-        const reactions = items.map((i: string) => {
-        const parsed = JSON.parse(i) as { userId: string; userName: string; reaction: string; action: 'add' | 'remove' };
-        return { ...parsed, reaction: normalizeReaction(parsed.reaction) };
-      });
-        ioRef!.emit('chat:reactions', { conversationId, msgId, reactions });
-      }
-
       await redis.del(base, listKey);
+      if (orgId && msgId && items.length > 0) {
+        const reactions = items.map((i: string) => {
+          const parsed = JSON.parse(i) as { userId: string; userName: string; reaction: string; action: 'add' | 'remove' };
+          return { ...parsed, reaction: normalizeReaction(parsed.reaction) };
+        });
+        await emitConversationEvent(orgId, conversationId, 'chat:reactions', { msgId, reactions });
+      }
     }
   } catch (err) {
     logger.warn('[event-buffer] Redis flush error, falling back: %s', (err as Error).message);
     redis = null;
-    flushMemory();
   }
 }
 

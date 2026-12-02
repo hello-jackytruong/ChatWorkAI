@@ -206,6 +206,9 @@ api.interceptors.response.use(
     if (status === 401) {
       clearAuthAndRedirect();
     } else if (status === 403) {
+      if (error.response?.data?.code === 'RBAC_FORBIDDEN' && !url.endsWith('/profile')) {
+        window.dispatchEvent(new Event('crm:permissions-changed'));
+      }
       // RBAC enforce 2026-06-08 — backend từ chối quyền. Toast, KHÔNG redirect
       // (403 có thể đến từ 1 widget phụ, không nên giật cả trang).
       try {

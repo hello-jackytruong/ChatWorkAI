@@ -23,9 +23,11 @@ import {
   type SystemMessage,
 } from './list-system-messages.js';
 import { randomUUID } from 'node:crypto';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
 import { onPhoneUidResolved } from './list-event-handlers.js';
-import { assertContactEditable } from '../contacts/contact-scope.js';
+import { contactWriteWhere } from '../contacts/contact-scope.js';
+import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
 import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 
@@ -48,7 +50,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   app.get<{
     Params: { id: string };
     Querystring: { tab?: EntryStatusTab; page?: string; limit?: string; search?: string; sort?: string; dir?: string };
-  }>('/api/v1/customer-lists/:id/entries', async (request, reply) => {
+  }>('/api/v1/customer-lists/:id/entries', { preHandler: requireGrant('customer_list', 'access') }, async (request, reply) => {
     const user = request.user!;
     const { id } = request.params;
     const { tab = 'all', page = '1', limit = '50', search = '', sort = 'rowIndex', dir = 'desc' } = request.query;
@@ -229,89 +231,81 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
     const { id } = request.params;
     const { entryIds, action } = request.body ?? { entryIds: [], action: 'skip' };
 
-    if (!Array.isArray(entryIds) || entryIds.length === 0 || entryIds.length > 100) {
+    if (!Array.isArray(entryIds) || !entryIds.length || entryIds.length > 100 ||
+        entryIds.some(entryId => typeof entryId !== 'string' || !entryId.trim())) {
       return reply.status(400).send({ error: 'entryIds_required' });
     }
+    if (!['skip', 'keep_both', 'delete', 'overwrite'].includes(action)) {
+      return reply.status(400).send({ error: 'invalid_action' });
+    }
 
-    const _ownerScope = await getOwnerScope({
-      userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list',
+    const ownerScope = await getOwnerScope({
+      userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write',
     });
-    const _lWhere: any = { id, orgId: user.orgId };
-    Object.assign(_lWhere, applyOwnerScope(_ownerScope));
-    const list = await prisma.customerList.findFirst({
-      where: _lWhere,
-      select: { id: true },
-    });
-    if (!list) return reply.status(404).send({ error: 'list_not_found' });
+    const ids = [...new Set(entryIds)];
+    const listWhere = { id, orgId: user.orgId, ...applyOwnerScope(ownerScope) };
+    const entryWhere = { id: { in: ids }, customerListId: id, customerList: listWhere };
+    const contactWhere = contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role });
 
     try {
-      let affected = 0;
-      switch (action) {
-        case 'skip':
-          affected = (await prisma.customerListEntry.updateMany({
-            where: { id: { in: entryIds }, customerListId: id },
-            data: { status: 'skipped' },
-          })).count;
-          const entries = await prisma.customerListEntry.findMany({
-            where: { id: { in: entryIds }, customerListId: id }, select: { id: true },
-          });
-          await Promise.all(entries.map((entry) =>
-            appendSystemMessage(entry.id, { type: 'SKIPPED_BY_SALE', text: 'Sale loại' })
-          ));
-          break;
-        case 'keep_both':
-          affected = (await prisma.customerListEntry.updateMany({
-            where: { id: { in: entryIds }, customerListId: id },
-            data: {
-              status: 'validated',
-              dupWithContactId: null,
-              dupInListWithEntryId: null,
-              dupWithListId: null,
-              dupWithListEntryId: null,
-            },
-          })).count;
-          break;
-        case 'delete':
-          affected = (await prisma.customerListEntry.deleteMany({
-            where: { id: { in: entryIds }, customerListId: id },
-          })).count;
-          break;
-        case 'overwrite': {
-          const entries = await prisma.customerListEntry.findMany({
-            where: { id: { in: entryIds }, customerListId: id, phoneValid: true, dupWithContactId: { not: null } },
+      const affected = await tenantTransaction(async tx => {
+        if (!await tx.customerList.findFirst({ where: listWhere, select: { id: true } })) {
+          throw Object.assign(new Error('list_not_found'), { statusCode: 404 });
+        }
+        if (await tx.customerListEntry.count({ where: entryWhere }) !== ids.length) {
+          throw Object.assign(new Error('entry_not_found'), { statusCode: 404 });
+        }
+
+        let count: number;
+        if (action === 'overwrite') {
+          const entries = await tx.customerListEntry.findMany({
+            where: { ...entryWhere, phoneValid: true, dupWithContactId: { not: null } },
             select: { nameRaw: true, phoneE164: true, dupWithContactId: true },
             orderBy: [{ rowIndex: 'asc' }, { id: 'asc' }],
           });
-          const applied = new Set<string>();
+          const updates = new Map<string, { normalized: string; name: string }>();
           for (const entry of entries) {
-            const target = entry.dupWithContactId;
             const normalized = entry.phoneE164?.replace(/\D/g, '');
             const name = entry.nameRaw?.trim();
-            if (!target || !normalized || !name || applied.has(target)) continue;
-            try {
-              await assertContactEditable({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: target });
-            } catch (err) {
-              if ([403, 404].includes((err as { statusCode?: number }).statusCode ?? 0)) continue;
-              throw err;
+            if (entry.dupWithContactId && normalized && name && !updates.has(entry.dupWithContactId)) {
+              updates.set(entry.dupWithContactId, { normalized, name });
             }
-            const update = await prisma.contact.updateMany({
-              where: { id: target, orgId: user.orgId, phoneNormalized: normalized },
+          }
+          for (const [target, { normalized, name }] of updates) {
+            const update = await tx.contact.updateMany({
+              where: { ...contactWhere, id: target, phoneNormalized: normalized },
               data: { fullName: name.slice(0, 160) },
             });
-            if (update.count) applied.add(target);
+            if (!update.count) throw Object.assign(new Error('CONTACT_EDIT_FORBIDDEN'), { statusCode: 403 });
           }
-          affected = applied.size;
-          break;
+          count = updates.size;
+        } else {
+          const result = action === 'delete'
+            ? await tx.customerListEntry.deleteMany({ where: entryWhere })
+            : await tx.customerListEntry.updateMany({
+              where: entryWhere,
+              data: action === 'skip' ? { status: 'skipped' } : {
+                status: 'validated', dupWithContactId: null, dupInListWithEntryId: null,
+                dupWithListId: null, dupWithListEntryId: null,
+              },
+            });
+          if (result.count !== ids.length) throw Object.assign(new Error('entry_not_found'), { statusCode: 404 });
+          count = result.count;
         }
-        default:
-          return reply.status(400).send({ error: 'invalid_action' });
+        await recomputeListCounters(id, tx);
+        return count;
+      });
+      if (action === 'skip') {
+        await Promise.all(ids.map(entryId =>
+          appendSystemMessage(entryId, { type: 'SKIPPED_BY_SALE', text: 'Sale loại' })
+        ));
       }
-
-      // Recompute list counters sau bulk action
-      await recomputeListCounters(id);
-
       return { ok: true, affected };
     } catch (err) {
+      if (err instanceof Error && 'statusCode' in err &&
+          (err.statusCode === 403 || err.statusCode === 404)) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
       logger.error({ err, id, action }, '[list-entries] bulk failed');
       return reply.status(500).send({ error: 'internal_error' });
     }
@@ -323,13 +317,14 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   app.patch<{
     Params: { id: string; entryId: string };
     Body: { phoneRaw?: string; nameRaw?: string | null; personalNote?: string | null };
-  }>('/api/v1/customer-lists/:id/entries/:entryId', async (request, reply) => {
+  }>('/api/v1/customer-lists/:id/entries/:entryId', { preHandler: requireGrant('customer_list', 'edit') }, async (request, reply) => {
     const user = request.user!;
     const { id, entryId } = request.params;
+    const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
     const { phoneRaw, nameRaw, personalNote } = request.body ?? {};
 
     const list = await prisma.customerList.findFirst({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, ...applyOwnerScope(scope) },
       select: { id: true, orgId: true },
     });
     if (!list) return reply.status(404).send({ error: 'list_not_found' });
@@ -433,9 +428,10 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   app.post<{
     Params: { id: string };
     Body: { rawText: string };
-  }>('/api/v1/customer-lists/:id/entries', async (request, reply) => {
+  }>('/api/v1/customer-lists/:id/entries', { preHandler: requireGrant('customer_list', 'edit') }, async (request, reply) => {
     const user = request.user!;
     const { id } = request.params;
+    const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
     const { rawText } = request.body ?? { rawText: '' };
 
     if (!rawText?.trim()) {
@@ -443,7 +439,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
     }
 
     const list = await prisma.customerList.findFirst({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, ...applyOwnerScope(scope) },
       select: { id: true, orgId: true },
     });
     if (!list) return reply.status(404).send({ error: 'list_not_found' });
@@ -602,11 +598,13 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   // ─── DELETE /customer-lists/:id/entries/:entryId ───
   app.delete<{ Params: { id: string; entryId: string } }>(
     '/api/v1/customer-lists/:id/entries/:entryId',
+    { preHandler: requireGrant('customer_list', 'delete') },
     async (request, reply) => {
       const user = request.user!;
       const { id, entryId } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
       const list = await prisma.customerList.findFirst({
-        where: { id, orgId: user.orgId },
+        where: { id, orgId: user.orgId, ...applyOwnerScope(scope) },
         select: { id: true },
       });
       if (!list) return reply.status(404).send({ error: 'list_not_found' });
@@ -629,25 +627,27 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   // Browser matches feed the existing organization-wide event. An MCP lookup updates its selected entry.
   app.post<{ Params: { id: string; entryId: string }; Body: { zaloAccountId?: string } }>(
     '/api/v1/customer-lists/:id/entries/:entryId/find-zalo',
+    { preHandler: requireGrant('customer_list', 'edit') },
     async (request, reply) => {
       const user = request.user!;
       const { id, entryId } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
       const { zaloAccountId } = request.body ?? {};
       if (typeof zaloAccountId !== 'string' || !zaloAccountId) {
         return reply.status(400).send({ error: 'zaloAccountId required' });
       }
 
       const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
-      const customerList = viaMcp
-        ? { orgId: user.orgId, archivedAt: null, ...applyOwnerScope(await getOwnerScope({
-          userId: user.id, orgId: user.orgId, legacyRole: user.role,
-        })) }
-        : { orgId: user.orgId };
+      const customerList = {
+        orgId: user.orgId,
+        ...(viaMcp ? { archivedAt: null } : {}),
+        ...applyOwnerScope(scope),
+      };
       const entryWhere = { id: entryId, customerListId: id, customerList };
       const entry = await prisma.customerListEntry.findFirst({
         where: entryWhere,
         select: {
-          phoneE164: true, phoneValid: true, status: true, updatedAt: true, hasZalo: true, resolvedByNickId: true,
+          id: true, phoneRaw: true, phoneE164: true, phoneValid: true, status: true, updatedAt: true, hasZalo: true, resolvedByNickId: true,
         },
       });
       if (!entry) return reply.status(404).send({ error: 'entry_not_found' });
@@ -658,14 +658,15 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
         return reply.status(409).send({ error: 'entry_skipped', code: 'CUSTOMER_LIST_ENTRY_SKIPPED' });
       }
 
-      // Check quyền nick: nick phải thuộc org user (zaloOps.findUser tự verify connect)
       const nick = await prisma.zaloAccount.findFirst({
         where: { id: zaloAccountId, orgId: user.orgId, archivedAt: null },
-        select: { id: true },
+        select: { ownerUserId: true, privacyMode: true },
       });
-      const canReadNick = nick && await checkZaloAccess({ userId: user.id, orgId: user.orgId, role: user.role,
-        zaloAccountId, minPermission: 'read' }) === 'ok';
-      if (!canReadNick) return reply.status(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
+      if (!nick || await checkZaloAccess({
+        userId: user.id, orgId: user.orgId, role: user.role, zaloAccountId, minPermission: 'read',
+      }) !== 'ok' || !canSeeConversationContent({ zaloAccount: nick }, await buildPrivacyContext(request))) {
+        return reply.code(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
+      }
 
       const phone = entry.phoneE164.replace(/[^\d]/g, ''); // "84xxx"
       try {
@@ -743,12 +744,14 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   // nào không có data → frontend skip render (LeadDetailPanel v-if).
   app.get<{ Params: { entryId: string } }>(
     '/api/v1/customer-list-entries/:entryId/lead-detail',
+    { preHandler: requireGrant('customer_list', 'access') },
     async (request, reply) => {
       const user = request.user!;
       const { entryId } = request.params;
       try {
-        const entry = await prisma.customerListEntry.findUnique({
-          where: { id: entryId },
+        const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list' });
+        const entry = await prisma.customerListEntry.findFirst({
+          where: { id: entryId, customerList: { orgId: user.orgId, ...applyOwnerScope(scope) } },
           include: { customerList: { select: { id: true, orgId: true, name: true, integrationKey: true, sourceType: true } } },
         });
         if (!entry || entry.customerList.orgId !== user.orgId) {
@@ -763,13 +766,12 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
 
         const webhookLog = externalLeadId
           ? await prisma.webhookLog.findUnique({
-              where: { externalLeadId },
+              where: { externalLeadId, orgId: user.orgId },
               select: {
                 id: true,
                 source: true,
                 status: true,
                 attempts: true,
-                signature: true,
                 processingSteps: true,
                 createdAt: true,
                 processedAt: true,

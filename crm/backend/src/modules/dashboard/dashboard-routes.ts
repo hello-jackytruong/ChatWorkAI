@@ -54,7 +54,7 @@ function weekAgoDate(from: Date) {
  *   - apptFilter:    { ...orgId, contactId IN scope } cho Appointment
  */
 async function buildDashboardScope(request: FastifyRequest) {
-  const scope = await resolveReportScope(request.user!);
+  const scope = await resolveReportScope(request);
   return {
     convFilter: { zaloAccountId: idFilter(scope.accountIds) },
     contactFilter: { id: idFilter(scope.contactIds) },
@@ -112,7 +112,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       const query = request.query as QueryParams;
       const period = reportPeriod(query);
       if (!period) return reply.code(400).send(invalidReportPeriod);
-      const scope = await resolveReportScope(request.user!);
+      const scope = await resolveReportScope(request);
       const rows = await messageReportRows(orgId, scope, period);
       return { data: rows.map(({ date, sent, received }) => ({ date, sent, received })), ...periodMetadata(period) };
     } catch (err) {

@@ -19,6 +19,10 @@ const fixture = vi.hoisted(() => {
     updateGroup: vi.fn(async () => ({ id: 'staff-group' })),
     updateUser: vi.fn(async () => ({ id: 'staff' })),
     data: {
+      $queryRaw: vi.fn(async (parts: TemplateStringsArray, orgId: string, ids?: { values: string[] }) =>
+        parts.join('').includes('FROM users')
+          ? users.filter(user => user.orgId === orgId && ids?.values.includes(user.id)).map(user => ({ ...user, isActive: true }))
+          : [{ id: orgId }]),
       user: {
         findFirst: vi.fn(async ({ where }) => users.find((u) => u.id === where.id && u.orgId === where.orgId)),
         findMany: vi.fn(async ({ where }) => users.filter((u) => u.orgId === where.orgId)
@@ -35,7 +39,10 @@ const fixture = vi.hoisted(() => {
   };
 });
 
-vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: fixture.data }));
+vi.mock('../src/shared/database/prisma-client.js', () => ({
+  prisma: fixture.data,
+  tenantTransaction: (callback: (tx: typeof fixture.data) => unknown) => callback(fixture.data),
+}));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({ authMiddleware: async (request: any) => { request.user = fixture.current; } }));
 vi.mock('../src/modules/rbac/rbac-middleware.js', () => ({
   requireGrant: (resource: string, action: string) => async (_req: any, reply: any) => {
@@ -67,7 +74,7 @@ function build() {
   return app;
 }
 
-it('blocks delegation above the caller grants and editing their own permission group', async () => {
+it('limits employee group assignment and permission group editing to organization admins', async () => {
   fixture.grants.add('permission_group:edit');
   fixture.grants.add('user:edit');
   const app = build();
@@ -77,8 +84,7 @@ it('blocks delegation above the caller grants and editing their own permission g
   });
   expect((await put('custom', 'ceo')).statusCode).toBe(403);
   expect((await put('staff', 'ceo')).statusCode).toBe(403);
-  expect((await put('outside', 'staff-group')).statusCode).toBe(404);
-  expect((await put('staff', 'staff-group')).statusCode).toBe(200);
+  expect((await put('staff', 'staff-group')).statusCode).toBe(403);
   const change = (id: string) => app.inject({
     method: 'PATCH', url: '/api/v1/permission-groups/' + id,
     headers: mcp, payload: { grants: { audit_log: { access: true } } },
@@ -87,6 +93,8 @@ it('blocks delegation above the caller grants and editing their own permission g
   expect((await change('staff-group')).statusCode).toBe(403);
   expect(fixture.updateGroup).not.toHaveBeenCalled();
   fixture.current = fixture.owner;
+  expect((await put('outside', 'staff-group')).statusCode).toBe(404);
+  expect((await put('staff', 'staff-group')).statusCode).toBe(200);
   expect((await change('staff-group')).statusCode).toBe(200);
   await app.close();
 });

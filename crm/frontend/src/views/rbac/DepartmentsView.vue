@@ -5,7 +5,7 @@
         <h1 class="hero-title">Sơ đồ tổ chức</h1>
         <p class="hero-sub">Cây phòng ban Getfly model · Phòng cha quản lý mọi phòng con · Cùng cấp không quản lý nhau</p>
       </div>
-      <button class="btn-primary" @click="openCreate(null)">
+      <button v-if="canEditDepartments" class="btn-primary" @click="openCreate(null)">
         <span class="btn-icon">+</span> Thêm phòng ban
       </button>
     </header>
@@ -41,8 +41,8 @@
     <div v-else-if="store.departments.length === 0" class="empty-state">
       <div class="empty-icon">🌳</div>
       <h3>Chưa có phòng ban nào</h3>
-      <p>Tạo phòng đầu tiên — vd "Ban Giám Đốc" làm root, rồi thêm phòng con bên dưới.</p>
-      <button class="btn-primary" @click="openCreate(null)">+ Thêm phòng ban đầu tiên</button>
+      <p v-if="canEditDepartments">Tạo phòng đầu tiên — vd "Ban Giám Đốc" làm root, rồi thêm phòng con bên dưới.</p>
+      <button v-if="canEditDepartments" class="btn-primary" @click="openCreate(null)">+ Thêm phòng ban đầu tiên</button>
     </div>
 
     <!-- TREE VIEW (vertical 3-row cards in indented tree) -->
@@ -82,7 +82,7 @@
 
     <!-- Create modal -->
     <Transition name="modal-fade">
-      <div v-if="showCreate" class="modal-backdrop" @click.self="showCreate = false">
+      <div v-if="canEditDepartments && showCreate" class="modal-backdrop" @click.self="showCreate = false">
         <div class="modal-card crm-dialog-scroll">
           <header class="modal-head">
             <h3>{{ createParentId ? 'Thêm phòng ban con' : 'Thêm phòng ban gốc' }}</h3>
@@ -108,6 +108,8 @@
       :node="selectedNode"
       :parent-name="selectedParentName"
       :all-users="allUsers"
+      :current-user-id="auth.user?.id ?? ''"
+      :current-user-role="auth.user?.role ?? 'member'"
       @close="closePanel"
       @archived="onArchived"
     />
@@ -118,9 +120,12 @@
 import { ref, computed, onMounted, h, type Component, reactive, watch } from 'vue';
 import { useRbacStore, type DepartmentNode, type RbacUser } from '@/stores/rbac';
 import { api } from '@/api/index';
+import { useAuthStore } from '@/stores/auth';
 import DepartmentEditPanel from '@/components/rbac/DepartmentEditPanel.vue';
 
 const store = useRbacStore();
+const auth = useAuthStore();
+const canEditDepartments = computed(() => auth.isAdmin);
 const allUsers = ref<RbacUser[]>([]);
 const viewMode = ref<'tree' | 'org'>('org');
 const searchQ = ref('');
@@ -261,6 +266,7 @@ const createError = ref('');
 const nameInput = ref<HTMLInputElement | null>(null);
 
 function openCreate(parent: DepartmentNode | null) {
+  if (!canEditDepartments.value) return;
   createParentId.value = parent?.id ?? null;
   createParentName.value = parent?.name ?? '';
   newName.value = '';
@@ -269,6 +275,7 @@ function openCreate(parent: DepartmentNode | null) {
   setTimeout(() => nameInput.value?.focus(), 50);
 }
 async function submitCreate() {
+  if (!canEditDepartments.value) return;
   if (!newName.value.trim()) return;
   try {
     await store.createDepartment({ name: newName.value.trim(), parentId: createParentId.value });
@@ -308,16 +315,16 @@ const DeptTreeNode: Component = {
                 h('span', { class: 'dept-depth-tag' }, `Cấp ${node.depth + 1}`),
               ]),
               h('div', { class: 'dept-quick-actions' }, [
-                h('button', {
+                canEditDepartments.value ? h('button', {
                   class: 'btn-quick btn-quick-add',
                   title: 'Thêm phòng con',
                   onClick: (e: Event) => { e.stopPropagation(); emit('add-child', node); },
-                }, '+ Phòng con'),
+                }, '+ Phòng con') : null,
                 h('button', {
                   class: 'btn-quick btn-quick-edit',
                   title: 'Mở chi tiết',
                   onClick: (e: Event) => { e.stopPropagation(); emit('open-panel', node); },
-                }, '✎ Chi tiết'),
+                }, canEditDepartments.value ? '✎ Chi tiết' : 'Chi tiết'),
               ]),
             ]),
             // 3-row layout: Trưởng phòng / Phó phòng / Nhân viên
@@ -420,14 +427,14 @@ const OrgChartNode: Component = {
                 h('span', { class: 'dept-depth-tag' }, `Cấp ${node.depth + 1}`),
               ]),
               h('div', { class: 'dept-quick-actions' }, [
-                h('button', {
+                canEditDepartments.value ? h('button', {
                   class: 'btn-quick btn-quick-add',
                   onClick: (e: Event) => { e.stopPropagation(); emit('add-child', node); },
-                }, '+'),
+                }, '+') : null,
                 h('button', {
                   class: 'btn-quick btn-quick-edit',
                   onClick: (e: Event) => { e.stopPropagation(); emit('open-panel', node); },
-                }, '✎'),
+                }, canEditDepartments.value ? '✎' : 'Chi tiết'),
               ]),
             ]),
             h('div', { class: 'dept-rows' }, [

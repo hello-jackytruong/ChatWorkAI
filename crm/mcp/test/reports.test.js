@@ -90,8 +90,13 @@ test('HTTP and stdio expose the same scoped report groups and forward export aut
   const row = { date: '2026-01-02', sent: 4, received: 3, total: 7 };
   const fixture = { from: '2026-01-01', to: '2026-01-02', timezone: 'UTC', data: [row] };
   const crmUrl = await listen(createServer((req, res) => {
-    calls.push([req.url, req.headers.authorization, req.headers['x-zalocrm-mcp-credential']]);
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/v1/mcp/stdio/authorize') {
+      assert.equal(req.headers.authorization, 'Bearer fixture-stdio');
+      res.end(JSON.stringify({ credential: 'fixture-report-credential' }));
+      return;
+    }
+    calls.push([req.url, req.headers.authorization, req.headers['x-zalocrm-mcp-credential']]);
     if (req.url.startsWith('/api/v1/reports/export')) {
       res.statusCode = 403;
       res.end(JSON.stringify({ code: 'reports_member_forbidden' }));
@@ -129,7 +134,7 @@ test('HTTP and stdio expose the same scoped report groups and forward export aut
   assert.equal(denied.isError, true);
   assert.match(denied.content[0].text, /403.*reports_member_forbidden/);
   assert.deepEqual(calls, [
-    ['/api/v1/reports/messages?from=2026-01-01&to=2026-01-02', 'Bearer fixture-stdio', undefined],
+    ['/api/v1/reports/messages?from=2026-01-01&to=2026-01-02', 'McpStdio fixture-report-credential', undefined],
     ['/api/v1/reports/messages?from=2026-01-01&to=2026-01-02', undefined, 'delegated'],
     ['/api/v1/reports/export?type=messages&format=base64', undefined, 'delegated'],
   ]);

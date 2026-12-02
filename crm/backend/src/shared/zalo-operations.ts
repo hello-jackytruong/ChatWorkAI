@@ -14,6 +14,7 @@ import { zaloPool } from '../modules/zalo/zalo-pool.js';
 import { zaloRateLimiter } from '../modules/zalo/zalo-rate-limiter.js';
 import { logger } from './utils/logger.js';
 import { prisma } from './database/prisma-client.js';
+import { emitNickEvent } from './realtime/emit-scoped.js';
 
 // ── Error types ─────────────────────────────────────────────────────────────
 export class ZaloOpError extends Error {
@@ -49,7 +50,6 @@ interface ExecOptions {
   operation: string;           // human-readable name for logging
   io?: Server | null;          // Socket.IO server for event emission
   socketEvent?: string;        // event name to emit on success
-  socketRoom?: string;         // room to emit to (default: org-level)
   socketPayload?: any;         // data to emit (merged with result)
   suppressErrorLog?: (err: any) => boolean;
 }
@@ -197,10 +197,14 @@ async function exec<T>(opts: ExecOptions, fn: (api: any) => Promise<T>): Promise
         const payload = opts.socketPayload
           ? { accountId, ...opts.socketPayload, result }
           : { accountId, operation, result };
-        if (opts.socketRoom) {
-          opts.io.to(opts.socketRoom).emit(opts.socketEvent, payload);
-        } else {
-          opts.io.emit(opts.socketEvent, payload);
+        try {
+          const orgId = instance.orgId ?? (await prisma.zaloAccount.findUnique({
+            where: { id: accountId },
+            select: { orgId: true },
+          }))?.orgId;
+          if (orgId) await emitNickEvent(opts.io, { orgId, accountId }, opts.socketEvent, payload);
+        } catch (err) {
+          logger.warn(`[zalo-ops:${accountId}] Unable to scope ${opts.socketEvent}:`, err);
         }
       }
 

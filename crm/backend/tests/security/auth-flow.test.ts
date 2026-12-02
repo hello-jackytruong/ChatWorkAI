@@ -3,7 +3,7 @@
  *
  * Integration test luồng token trên DB test: login -> access(typ:access,15') +
  * refresh; /auth/refresh xoay; reuse -> 401; access token qua /profile; legacy
- * 7d token vẫn dùng được (4A).
+ * 7d token yêu cầu tạo lại phiên.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -85,7 +85,7 @@ describe('auth flow (Phase 2)', () => {
     await app.close();
   });
 
-  it('legacy 7d token (không typ) vẫn dùng được /profile (4A)', async () => {
+  it('legacy 7d token không có phiên phải đăng nhập lại', async () => {
     const app = await buildApp();
     const legacy = app.jwt.sign(
       { id: USER_ID, email: 'af-test@example.com', role: 'owner', orgId: ORG_ID, tv: 0 },
@@ -95,7 +95,7 @@ describe('auth flow (Phase 2)', () => {
       method: 'GET', url: '/api/v1/profile',
       headers: { authorization: `Bearer ${legacy}` },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(401);
     await app.close();
   });
 

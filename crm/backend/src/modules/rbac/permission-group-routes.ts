@@ -11,10 +11,12 @@ import {
   updatePermissionGroup,
   archivePermissionGroup,
 } from './permission-group-service.js';
-import { RESOURCES, ACTIONS, RESOURCE_ACTIONS } from './permission-types.js';
+import { RESOURCES, ACTIONS, RESOURCE_ACTIONS, type GrantsJson } from './permission-types.js';
 import { requireGrant } from './rbac-middleware.js';
-import { auditOrganizationAction, runOrganizationAction } from '../mcp-auth/organization-actions.js';
-import { findAssignableGroup, mayDelegateGrants } from './permission-delegation.js';
+import { runOrganizationAction } from '../mcp-auth/organization-actions.js';
+import {
+  isOrganizationAdmin, requireOrganizationAdmin, withAdministration, writeAdministrationAudit,
+} from './administration-policy.js';
 
 export async function registerPermissionGroupRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/permission-groups — full tree
@@ -48,79 +50,78 @@ export async function registerPermissionGroupRoutes(app: FastifyInstance): Promi
     return reply.send({ group });
   });
 
-  // POST /api/v1/permission-groups
-  app.post('/api/v1/permission-groups', { preHandler: [authMiddleware, requireGrant('permission_group', 'create')] }, async (request, reply) => {
-    const user = (request as any).user;
-    if (!user) return reply.status(401).send({ error: 'unauthorized' });
+  app.post('/api/v1/permission-groups', { preHandler: authMiddleware }, async (request, reply) => {
+    if (!isOrganizationAdmin(request.user!.role)) return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
     const body = (request.body ?? {}) as {
       name?: string;
       parentId?: string | null;
       cloneFromId?: string;
-      grants?: any;
+      grants?: GrantsJson;
     };
-    const source = body.cloneFromId ? await findAssignableGroup(user, body.cloneFromId) : null;
-    if (body.cloneFromId && !source) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
-    const grants = source ? source.grants : body.grants;
-    if (!await mayDelegateGrants(user, grants)) return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
     return runOrganizationAction(request, reply, async () => {
-      try {
-        const group = await createPermissionGroup({
-          orgId: user.orgId, name: body.name ?? '', parentId: body.parentId ?? null, grants,
+      const group = await withAdministration(request.user!, [], async (tx, actor) => {
+        requireOrganizationAdmin(actor);
+        const created = await createPermissionGroup(tx, {
+          orgId: actor.orgId,
+          name: body.name ?? '',
+          parentId: body.parentId ?? null,
+          cloneFromId: body.cloneFromId,
+          grants: body.grants,
         });
-        await auditOrganizationAction(user, 'permission_group.create', 'permission_group', group.id);
-        return { ok: true, group };
-      } catch (e: any) {
-        return reply.status(400).send({ error: e.message });
-      }
+        await writeAdministrationAudit(tx, actor, 'permission_group.create', 'permission_group', created.id, {
+          before: null, after: { name: created.name, parentId: body.parentId ?? null, grants: created.grants },
+        });
+        return created;
+      });
+      return { ok: true, group };
     });
   });
 
-  // PATCH /api/v1/permission-groups/:id
-  app.patch('/api/v1/permission-groups/:id', { preHandler: [authMiddleware, requireGrant('permission_group', 'edit')] }, async (request, reply) => {
-    const user = (request as any).user;
-    if (!user) return reply.status(401).send({ error: 'unauthorized' });
+  app.patch('/api/v1/permission-groups/:id', { preHandler: authMiddleware }, async (request) => {
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as {
       name?: string;
       parentId?: string | null;
       displayOrder?: number;
-      grants?: any;
+      grants?: GrantsJson;
     };
-    const existing = await findAssignableGroup(user, id);
-    if (!existing) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
-    if (!await mayDelegateGrants(user, existing.grants, id) || !await mayDelegateGrants(user, body.grants, id)) {
-      return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
-    }
-    try {
-      const group = await updatePermissionGroup({
-        orgId: user.orgId,
+    const group = await withAdministration(request.user!, [], async (tx, actor) => {
+      requireOrganizationAdmin(actor);
+      const before = await tx.permissionGroup.findFirst({
+        where: { id, orgId: actor.orgId, archivedAt: null },
+        select: { name: true, parentId: true, displayOrder: true, grants: true },
+      });
+      const updated = await updatePermissionGroup(tx, {
+        orgId: actor.orgId,
         id,
         name: body.name,
         parentId: body.parentId,
         displayOrder: body.displayOrder,
         grants: body.grants,
       });
-      await auditOrganizationAction(user, 'permission_group.update', 'permission_group', id);
-      return reply.send({ ok: true, group });
-    } catch (e: any) {
-      return reply.status(400).send({ error: e.message });
-    }
+      await writeAdministrationAudit(tx, actor, 'permission_group.update', 'permission_group', id, {
+        before,
+        after: {
+          name: updated.name,
+          grants: updated.grants,
+          parentId: body.parentId === undefined ? before!.parentId : body.parentId,
+          displayOrder: body.displayOrder ?? before!.displayOrder,
+        },
+      });
+      return updated;
+    });
+    return { ok: true, group };
   });
 
-  // DELETE /api/v1/permission-groups/:id
-  app.delete('/api/v1/permission-groups/:id', { preHandler: [authMiddleware, requireGrant('permission_group', 'delete')] }, async (request, reply) => {
-    const user = (request as any).user;
-    if (!user) return reply.status(401).send({ error: 'unauthorized' });
+  app.delete('/api/v1/permission-groups/:id', { preHandler: authMiddleware }, async (request) => {
     const { id } = request.params as { id: string };
-    const existing = await findAssignableGroup(user, id);
-    if (!existing) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
-    if (!await mayDelegateGrants(user, existing.grants, id)) return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
-    try {
-      await archivePermissionGroup(user.orgId, id);
-      await auditOrganizationAction(user, 'permission_group.archive', 'permission_group', id);
-      return reply.send({ ok: true });
-    } catch (e: any) {
-      return reply.status(400).send({ error: e.message });
-    }
+    await withAdministration(request.user!, [], async (tx, actor) => {
+      requireOrganizationAdmin(actor);
+      await archivePermissionGroup(tx, actor.orgId, id);
+      await writeAdministrationAudit(tx, actor, 'permission_group.archive', 'permission_group', id, {
+        before: { archived: false }, after: { archived: true },
+      });
+    });
+    return { ok: true };
   });
 }

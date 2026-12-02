@@ -17,7 +17,7 @@ export async function runEvidenceAvailable(orgId: string, runId: string) {
     (await evidenceAvailable(row, false))
   );
 }
-const visible = (v: Viewer) => sql`r.org_id=${v.orgId} AND (r.kind='customer' OR r.principal_id=${v.userId}) AND (r.kind<>'draft_trial' OR ${v.manager})
+const visible = (v: Viewer) => sql`r.org_id=${v.orgId} AND (r.kind='customer' OR r.principal_id=${v.userId}) AND (r.kind<>'draft_trial' OR ${v.canManageBots})
   AND EXISTS(SELECT 1 FROM (SELECT r.account_id,r.org_id) d WHERE ${access(v)})
   AND (r.thread_id IS NULL OR EXISTS(SELECT 1 FROM conversations c WHERE c.org_id=r.org_id AND c.zalo_account_id=r.account_id
       AND c.id=r.thread_id AND c.deleted_at IS NULL AND NOT c.is_virtual))`;

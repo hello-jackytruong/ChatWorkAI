@@ -1,3 +1,4 @@
+import { signFixtureAccess } from './auth-session-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -64,8 +65,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
         }),
       );
     });
-    const call = (method: 'POST' | 'GET' | 'PUT', path: string, input?: object, user = admin) => {
-      const token = app.jwt.sign({ id: user, orgId: org, role: 'owner', typ: 'access' });
+    const call = async (method: 'POST' | 'GET' | 'PUT', path: string, input?: object, user = admin) => {
+      const token = await signFixtureAccess(app, db.pool, user, org);
       return app.inject({
         method,
         url: '/api/v1/chatbot' + path,
@@ -92,6 +93,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
       vi.stubEnv('REDIS_URL', '');
       await new Promise<void>((r) => provider.listen(0, '127.0.0.1', r));
       const addr = provider.address() as { port: number };
+      vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:' + addr.port);
       await db.pool.query('INSERT INTO organizations(id,name,updated_at) VALUES($1,$1,now())', [org]);
       await db.pool.query(
         "INSERT INTO users(id,org_id,password_hash,full_name,role,updated_at) VALUES($1,$3,'test','A','owner',now()),($2,$3,'test','B','owner',now())",
@@ -110,8 +112,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
         [msg, thread],
       );
       await db.pool.query(
-        "INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES($1,$3,'ai_openai_api_key','test',now()),($2,$3,'ai_openai_base_url',$4,now())",
-        [randomUUID(), randomUUID(), org, 'http://127.0.0.1:' + addr.port],
+        "INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES($1,$2,'ai_openai_api_key','test',now())",
+        [randomUUID(), org],
       );
       const payload = {
         name: 'Agent',

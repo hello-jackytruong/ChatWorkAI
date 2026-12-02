@@ -6,7 +6,6 @@
         <p class="hero-sub">Quản lý người dùng tổ chức · Phân phòng ban · Gán nhóm quyền · Vô hiệu hóa khi nghỉ việc</p>
       </div>
       <div class="hero-right" v-if="canCreateUser">
-        <!-- 2026-06-07 anh chốt: DUY NHẤT 1 kênh tạo user qua Zalo (bỏ "Tạo nhanh"). -->
         <button class="btn-primary" @click="openCreateWithZaloDialog" title="Tạo nhân viên gộp Zalo handshake — tự gửi tin login qua Zalo">
           <span class="btn-icon">＋</span> Thêm nhân viên
         </button>
@@ -15,7 +14,7 @@
 
     <CreateUserWithPassword
       v-if="authStore.canAccess('user', 'create') && route.query.create === 'password'"
-      @created="onCreatedWithZalo"
+      @created="reloadUsers"
     />
 
     <section class="stats-row" v-if="!loading && stats.total > 0">
@@ -148,7 +147,7 @@
             @click="openPanel(u)"
           >
             <td v-if="canBulk" class="cell-check" @click.stop>
-              <input type="checkbox" :checked="selectedIds.has(u.id)" @change="toggleOne(u.id)" />
+              <input v-if="canManageEmployee(u)" type="checkbox" :checked="selectedIds.has(u.id)" @change="toggleOne(u.id)" />
             </td>
             <td class="cell-num">{{ i + 1 }}</td>
             <td class="cell-name">
@@ -299,16 +298,19 @@
       :user="selectedUser"
       :current-user-id="currentUserId"
       :current-user-role="currentUserRole"
+      :can-edit-profile="authStore.canAccess('user', 'edit')"
       @close="closePanel"
       @changed="onChanged"
     />
 
     <!-- Phase user-create-with-zalo 2026-05-27 — create user gộp Zalo handshake -->
     <CreateUserWithZaloModal
+      v-if="canCreateUser"
       v-model:open="createWithZaloOpen"
       :departments="flatDepts"
       :permission-groups="flatGroups"
-      @created="onCreatedWithZalo"
+      :can-assign="authStore.isAdmin"
+      @created="reloadUsers"
     />
 
   </div>
@@ -318,6 +320,7 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import {
+  canManageRbacEmployee,
   useRbacStore,
   type RbacUser,
   type DepartmentNode,
@@ -367,18 +370,21 @@ const selectedUser = ref<RbacUser | null>(null);
 const currentUserId = computed(() => authStore.user?.id ?? '');
 const currentUserRole = computed(() => authStore.user?.role ?? 'member');
 
-// Phase user-create-with-zalo 2026-05-27 — DUY NHẤT 1 kênh tạo user (qua Zalo).
-// 2026-06-07 anh chốt: bỏ "Tạo nhanh" (POST /users) — credentials tổng hợp 1 text copy ở bước 3 modal.
-const canCreateUser = computed(() => ['owner', 'admin'].includes(currentUserRole.value));
+const canCreateUser = computed(() => authStore.canAccess('user', 'create'));
 
 // 2026-06-09 (anh chốt FN4) — chọn nhiều + gán phòng/nhóm hàng loạt (owner/admin).
-const canBulk = computed(() => ['owner', 'admin'].includes(currentUserRole.value));
+const canBulk = computed(() => authStore.isAdmin);
+function canManageEmployee(employee: RbacUser) {
+  return employee.id !== currentUserId.value &&
+    canManageRbacEmployee({ id: currentUserId.value, role: currentUserRole.value }, employee);
+}
 const selectedIds = ref<Set<string>>(new Set());
 const bulkDept = ref('__none__');   // __none__ = không đổi; '' = bỏ phòng ban
 const bulkGroup = ref('__none__');
 const bulkBusy = ref(false);
+const assignableUsers = computed(() => filteredUsers.value.filter(canManageEmployee));
 const allSelected = computed(() =>
-  filteredUsers.value.length > 0 && filteredUsers.value.every((u) => selectedIds.value.has(u.id)),
+  assignableUsers.value.length > 0 && assignableUsers.value.every((u) => selectedIds.value.has(u.id)),
 );
 function toggleOne(id: string) {
   const next = new Set(selectedIds.value);
@@ -387,7 +393,7 @@ function toggleOne(id: string) {
 }
 function toggleAll() {
   if (allSelected.value) { selectedIds.value = new Set(); }
-  else { selectedIds.value = new Set(filteredUsers.value.map((u) => u.id)); }
+  else { selectedIds.value = new Set(assignableUsers.value.map((u) => u.id)); }
 }
 function clearSelection() {
   selectedIds.value = new Set();
@@ -395,7 +401,7 @@ function clearSelection() {
   bulkGroup.value = '__none__';
 }
 async function applyBulk() {
-  if (selectedIds.value.size === 0) return;
+  if (!canBulk.value || selectedIds.value.size === 0) return;
   const payload: Record<string, unknown> = { userIds: [...selectedIds.value] };
   if (bulkDept.value !== '__none__') payload.departmentId = bulkDept.value || null;
   if (bulkGroup.value !== '__none__') payload.permissionGroupId = bulkGroup.value || null;
@@ -413,16 +419,16 @@ async function applyBulk() {
   }
 }
 const createWithZaloOpen = ref(false);
-function openCreateWithZaloDialog() { createWithZaloOpen.value = true; }
-async function onCreatedWithZalo() {
+function openCreateWithZaloDialog() { if (canCreateUser.value) createWithZaloOpen.value = true; }
+async function reloadUsers() {
   await store.loadUsers();
 }
 
 onMounted(async () => {
   await Promise.all([
     store.loadUsers(),
-    store.loadDepartments(),
-    store.loadPermissionGroups(),
+    authStore.canAccess('department') ? store.loadDepartments() : (store.departments = []),
+    authStore.canAccess('permission_group') ? store.loadPermissionGroups() : (store.permissionGroups = []),
   ]);
 });
 

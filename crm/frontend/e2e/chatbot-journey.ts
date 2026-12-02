@@ -1,3 +1,4 @@
+import { signFixtureAccess } from '../../backend/tests/auth-session-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -144,7 +145,7 @@ async function main() {
   );
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   clean.push(() => app.close());
-  const token = app.jwt.sign({ id: owner, orgId: org, role: 'owner', typ: 'access' });
+  const token = await signFixtureAccess(app, db.pool, owner, org);
   async function request(method: string, url: string, body?: unknown) {
     const r = await app.inject({
       method,

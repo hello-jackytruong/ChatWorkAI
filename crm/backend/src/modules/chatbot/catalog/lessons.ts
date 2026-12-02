@@ -25,11 +25,10 @@ type Lesson = {
 const cols = sql`id,revision,kind,text,state,assistant_id AS "assistantId",account_id AS "accountId",thread_id AS "threadId",original_thread_id AS "originalThreadId",
   run_id AS "runId",draft_id AS "draftId",document_id AS "documentId",edited_by AS "editedBy",approved_by AS "approvedBy"`;
 export async function listLessons(v: Viewer, params: Input) {
-  manage(v);
   const agent = field(params.assistantId, 160);
   return {
     items:
-      await rows<Lesson>(sql`SELECT ${cols} FROM chatbot_lessons d WHERE ${documentAccess(v)} AND (${!agent} OR d.assistant_id=${agent} OR d.assistant_id IS NULL)
+      await rows<Lesson>(sql`SELECT ${cols} FROM chatbot_lessons d WHERE ${documentAccess(v)} AND (${v.manager} OR d.state='published') AND (${!agent} OR d.assistant_id=${agent} OR d.assistant_id IS NULL)
     ORDER BY d.id ${page(params)}`),
   };
 }

@@ -4,12 +4,13 @@ import type { FastifyRequest, FastifyInstance } from 'fastify';
 import { isChatbotMcpWritesEnabled } from '../../../config/features.js';
 import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { hasZaloAccess } from '../../zalo/zalo-access-middleware.js';
-import { assertContactVisible } from '../../contacts/contact-scope.js';
+import { assertContactEditable } from '../../contacts/contact-scope.js';
 import { userHasGrant } from '../../rbac/permission-group-service.js';
 import { check, found, sql } from '../catalog/db.js';
 import { viewer } from '../catalog/scope.js';
 import { mcpRequest } from '../mcp-confirmation.js';
 import { getAssistantRevision } from '../catalog/service.js';
+import { workerCanAct } from '../channel-context.js';
 import { loadBot, readThread, scopedSql } from '../store.js';
 
 import { authorizedRun, runEvidenceAvailable } from './history.js';
@@ -29,8 +30,9 @@ export async function approveOperation(
   opId: string,
   body: Record<string, unknown>,
 ) {
-  const v = await viewer(req),
+  const v = await viewer(req, ['chatbot_approval', 'access']),
     r = await authorizedRun(v, runId);
+  check(await userHasGrant(v.userId, 'chatbot_history', 'access'), 'Không có quyền xem lịch sử.', 403);
   check(body.confirm === true && typeof body.expected === 'object', 'Xác nhận riêng nội dung tác động này.');
   check(
     r.kind === 'customer' &&
@@ -79,17 +81,10 @@ export async function approveOperation(
       select: { contactId: true },
     }),
   );
-  check(
-    c.contactId &&
-      (await assertContactVisible({
-        orgId: v.orgId,
-        userId: v.userId,
-        legacyRole: actor.role,
-        contactId: c.contactId,
-      })),
-    'Không có quyền sửa khách hàng.',
-    403,
-  );
+  check(c.contactId, 'Không có quyền sửa khách hàng.', 403);
+  await assertContactEditable({
+    orgId: v.orgId, userId: v.userId, legacyRole: actor.role, contactId: c.contactId,
+  });
   const contact = c.contactId;
   const action = await tenantTransaction(async (tx) => {
     const thread = await readThread(tx, v.orgId, chat, true),
@@ -100,7 +95,8 @@ export async function approveOperation(
         thread.botId === botId &&
         bot.revision === r.botRevision &&
         bot.assistantId === r.assistantId &&
-        (thread.override ?? bot.mode) !== 'human' &&
+        (thread.override ?? bot.mode) === 'draft' &&
+        await workerCanAct(tx, v.orgId, bot.principalId, account, 'draft') &&
         (!thread.holdUntil || thread.holdUntil <= new Date()),
       'Bot hoặc hội thoại đã đổi.',
       409,
@@ -136,6 +132,9 @@ export async function approveOperation(
       'Công cụ không được phép.',
       403,
     );
+    if (op.tool === 'create_appointment') {
+      check(await userHasGrant(v.userId, 'appointment', 'create'), 'Không có quyền tạo lịch hẹn.', 403);
+    }
     await tx.$executeRaw`UPDATE chatbot_operations SET status='dispatching',approved_by=${v.userId} WHERE org_id=${v.orgId} AND id=${opId}`;
     return op;
   });
@@ -143,13 +142,29 @@ export async function approveOperation(
   try {
     const current = await readThread(scopedSql, v.orgId, chat);
     const currentBot = await loadBot(scopedSql, v.orgId, botId);
+    const stillAllowed = async () => {
+      try {
+        await viewer(req, ['chatbot_approval', 'access']);
+        const currentRole = await prisma.user.findFirstOrThrow({
+          where: { id: v.userId, orgId: v.orgId, isActive: true }, select: { role: true },
+        });
+        await assertContactEditable({ orgId: v.orgId, userId: v.userId, legacyRole: currentRole.role, contactId: contact });
+        return await userHasGrant(v.userId, 'chatbot_history', 'access') &&
+          (action.tool !== 'create_appointment' || await userHasGrant(v.userId, 'appointment', 'create')) &&
+          await hasZaloAccess({ userId: v.userId, orgId: v.orgId, role: currentRole.role, zaloAccountId: account, minPermission: 'chat' });
+      } catch {
+        return false;
+      }
+    };
     if (
       !isChatbotMcpWritesEnabled() ||
       !currentBot?.enabled ||
       currentBot.revision !== r.botRevision ||
       !current ||
       current.botId !== botId ||
-      (current.override ?? currentBot.mode) === 'human' ||
+      (current.override ?? currentBot.mode) !== 'draft' ||
+      !await workerCanAct(scopedSql, v.orgId, currentBot.principalId, account, 'draft') ||
+      !await stillAllowed() ||
       (current.holdUntil && current.holdUntil > new Date()) ||
       !(await runEvidenceAvailable(v.orgId, runId))
     )

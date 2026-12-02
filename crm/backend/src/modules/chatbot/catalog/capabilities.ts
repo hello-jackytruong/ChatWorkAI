@@ -61,7 +61,7 @@ export async function validateCapability(
   config: { provider: string; model: string; reasoning: string; toolAllowlist: string[] },
   pinned = false,
 ) {
-  const key = await resolveProviderApiKey(orgId, config.provider);
+  const { apiKey: key } = await resolveProviderConnection(orgId, config.provider);
   check(key, 'Chưa cấu hình API key cho nhà cung cấp.');
   // A published revision already verified membership in this tenant's provider model list.
   // Recheck credentials and the adapter's supported protocol without another network call during a turn.

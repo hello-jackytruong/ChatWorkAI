@@ -19,7 +19,7 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/zalo-accounts', async (request) => {
     const user = request.user!;
     const userId = (user as any).userId ?? user.id;
-    const scope = await getZaloScope(userId, user.orgId, user.role);
+    const scope = await getZaloScope(userId, user.orgId, user.role, 'management');
     // 2026-06-09: mặc định ẩn nick đã xóa mềm. ?includeArchived=true → admin xem lại để khôi phục.
     const includeArchived = (request.query as Record<string, string>)?.includeArchived === 'true';
 
@@ -190,11 +190,11 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
         select: { proxyUrl: true },
       });
       // Fire-and-forget — QR delivered via Socket.IO
-      zaloPool.loginQR(id, account?.proxyUrl ?? null).catch(() => {
+      zaloPool.loginQR(id, account?.proxyUrl ?? null, gate.orgId).catch(() => {
         // errors are emitted via socket; no need to crash here
       });
 
-      return { message: 'QR login initiated — subscribe to account:' + id + ' socket room' };
+      return { message: 'QR login initiated' };
     },
   );
 

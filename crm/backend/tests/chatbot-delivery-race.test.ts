@@ -16,6 +16,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('outbound delivery ownership
       INSERT INTO conversations(id,org_id,zalo_account_id,"threadType",external_thread_id) VALUES('conv','org','nick','user','customer');
       INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES('nick','org','zalo_personal','nick','nick');
       INSERT INTO chatbot_assistants(id,org_id,draft) VALUES('assistant','org','{}');
+      INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+        VALUES('initial-revision','org','assistant',1,'{"skillRevisionIds":[]}','sale');
+      UPDATE chatbot_assistants SET published_revision_id='initial-revision' WHERE id='assistant';
       INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,config,principal_id,enabled_at)
         VALUES('bot','org','assistant','Sales','auto',true,'{}','sale',now()-interval '1 hour');
       INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org','nick','bot');

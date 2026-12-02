@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router';
+import { allowedAssistantPages } from './chatbot-access';
 import { useAuthStore } from '@/stores/auth';
 import { useToast } from '@/composables/use-toast';
 // Open-core: extension route injection (empty in Community edition via @ee stub).
@@ -10,10 +11,16 @@ import { isExtension } from '@ee/edition';
 function chatbotPageProps(route: RouteLocationNormalized) {
   const query = Object.fromEntries(Object.entries(route.query).filter(([, value]) => typeof value === 'string'));
   const id = typeof route.params.id === 'string' && route.params.id ? route.params.id : undefined;
+  const auth = useAuthStore();
+  const resource = String(route.meta.resource);
   return {
     ...query,
     ...(id && { id }),
-    canManage: useAuthStore().canAccess('settings', 'edit'),
+    canManage: resource === 'chatbot_history' ? auth.canAccess('chatbot_approval') : auth.canAccess(resource, 'edit'),
+    canPublish: auth.canAccess('chatbot_publish'),
+    canCreate: auth.canAccess(resource, 'create'),
+    canDelete: auth.canAccess(resource, 'delete'),
+    canEnableAuto: auth.canAccess('chatbot_auto'),
   };
 }
 
@@ -63,16 +70,16 @@ const routes: RouteRecordRaw[] = [
     path: '/assistants',
     component: () => import('@/views/chatbot/AssistantWorkspace.vue'),
     meta: { requiresAuth: true },
-    redirect: () => useAuthStore().canAccess('settings','edit') ? '/assistants/profiles' : '/assistants/history',
+    name: 'Chatbot.Index',
     children: [
-      { path: 'profiles/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Assistants', component: () => import('@/views/chatbot/Assistants.vue'), props: chatbotPageProps },
-      { path: 'skills/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
-      { path: 'documents/:id?', name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
-      { path: 'lessons/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
-      { path: 'connections', name: 'Chatbot.Connections', meta: { resource: 'settings', action: 'edit' }, component: () => import('@/views/chatbot/McpCredentials.vue') },
-      { path: 'bots/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
-      { path: 'sessions/:id?', name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
-      { path: 'history', name: 'Chatbot.History', component: () => import('@/views/chatbot/History.vue'), props: chatbotPageProps },
+      { path: 'profiles/:id?', meta: { resource: 'chatbot_agent' }, name: 'Chatbot.Assistants', component: () => import('@/views/chatbot/Assistants.vue'), props: chatbotPageProps },
+      { path: 'skills/:id?', meta: { resource: 'chatbot_agent' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
+      { path: 'connections', name: 'Chatbot.Connections', meta: { resource: 'mcp', action: 'edit' }, component: () => import('@/views/chatbot/McpCredentials.vue') },
+      { path: 'documents/:id?', meta: { resource: 'chatbot_knowledge' }, name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
+      { path: 'lessons/:id?', meta: { resource: 'chatbot_knowledge' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
+      { path: 'bots/:id?', meta: { resource: 'chatbot' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
+      { path: 'sessions/:id?', meta: { resource: 'chatbot_agent' }, name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
+      { path: 'history', meta: { resource: 'chatbot_history' }, name: 'Chatbot.History', component: () => import('@/views/chatbot/History.vue'), props: chatbotPageProps },
     ],
   },
   {
@@ -102,7 +109,7 @@ const routes: RouteRecordRaw[] = [
     path: '/appointments',
     name: 'Appointments',
     component: () => import('@/views/AppointmentsView.vue'),
-    meta: { requiresAuth: true },
+    meta: { requiresAuth: true, resource: 'appointment' },
   },
   // ════════ Module Báo cáo — shell + 7 màn (2026-06-17) ════════
   {
@@ -178,7 +185,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'crm/templates',   name: 'Settings.Templates',   component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'templates' }, meta: { resource: 'settings' } },
       // Lead Pool routes → extension bundle (eeSettingsChildren).
       // M53 2026-05-30 — Trợ Lý AI Virtual Chat
-      { path: 'crm/ai-assistant',      name: 'Settings.AiAssistant',     component: () => import('@/views/settings/AiAssistantPage.vue'), meta: { resource: 'settings' } },
+      { path: 'crm/ai-assistant',      name: 'Settings.AiAssistant',     component: () => import('@/views/settings/AiAssistantPage.vue'), meta: { resource: 'ai', action: 'edit' } },
       // 🔌 Channels & Integrations
       { path: 'channels/zalo',             name: 'Settings.ZaloAccounts',    component: () => import('@/views/ZaloAccountsView.vue'), meta: { resource: 'zalo_account' } },
       // 2026-06-18 — Trần SDK dời sang Cài đặt (gate 'settings', KHÔNG 'zalo_account') → sale ko đổi được.
@@ -189,7 +196,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'channels/integrations',     name: 'Settings.Integrations',    component: () => import('@/views/IntegrationsView.vue'), meta: { resource: 'settings' } },
 
       // 🛠 Dev & API
-      { path: 'dev/api',           name: 'Settings.Api',          component: () => import('@/views/ApiSettingsView.vue'), meta: { resource: 'webhook' } },
+      { path: 'dev/api',           name: 'Settings.Api',          component: () => import('@/views/ApiSettingsView.vue'), meta: { anyGrant: [['webhook'], ['public_api'], ['public_api', 'create']] } },
       { path: 'dev/public-token',  name: 'Settings.PublicToken',  component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'public-token' }, meta: { resource: 'settings' } },
       { path: 'dev/feature-flags', name: 'Settings.FeatureFlags', component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'feature-flags' }, meta: { resource: 'settings' } },
       { path: 'dev/backup',        name: 'Settings.Backup',       component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'backup' }, meta: { resource: 'settings' } },
@@ -245,8 +252,8 @@ const routes: RouteRecordRaw[] = [
           // E1 — Quét nhóm & thành viên (group scan).
           { path: 'group-scan', name: 'CE.GroupScan', component: () => import('@/views/GroupScanView.vue'), meta: { requiresAuth: true } },
           // Tệp khách hàng (Customer Lists) — open-core, dùng được ở Community.
-          { path: 'lists', name: 'CE.Lists', component: () => import('@/views/marketing/ListsView.vue'), meta: { requiresAuth: true } },
-          { path: 'lists/:id', name: 'CE.ListDetail', component: () => import('@/views/marketing/ListDetailView.vue'), meta: { requiresAuth: true } },
+          { path: 'lists', name: 'CE.Lists', component: () => import('@/views/marketing/ListsView.vue'), meta: { requiresAuth: true, resource: 'customer_list' } },
+          { path: 'lists/:id', name: 'CE.ListDetail', component: () => import('@/views/marketing/ListDetailView.vue'), meta: { requiresAuth: true, resource: 'customer_list' } },
         ],
       } as RouteRecordRaw]
     : []),
@@ -326,6 +333,11 @@ router.beforeEach(async (to, _from, next) => {
       return next('/');
     }
 
+    if (to.name === 'Chatbot.Index') {
+      const first = allowedAssistantPages(authStore.canAccess)[0];
+      return next(first ? '/assistants/' + first.path : '/');
+    }
+
     // RBAC page-level guard 2026-06-08 — chặn theo nhóm quyền (grants).
     // Route khai báo meta.resource → user phải canAccess(resource, action) mới vào.
     // owner/admin = full (canAccess tự bypass). Default action = 'access'.
@@ -333,7 +345,9 @@ router.beforeEach(async (to, _from, next) => {
     // Redesign Đợt 1: route có meta.managerOr=true → cho trưởng phòng (leader/deputy) vào dù
     // không có grant `resource` (vd Lead Pool: leader xem tab Báo cáo đội/Nhật ký). Tab tự ẩn theo quyền.
     const managerBypass = to.meta.managerOr === true && authStore.isManager;
-    if (required && !managerBypass && !authStore.canAccess(required, (to.meta.action as string) ?? 'access')) {
+    const anyGrant = to.meta.anyGrant as ReadonlyArray<readonly [string, string?]> | undefined;
+    if ((required && !managerBypass && !authStore.canAccess(required, (to.meta.action as string) ?? 'access')) ||
+        (anyGrant && !anyGrant.some(([resource, action]) => authStore.canAccess(resource, action)))) {
       try { useToast().error('Bạn không có quyền truy cập trang này'); } catch { /* toast chưa sẵn sàng */ }
       // Đến từ trang hợp lệ → giữ nguyên (next(false)); vào thẳng bằng URL → về Dashboard.
       if (_from?.name) { next(false); return; }

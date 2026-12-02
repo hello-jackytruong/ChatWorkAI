@@ -136,9 +136,9 @@ export async function changePassword(args: {
 
   const user = await prisma.user.findUnique({
     where: { id: args.userId },
-    select: { id: true, passwordHash: true, jwtTokenVersion: true, onboardingStepsCompleted: true },
+    select: { id: true, passwordHash: true, isActive: true, jwtTokenVersion: true, onboardingStepsCompleted: true },
   });
-  if (!user) {
+  if (!user?.isActive) {
     throw new OnboardingError(404, 'user_not_found', 'User không tồn tại');
   }
 
@@ -154,8 +154,8 @@ export async function changePassword(args: {
   const stepsJson = (user.onboardingStepsCompleted as Record<string, string> | null) ?? {};
   stepsJson.change_password = now.toISOString();
 
-  await prisma.user.update({
-    where: { id: args.userId },
+  const updated = await prisma.user.updateMany({
+    where: { id: args.userId, isActive: true, jwtTokenVersion: user.jwtTokenVersion },
     data: {
       passwordHash: newHash,
       passwordChangedAt: now,
@@ -164,6 +164,9 @@ export async function changePassword(args: {
     },
   });
 
+  if (updated.count !== 1) {
+    throw new OnboardingError(409, 'account_changed', 'Tài khoản vừa thay đổi. Vui lòng đăng nhập lại.');
+  }
   logger.info(`[onboarding] user=${args.userId} changed password, jwt revoked`);
   return { ok: true, requireRelogin: true };
 }

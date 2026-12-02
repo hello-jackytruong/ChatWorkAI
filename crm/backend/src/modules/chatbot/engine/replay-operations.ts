@@ -187,7 +187,9 @@ export function processReplayOperation(orgId: string) {
         SELECT id FROM user_privacy_sessions WHERE id=${job.privacySessionId} AND user_id=${job.principalId}
           AND revoked_at IS NULL AND expires_at>now()
           AND last_activity_at>=now()-make_interval(secs=>${IDLE_TIMEOUT_MS / 1000}::int)`) : [];
-      return actorViewer(orgId, job.principalId, !!session);
+      return job.revision === 'draft'
+        ? actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access'], ['chatbot', 'edit'])
+        : actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access']);
     };
     let runId: string | null = null;
     let result: unknown = null;
