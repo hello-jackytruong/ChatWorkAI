@@ -31,7 +31,7 @@ function assistantFields(body: Input) {
     mcpToolIds: remote == null ? null : [...new Set(remote as string[])],
   };
 }
-type AssistantFields = ReturnType<typeof assistantFields>;
+export type AssistantFields = ReturnType<typeof assistantFields>;
 async function validateResources(v: Viewer, id: string, draft: AssistantFields, tx?: Tx) {
   if (draft.documentIds?.length) {
     const allowed = await rows(sql`SELECT d.id FROM chatbot_documents d WHERE ${documentAccess(v)}
@@ -40,7 +40,7 @@ async function validateResources(v: Viewer, id: string, draft: AssistantFields, 
     check(allowed.length === draft.documentIds.length, 'Một số tài liệu nằm ngoài phạm vi truy cập hoặc thuộc trợ lý khác.');
   }
   if (draft.mcpToolIds?.length) {
-    const allowed = new Set(connectedToolOptions(v.orgId).connections.flatMap(c => c.tools.map(t => t.id)));
+    const allowed = new Set((await connectedToolOptions(v.orgId, tx)).connections.flatMap(c => c.tools.map(t => t.id)));
     check(draft.provider === 'openai' && draft.mcpToolIds.every(id => allowed.has(id)), 'Model hoặc tổ chức chưa hỗ trợ một công cụ MCP đã chọn.');
   }
 }
@@ -62,7 +62,7 @@ export async function assistantResourceOptions(v: Viewer, id: string | null) {
     LEFT JOIN zalo_accounts a ON a.org_id=d.org_id AND a.id=d.account_id
     WHERE ${documentAccess(v)} AND (d.assistant_id IS NULL OR d.assistant_id=${id})
     ORDER BY d.title,d.id`);
-  return { documents, connections: connectedToolOptions(org).connections };
+  return { documents, connections: (await connectedToolOptions(org)).connections };
 }
 type AssistantRow = {
   id: string;
@@ -222,6 +222,40 @@ export async function compileAssistant(org: string, id: string, revisionId?: str
       .join('\n\n'),
   };
 }
+export async function savedAssistantDraft(v: Viewer, id: string, expected: unknown, tx: Tx) {
+  const current = await assistant(v.orgId, id, tx, true);
+  revision(expected, current.revision);
+  check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
+  const draft = assistantFields(current.draft);
+  await validateResources(v, id, draft, tx);
+  await resolveSkills(v.orgId, draft.skillRevisionIds, tx);
+  return { draft, draftRevision: current.revision };
+}
+
+export async function compileAssistantDraft(org: string, id: string, draft: AssistantFields) {
+  const [skills] = await Promise.all([
+    resolveSkills(org, draft.skillRevisionIds),
+    validateCapability(org, draft, true),
+  ]);
+  return {
+    ...draft, id, revisionId: null,
+    instructions: [draft.role, draft.prompt, ...skills.map(skill => skill.name + '\n' + skill.instructions)]
+      .filter(Boolean).join('\n\n'),
+  };
+}
+
+export async function draftSkillsAvailable(org: string, id: string, draft: AssistantFields) {
+  try {
+    if ((await assistant(org, id)).archived) return false;
+    await resolveSkills(org, draft.skillRevisionIds);
+    return true;
+  } catch (error) {
+    const { CatalogError } = await import('./db.js');
+    if (error instanceof CatalogError) return false;
+    throw error;
+  }
+}
+
 export async function skills(org: string, params: Input, id?: string) {
   return {
     items: await rows<SkillRow>(sql`SELECT ${skillCols} ${skillJoin} WHERE s.org_id=${org}

@@ -11,8 +11,9 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
-import { getContactScope } from '../contacts/contact-scope.js';
+import { idFilter, resolveReportScope } from '../analytics/report-access.js';
+import { invalidReportPeriod, periodMetadata, reportPeriod, utcDay } from '../analytics/report-period.js';
+import { messageReportRows } from './report-routes.js';
 
 type QueryParams = Record<string, string>;
 
@@ -23,15 +24,25 @@ function todayRange() {
   const now = new Date();
   const vnOffset = 7 * 60 * 60 * 1000;
   const vnNow = new Date(now.getTime() + vnOffset);
-  const todayVN = new Date(vnNow.getFullYear(), vnNow.getMonth(), vnNow.getDate());
-  const today = new Date(todayVN.getTime() - vnOffset);
+  const today = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate()) - vnOffset);
   const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
   return { today, tomorrow };
 }
 
+function appointmentDateBoundary(value: string | undefined, end = false): Date | undefined {
+  if (value === undefined) return;
+  if (typeof value !== 'string') return new Date(NaN);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const day = utcDay(value);
+    if (!day) return new Date(NaN);
+    return new Date(day.getTime() + (end ? 86_400_000 : 0));
+  }
+  return new Date(value);
+}
+
 function weekAgoDate(from: Date) {
   const d = new Date(from);
-  d.setDate(d.getDate() - 7);
+  d.setUTCDate(d.getUTCDate() - 7);
   return d;
 }
 
@@ -43,24 +54,12 @@ function weekAgoDate(from: Date) {
  *   - apptFilter:    { ...orgId, contactId IN scope } cho Appointment
  */
 async function buildDashboardScope(request: FastifyRequest) {
-  const user = request.user!;
-  const [zScope, cScope] = await Promise.all([
-    getZaloScope(user.id, user.orgId, user.role),
-    getContactScope(user.id, user.orgId, user.role),
-  ]);
-  const convFilter: any = {};
-  if (!zScope.isOrgAdmin) {
-    convFilter.zaloAccountId = { in: zScope.accessibleIds };
-  }
-  const contactFilter: any = {};
-  if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
-    contactFilter.id = { in: cScope.accessibleContactIds };
-  }
-  const apptFilter: any = {};
-  if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
-    apptFilter.contactId = { in: cScope.accessibleContactIds };
-  }
-  return { convFilter, contactFilter, apptFilter, zScope, cScope };
+  const scope = await resolveReportScope(request.user!);
+  return {
+    convFilter: { zaloAccountId: idFilter(scope.accountIds) },
+    contactFilter: { id: idFilter(scope.contactIds) },
+    apptFilter: { contactId: idFilter(scope.contactIds) },
+  };
 }
 
 // ── Routes ────────────────────────────────────────────────────────────────────
@@ -97,6 +96,8 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
         appointmentsToday: aptsToday,
         newContactsThisWeek: newContacts,
         totalContacts,
+        timezone: 'Asia/Ho_Chi_Minh',
+        today: { start: today.toISOString(), end: tomorrow.toISOString() },
       };
     } catch (err) {
       logger.error('[dashboard] KPI error:', err);
@@ -109,47 +110,11 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
     try {
       const { orgId } = request.user!;
       const query = request.query as QueryParams;
-      const from =
-        query.from || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-      const to = query.to || new Date().toISOString().split('T')[0];
-      const { zScope } = await buildDashboardScope(request);
-
-      // Restrict raw SQL theo nick accessible (cast text[] để Postgres ANY())
-      const idArray = zScope.isOrgAdmin ? null : zScope.accessibleIds;
-      const rows = idArray
-        ? await prisma.$queryRaw<Array<{ date: Date; sent: bigint; received: bigint }>>`
-            SELECT
-              DATE(m.sent_at) AS date,
-              COUNT(*) FILTER (WHERE m.sender_type = 'self') AS sent,
-              COUNT(*) FILTER (WHERE m.sender_type = 'contact') AS received
-            FROM messages m
-            JOIN conversations c ON c.id = m.conversation_id
-            WHERE c.org_id = ${orgId}
-              AND c.zalo_account_id = ANY(${idArray}::text[])
-              AND m.sent_at >= ${from}::date
-              AND m.sent_at < (${to}::date + interval '1 day')
-            GROUP BY DATE(m.sent_at)
-            ORDER BY date ASC`
-        : await prisma.$queryRaw<Array<{ date: Date; sent: bigint; received: bigint }>>`
-            SELECT
-              DATE(m.sent_at) AS date,
-              COUNT(*) FILTER (WHERE m.sender_type = 'self') AS sent,
-              COUNT(*) FILTER (WHERE m.sender_type = 'contact') AS received
-            FROM messages m
-            JOIN conversations c ON c.id = m.conversation_id
-            WHERE c.org_id = ${orgId}
-              AND m.sent_at >= ${from}::date
-              AND m.sent_at < (${to}::date + interval '1 day')
-            GROUP BY DATE(m.sent_at)
-            ORDER BY date ASC`;
-
-      const data = rows.map((r) => ({
-        date: r.date instanceof Date ? r.date.toISOString().split('T')[0] : String(r.date),
-        sent: Number(r.sent),
-        received: Number(r.received),
-      }));
-
-      return { data };
+      const period = reportPeriod(query);
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const scope = await resolveReportScope(request.user!);
+      const rows = await messageReportRows(orgId, scope, period);
+      return { data: rows.map(({ date, sent, received }) => ({ date, sent, received })), ...periodMetadata(period) };
     } catch (err) {
       logger.error('[dashboard] Message volume error:', err);
       return reply.status(500).send({ error: 'Failed to fetch message volume' });
@@ -196,11 +161,16 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       const { orgId } = request.user!;
       const query = request.query as QueryParams;
       const { apptFilter } = await buildDashboardScope(request);
-      const where: Record<string, any> = { orgId, ...apptFilter };
-      if (query.from || query.to) {
-        where.appointmentDate = {};
-        if (query.from) where.appointmentDate.gte = new Date(query.from);
-        if (query.to) where.appointmentDate.lte = new Date(query.to);
+      const where = { orgId, ...apptFilter, appointmentDate: undefined as { gte?: Date; lte?: Date; lt?: Date } | undefined };
+      if (query.from !== undefined || query.to !== undefined) {
+        const dateOnly = typeof query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.to);
+        const gte = appointmentDateBoundary(query.from);
+        const end = appointmentDateBoundary(query.to, dateOnly);
+        if ((gte && !Number.isFinite(gte.getTime())) || (end && !Number.isFinite(end.getTime()))
+            || (gte && end && (gte > end || (dateOnly && +gte === +end) || end.getTime() - gte.getTime() > 366 * 86_400_000))) {
+          return reply.code(400).send(invalidReportPeriod);
+        }
+        where.appointmentDate = dateOnly ? { gte, lt: end } : { gte, lte: end };
       }
 
       const stats = await prisma.appointment.groupBy({
@@ -209,7 +179,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
         _count: true,
       });
 
-      return { data: stats.map((s) => ({ status: s.status, count: s._count })) };
+      return { data: stats.map((s) => ({ status: s.status, count: s._count })), from: query.from ?? null, to: query.to ?? null, timezone: 'UTC' };
     } catch (err) {
       logger.error('[dashboard] Appointments error:', err);
       return reply.status(500).send({ error: 'Failed to fetch appointment stats' });

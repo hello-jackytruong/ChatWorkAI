@@ -1,0 +1,51 @@
+export const crmManagementOperations = {
+  'crm:read': {
+    GET: [
+      '/contacts/stats', '/contacts/sources', '/contacts/pipeline', '/contacts/:id/cockpit', '/contacts/:id/teammates',
+      '/contacts/:id/friendships', '/contacts/:id/engagement-timeline', '/contacts/:id/appointments', '/contacts/by-zalo-uid/:id', '/contacts/duplicates',
+      '/contacts/parent-candidates', '/search', '/customers/:id/timeline', '/customers/:id/activity-log', '/timeline/export',
+      '/appointments/today', '/appointments/upcoming', '/appointments/:id', '/crm-tags', '/crm-tag-groups',
+      '/tags/zalo-accounts', '/zalo-accounts/:id/stickers/:id', '/zalo-accounts/:id/labels', '/zalo-accounts/labels-overview',
+      '/friends/:id/score-breakdown', '/leads/stuck',
+      '/conversations/counts', '/conversations/event-counts', '/conversations/sidebar-tags', '/contacts/:id/conversations',
+      '/account-folders', '/filter-presets',
+      '/media', '/media/uploaders', '/media/folders', '/media/tags', '/media/stats', '/media/favorites',
+      '/media/trash', '/media/suggest', '/media/:id/download',
+    ],
+    POST: ['/contacts/resolve-by-keys'],
+  },
+  'crm:write': {
+    POST: [
+      '/contacts', '/contacts/quick-create', '/contacts/:id/virtual-conversation',
+      '/contacts/duplicates/:id/merge', '/contacts/duplicates/:id/dismiss', '/contacts/:id/merge-into',
+      '/contacts/:id/link-parent', '/contacts/:id/unlink-parent', '/contacts/parent-candidates/:id/accept',
+      '/contacts/parent-candidates/:id/dismiss', '/friends/:id/promote-to-parent',
+      '/notes/:id/reactions', '/notes/:id/ai-parse', '/notes/:id/link-appointment',
+      '/zalo-accounts/:id/labels/sync', '/zalo-accounts/:id/labels/touch', '/zalo-accounts/:id/labels/assign-thread',
+      '/friends/:id/zalo-label', '/friends/:id/promote', '/leads/stuck/send-template',
+      '/conversations/:id/typing', '/conversations/:id/touch-profile', '/conversations/:id/send-block', '/conversations/:id/restore', '/chat/send-handoff',
+      '/account-folders', '/account-folders/reorder', '/account-folders/sync-by-owner',
+      '/filter-presets', '/filter-presets/:id/use',
+      '/media/upload', '/media/save-from-chat', '/media/save-from-chat-batch', '/media/:id/send', '/media/album/send',
+      '/media/folders', '/media/:id/favorite', '/media/:id/watermark', '/media/:id/restore',
+    ],
+    PATCH: [
+      '/notes/:id', '/friends/:id', '/zalo-accounts/:id/labels/:id', '/conversations/:id/tab', '/media/:id', '/media/bulk',
+    ],
+    PUT: ['/contacts/:id/tags', '/account-folders/:id', '/account-folders/:id/members', '/filter-presets/:id'],
+    DELETE: [
+      '/contacts/:id', '/notes/:id', '/appointments/:id', '/conversations/:id', '/conversations/:id/messages/:id',
+      '/account-folders/:id', '/filter-presets/:id', '/media/:id', '/media/:id/watermark',
+      '/media/:id/permanent', '/media/trash/empty',
+    ],
+  },
+  'crm:admin': {
+    GET: ['/appointments/settings', '/scoring/config', '/scoring/rules', '/scoring/stage-transitions',
+      '/scoring/stuck-thresholds', '/scoring/nba-templates'],
+    POST: ['/settings/statuses', '/settings/statuses/reorder', '/crm-tags', '/crm-tags/reorder', '/crm-tag-groups',
+      '/tags/merge', '/scoring/seed-defaults', '/scoring/recompute-all', '/leads/stuck/scan', '/friends/:id/evaluate-promote'],
+    PUT: ['/settings/statuses/:id', '/appointments/settings', '/scoring/config', '/scoring/rules/:id'],
+    PATCH: ['/tags/:id', '/crm-tags/:id', '/crm-tag-groups/:id'],
+    DELETE: ['/settings/statuses/:id', '/tags/:id', '/crm-tags/:id', '/crm-tag-groups/:id'],
+  },
+} as const;

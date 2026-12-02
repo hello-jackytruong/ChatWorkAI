@@ -45,10 +45,9 @@ export async function runSync(integration: Integration) {
       default:
         result = { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Unknown type: ${integration.type}` };
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.error(`[sync-engine] ${integration.type} sync failed:`, msg);
-    result = { direction: 'export', recordCount: 0, status: 'failed', errorMessage: msg };
+  } catch {
+    logger.warn('Integration connector failed');
+    result = { direction: 'export', recordCount: 0, status: 'failed' };
   }
 
   // Persist sync log
@@ -60,7 +59,7 @@ export async function runSync(integration: Integration) {
         direction: result.direction,
         recordCount: result.recordCount,
         status: result.status,
-        errorMessage: result.errorMessage ?? null,
+        errorMessage: result.status === 'success' ? null : 'CONNECTOR_SYNC_FAILURE',
       },
     });
 
@@ -69,8 +68,8 @@ export async function runSync(integration: Integration) {
       where: { id: integration.id },
       data: { lastSyncAt: new Date() },
     });
-  } catch (dbErr) {
-    logger.error(`[sync-engine] Failed to persist sync log:`, dbErr);
+  } catch {
+    logger.warn('Could not persist integration sync history');
     // Return result info even if log persistence failed
     return { ...result, integrationId: integration.id };
   }

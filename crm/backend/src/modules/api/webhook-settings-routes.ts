@@ -1,117 +1,109 @@
-/**
- * webhook-settings-routes.ts — Manage webhook URL/secret and public API key generation.
- * All routes require JWT auth and are scoped to user's org.
- */
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
-import { authMiddleware } from '../auth/auth-middleware.js';
-import { requireGrant } from '../rbac/rbac-middleware.js';
-import { logger } from '../../shared/utils/logger.js';
-import { emitWebhook } from './webhook-service.js';
 import crypto from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { validatePublicHttpsUrl } from '../../shared/utils/public-https-post.js';
+import { authMiddleware } from '../auth/auth-middleware.js';
+import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
+import { deliverWebhook } from './webhook-service.js';
+
+const prefix = '/api/v1/settings';
+const settingsPath = '/settings/dev/api';
 
 export async function webhookSettingsRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
-  // GET /api/v1/settings/webhook — retrieve current webhook config
-  app.get('/api/v1/settings/webhook', { preHandler: requireGrant('webhook', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-
-      const [urlSetting, secretSetting] = await Promise.all([
-        prisma.appSetting.findFirst({ where: { orgId, settingKey: 'webhook_url' } }),
-        prisma.appSetting.findFirst({ where: { orgId, settingKey: 'webhook_secret' } }),
-      ]);
-
-      return {
-        url: urlSetting?.valuePlain ?? null,
-        // Mask secret — show only last 4 chars
-        secret: secretSetting?.valuePlain
-          ? `${'*'.repeat(Math.max(0, secretSetting.valuePlain.length - 4))}${secretSetting.valuePlain.slice(-4)}`
-          : null,
-      };
-    } catch (err) {
-      logger.error('[webhook-settings] GET error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch webhook settings' });
-    }
+  app.get(prefix + '/webhook', { preHandler: requireGrant('webhook', 'access') }, async (request) => {
+    const { orgId } = request.user!;
+    const [url, secret] = await Promise.all([
+      findSetting(orgId, 'webhook_url'),
+      findSetting(orgId, 'webhook_secret'),
+    ]);
+    const metadata = { configured: Boolean(url?.valuePlain), secretConfigured: Boolean(secret?.valuePlain), updatedAt: url?.updatedAt ?? null };
+    return isOrganizationMcp(request) ? metadata : {
+      ...metadata,
+      url: url?.valuePlain ?? null,
+      secret: secret?.valuePlain ? '••••••••' : null,
+    };
   });
 
-  // PUT /api/v1/settings/webhook — save webhook URL and secret
-  app.put('/api/v1/settings/webhook', { preHandler: requireGrant('webhook', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-      const { url, secret } = request.body as { url?: string; secret?: string };
-
-      await Promise.all([
-        upsertSetting(orgId, 'webhook_url', url ?? ''),
-        secret !== undefined ? upsertSetting(orgId, 'webhook_secret', secret) : Promise.resolve(),
-      ]);
-
-      return { success: true };
-    } catch (err) {
-      logger.error('[webhook-settings] PUT error:', err);
-      return reply.status(500).send({ error: 'Failed to save webhook settings' });
+  app.put<{ Body: { url?: string; secret?: string } }>(prefix + '/webhook', { preHandler: requireGrant('webhook', 'edit') }, async (request, reply) => {
+    const actor = request.user!;
+    const { url, secret } = request.body ?? {};
+    if (isOrganizationMcp(request) && secret !== undefined) {
+      return reply.code(400).send({ code: 'USE_WEB_FOR_WEBHOOK_SECRET' });
     }
-  });
-
-  // POST /api/v1/settings/webhook/test — deliver a test event to configured URL
-  app.post('/api/v1/settings/webhook/test', { preHandler: requireGrant('webhook', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-
-      const config = await prisma.appSetting.findFirst({ where: { orgId, settingKey: 'webhook_url' } });
-      if (!config?.valuePlain) {
-        return reply.status(400).send({ error: 'No webhook URL configured' });
+    if (url !== undefined && (typeof url !== 'string' || url.length > 2048)) {
+      return reply.code(400).send({ code: 'INVALID_WEBHOOK_URL' });
+    }
+    if (url) {
+      try {
+        validatePublicHttpsUrl(url);
+      } catch {
+        return reply.code(400).send({ code: 'INVALID_WEBHOOK_URL' });
       }
-
-      await emitWebhook(orgId, 'webhook.test', { message: 'Test event from Zalo CRM', orgId });
-      return { success: true, sentTo: config.valuePlain };
-    } catch (err) {
-      logger.error('[webhook-settings] Test error:', err);
-      return reply.status(500).send({ error: 'Failed to send test webhook' });
     }
+    if (secret !== undefined && (typeof secret !== 'string' || secret.length > 4096)) {
+      return reply.code(400).send({ code: 'INVALID_WEBHOOK_SECRET' });
+    }
+    try {
+      await tenantTransaction(async (tx) => {
+        if (url !== undefined) await tx.appSetting.upsert(settingUpdate(actor.orgId, 'webhook_url', url));
+        if (secret !== undefined) await tx.appSetting.upsert(settingUpdate(actor.orgId, 'webhook_secret', secret));
+      });
+    } catch {
+      return reply.code(500).send({ code: 'WEBHOOK_SAVE_FAILED' });
+    }
+    await auditOrganizationAction(actor, 'webhook.update', 'webhook', null, { urlChanged: url !== undefined, secretChanged: secret !== undefined });
+    return { success: true };
   });
 
-  // POST /api/v1/settings/api-key/generate — generate new public API key
-  app.post('/api/v1/settings/api-key/generate', { preHandler: requireGrant('webhook', 'create') }, async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-
-      const newKey = `zcrm_${crypto.randomBytes(24).toString('hex')}`;
-      await upsertSetting(orgId, 'public_api_key', newKey);
-
-      return { key: newKey };
-    } catch (err) {
-      logger.error('[webhook-settings] Generate API key error:', err);
-      return reply.status(500).send({ error: 'Failed to generate API key' });
-    }
+  app.post(prefix + '/webhook/test', { preHandler: requireGrant('webhook', 'edit') }, async (request, reply) => {
+    const actor = request.user!;
+    return runOrganizationAction(request, reply, async () => {
+      const result = await deliverWebhook(actor.orgId, 'webhook.test', { message: 'Test event from Zalo CRM', orgId: actor.orgId });
+      await auditOrganizationAction(actor, 'webhook.test', 'webhook', null, { status: result.status });
+      return result;
+    });
   });
 
-  // GET /api/v1/settings/api-key — retrieve masked API key
-  app.get('/api/v1/settings/api-key', { preHandler: requireGrant('webhook', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get(prefix + '/api-key/rotation-handoff', { preHandler: [requireGrant('webhook', 'access'), requireGrant('webhook', 'create')] }, async (request, reply) => {
+    const setting = await findSetting(request.user!.orgId, 'public_api_key');
+    reply.header('Cache-Control', 'no-store');
+    return { status: 'requires_web', settingsPath, configured: Boolean(setting?.valuePlain), updatedAt: setting?.updatedAt ?? null };
+  });
+
+  app.post(prefix + '/api-key/generate', { preHandler: requireGrant('webhook', 'create') }, async (request, reply) => {
+    if (isOrganizationMcp(request)) return reply.code(403).send({ code: 'USE_WEB_FOR_API_KEY' });
+    const actor = request.user!;
+    const key = 'zcrm_' + crypto.randomBytes(24).toString('hex');
     try {
-      const { orgId } = request.user!;
-
-      const setting = await prisma.appSetting.findFirst({ where: { orgId, settingKey: 'public_api_key' } });
-      if (!setting?.valuePlain) return { key: null };
-
-      const k = setting.valuePlain;
-      // Show prefix + first 8 chars + mask + last 4 chars
-      const masked = k.length > 12 ? `${k.slice(0, 12)}${'*'.repeat(k.length - 16)}${k.slice(-4)}` : `${k.slice(0, 4)}****`;
-      return { key: masked };
-    } catch (err) {
-      logger.error('[webhook-settings] GET API key error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch API key' });
+      await prisma.appSetting.upsert(settingUpdate(actor.orgId, 'public_api_key', key));
+    } catch {
+      return reply.code(500).send({ code: 'API_KEY_ROTATION_FAILED' });
     }
+    await auditOrganizationAction(actor, 'api_key.rotate', 'webhook', null);
+    reply.header('Cache-Control', 'no-store');
+    return { key };
+  });
+
+  app.get(prefix + '/api-key', { preHandler: requireGrant('webhook', 'access') }, async (request, reply) => {
+    const setting = await findSetting(request.user!.orgId, 'public_api_key');
+    const configured = Boolean(setting?.valuePlain);
+    reply.header('Cache-Control', 'no-store');
+    const metadata = { configured, updatedAt: setting?.updatedAt ?? null };
+    return isOrganizationMcp(request) ? metadata : { ...metadata, key: configured ? 'zcrm_••••••••' : null };
   });
 }
 
-// ── Helper ────────────────────────────────────────────────────────────────────
+function findSetting(orgId: string, settingKey: string) {
+  return prisma.appSetting.findFirst({ where: { orgId, settingKey } });
+}
 
-async function upsertSetting(orgId: string, settingKey: string, value: string): Promise<void> {
-  await prisma.appSetting.upsert({
+function settingUpdate(orgId: string, settingKey: string, valuePlain: string) {
+  return {
     where: { orgId_settingKey: { orgId, settingKey } },
-    create: { orgId, settingKey, valuePlain: value },
-    update: { valuePlain: value },
-  });
+    create: { orgId, settingKey, valuePlain },
+    update: { valuePlain },
+  };
 }

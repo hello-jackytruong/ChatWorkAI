@@ -1,3 +1,4 @@
+import { confirmMcpEffect, mcpRequest } from './mcp-confirmation.js';
 import {requireChatbotSchema} from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -38,6 +39,17 @@ const prefix = '/api/v1/chatbot';
 const paramId = (r: FastifyRequest) => word((r.params as { id: string }).id);
 const admin = { preHandler: requireGrant('settings', 'edit') };
 const inbox = { preHandler: requireGrant('conversation', 'access') };
+async function dutyScope(req: FastifyRequest) {
+  const { id, orgId, role } = req.user!;
+  const { accessibleIds } = await getZaloScope(id, orgId, role);
+  if (!mcpRequest(req) || !accessibleIds.length) return accessibleIds;
+  const privacy = await buildPrivacyContext(req);
+  const accounts = await prisma.zaloAccount.findMany({
+    where: { orgId, id: { in: accessibleIds } },
+    select: { id: true, ownerUserId: true, privacyMode: true },
+  });
+  return accounts.filter(zaloAccount => canSeeConversationContent({ zaloAccount }, privacy)).map(account => account.id);
+}
 async function access(
   req: FastifyRequest,
   ids: string[],
@@ -46,9 +58,15 @@ async function access(
 ) {
   if (!ids.length) return;
   const u = req.user!;
-  const owned = await db.$queryRaw<{ id: string }[]>`SELECT id FROM zalo_accounts WHERE org_id=${u.orgId}
+  const owned = await db.$queryRaw<{ id: string; ownerUserId: string | null; privacyMode: string }[]>`
+    SELECT id,owner_user_id "ownerUserId",privacy_mode "privacyMode" FROM zalo_accounts WHERE org_id=${u.orgId}
     AND archived_at IS NULL AND id IN (${Prisma.join(ids)})`;
   if (owned.length !== ids.length) missing();
+  if (mcpRequest(req)) {
+    const privacy = await buildPrivacyContext(req);
+    if (owned.some(({ ownerUserId, privacyMode }) =>
+      !canSeeConversationContent({ zaloAccount: { ownerUserId: ownerUserId ?? '', privacyMode } }, privacy))) missing();
+  }
   for (const id of ids) if (!(await accountPermission(db, u.orgId, u.id, id, action))) inaccessible();
 }
 async function conversation(req: FastifyRequest, id: string, action: 'chat' | 'read') {
@@ -91,20 +109,25 @@ export async function registerBotRoutes(app: FastifyInstance) {
   });
   app.get(prefix + '/accounts', admin, async (req) => {
     const u = req.user!,
-      scope = await getZaloScope(u.id, u.orgId, u.role);
-    if (!scope.accessibleIds.length)
+      accessibleIds = await dutyScope(req);
+    if (!accessibleIds.length)
       return { accounts: [], runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
     const accounts =
       await scopedSql.$queryRaw`SELECT a.id,a.display_name AS name,a.status,b.bot_id AS "boundBotId" FROM zalo_accounts a
        LEFT JOIN chatbot_bindings b ON b.org_id=a.org_id AND b.account_id=a.id
-       WHERE a.org_id=${u.orgId} AND a.archived_at IS NULL AND a.id IN (${Prisma.join(scope.accessibleIds)}) ORDER BY a.display_name,a.id`;
+       WHERE a.org_id=${u.orgId} AND a.archived_at IS NULL AND a.id IN (${Prisma.join(accessibleIds)}) ORDER BY a.display_name,a.id`;
     return { accounts, runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
   });
   app.get(prefix + '/bots', admin, async (req) => {
-    const u = req.user!,
-      scope = await getZaloScope(u.id, u.orgId, u.role);
-    const bots = await listBots(scopedSql, u.orgId, scope.accessibleIds);
+    const u = req.user!;
+    const bots = await listBots(scopedSql, u.orgId, await dutyScope(req));
     return { bots };
+  });
+  app.get(prefix + '/bots/:id', admin, async (req) => {
+    const bot = await loadBot(scopedSql, req.user!.orgId, paramId(req));
+    if (!bot) missing();
+    await access(req, bot.accountIds, 'admin');
+    return { bot };
   });
   app.get(prefix + '/bot-options', admin, async (req) => {
     const q = object(req.query), u = req.user!;
@@ -155,6 +178,15 @@ export async function registerBotRoutes(app: FastifyInstance) {
       const config = parseConfig(settings);
       const avatar =
         body.avatar === undefined ? (old?.avatar ?? null) : body.avatar ? word(body.avatar, 2048) : null;
+      if (
+        (config.acceptFriends && !old?.config.acceptFriends) ||
+        (mode === 'auto' && old?.mode !== 'auto') ||
+        (old && (accountIds.some(id => !old.accountIds.includes(id)) ||
+          (old.enabled && (old.assistantId !== assistant ||
+            config.audience !== old.config.audience || config.replyWhen !== old.config.replyWhen ||
+            ['groups', 'people', 'blocked', 'exceptions', 'skipLabels', 'startTime', 'endTime', 'escalatePrivate', 'staffContact']
+              .some(key => Object.hasOwn(changes, key))))))
+      ) confirmMcpEffect(req, body.confirmRisk);
       validateChange(
         old?.config ?? parseConfig({}),
         config,
@@ -219,6 +251,8 @@ export async function registerBotRoutes(app: FastifyInstance) {
       const u = req.user!,
         id = paramId(req),
         body = object(req.body ?? {});
+      if (op === 'enable') confirmMcpEffect(req, body.confirmRisk);
+      if (op === 'archive') confirmMcpEffect(req, body.confirmArchive);
       return transaction(u.orgId, async (tx) => {
         const bot = await loadBot(tx, u.orgId, id, true, true);
         if (!bot) missing();
@@ -300,11 +334,10 @@ function registerThreadRoutes(app: FastifyInstance) {
       conv = await conversation(req, paramId(req), op === 'read' ? 'read' : 'chat');
     return transaction(org, async (tx) => {
       const bot = await binding(tx, org, conv.zaloAccountId);
-      await tx.$executeRaw`UPDATE chatbot_deliveries SET status='unknown',reason='lost_dispatcher',updated_at=now()
-        WHERE org_id=${org} AND thread_id=${conv.id} AND status='dispatching' AND updated_at<now()-interval '3 minutes'`;
       const [pending] = await tx.$queryRaw<
         { id: string; status: string }[]
-      >`SELECT id,status FROM chatbot_deliveries
+      >`SELECT id,CASE WHEN status='dispatching' AND updated_at<now()-interval '3 minutes'
+          THEN 'unknown' ELSE status END status FROM chatbot_deliveries
         WHERE org_id=${org} AND thread_id=${conv.id} AND status IN ('unknown','dispatching') ORDER BY created_at LIMIT 1`;
       const receipts =
         pending?.status === 'unknown' ? await matchingReceipts(tx, org, conv.id, pending.id) : [];
@@ -324,6 +357,7 @@ function registerThreadRoutes(app: FastifyInstance) {
       let thread = await readThread(tx, org, conv.id, op !== 'read');
       if (thread && op === 'change') {
         const body = object(req.body);
+        confirmMcpEffect(req, body.confirmRisk);
         if (body.expectedEpoch !== thread.epoch || !Object.hasOwn(body, 'mode')) stale();
         const mode = body.mode === null ? null : parseMode(body.mode);
         if (mode === 'auto' && !sendsOn()) throw new BotError('Máy chủ chưa cho phép tự gửi.', 409);
@@ -357,6 +391,7 @@ function registerThreadRoutes(app: FastifyInstance) {
     if (!ref) missing();
     const conv = await conversation(req, ref.conversation, 'chat');
     await access(req, [conv.zaloAccountId], 'admin');
+    confirmMcpEffect(req, body.confirmReconcile);
     const outcome = body.outcome;
     if (outcome !== 'confirmed' && outcome !== 'not_sent') throw new BotError('Chọn kết quả đối soát.');
     const message = outcome === 'confirmed' ? word(body.messageId) : null,
@@ -400,6 +435,7 @@ function registerThreadRoutes(app: FastifyInstance) {
         org = u.orgId,
         id = paramId(req),
         body = object(req.body);
+      if (verb === 'approve') confirmMcpEffect(req, body.confirmSend);
       const [ref] = await scopedSql.$queryRaw<
         (DraftEvidence & { id: string })[]
       >`SELECT d.conversation_id AS id,

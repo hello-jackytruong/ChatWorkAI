@@ -47,7 +47,7 @@ export async function provisionNickGroup(zaloAccountId: string): Promise<{ chatI
 
   // Đã có group → chỉ bật cầu, không tạo lại.
   if (nick.telegramBridge?.telegramChatId) {
-    await prisma.telegramBridgeConfig.update({ where: { zaloAccountId }, data: { enabled: true } }).catch(() => {});
+    await prisma.telegramBridgeConfig.update({ where: { zaloAccountId }, data: { enabled: true } });
     return { chatId: nick.telegramBridge.telegramChatId };
   }
 
@@ -61,8 +61,8 @@ export async function provisionNickGroup(zaloAccountId: string): Promise<{ chatI
 
     try {
       await client.invoke(new Api.channels.ToggleForum({ channel, enabled: true }));
-    } catch (e) {
-      logger.warn(`[telegram-bridge] bật forum lỗi: ${String(e)}`);
+    } catch {
+      logger.warn('[telegram-bridge] Could not enable Telegram topic mode');
     }
 
     try {
@@ -89,8 +89,8 @@ export async function provisionNickGroup(zaloAccountId: string): Promise<{ chatI
           rank: 'bridge',
         }),
       );
-    } catch (e) {
-      logger.warn(`[telegram-bridge] thêm bot admin lỗi: ${String(e)}`);
+    } catch {
+      logger.warn('[telegram-bridge] Could not configure Telegram bridge bot');
     }
 
     const chatId = `-100${channelId}`;
@@ -99,7 +99,7 @@ export async function provisionNickGroup(zaloAccountId: string): Promise<{ chatI
       create: { orgId: nick.orgId, zaloAccountId, telegramChatId: chatId, enabled: true },
       update: { telegramChatId: chatId, enabled: true },
     });
-    logger.info(`[telegram-bridge] đã cấp group ${chatId} cho nick ${zaloAccountId}`);
+    logger.info({ zaloAccountId }, '[telegram-bridge] Telegram group provisioned');
     return { chatId };
   });
 }

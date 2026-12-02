@@ -11,6 +11,9 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { buildPrivacyContext, buildOffendingContactIds } from '../privacy/redact.js';
+import { getZaloScope } from '../zalo/zalo-scope.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { assertContactVisible } from './contact-scope.js';
@@ -33,7 +36,7 @@ export async function cockpitRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
   // ── GET /contacts/:id/cockpit — aggregate cockpit data ────────────────────
-  app.get('/api/v1/contacts/:id/cockpit', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/contacts/:id/cockpit', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -89,6 +92,13 @@ export async function cockpitRoutes(app: FastifyInstance): Promise<void> {
 
       if (!contact) {
         return reply.status(404).send({ error: 'Contact not found' });
+      }
+
+      const privacy = await buildPrivacyContext(request);
+      if ((await buildOffendingContactIds([id], privacy)).has(id)) {
+        contact.lastInboundPreview = null;
+        contact.lastOutboundPreview = null;
+        contact.notes = null;
       }
 
       // Tìm appointment kế tiếp (status active, đủ chi tiết để FE hiển thị)
@@ -174,7 +184,7 @@ export async function cockpitRoutes(app: FastifyInstance): Promise<void> {
   //   - Tìm Contact + nhảy lên parent nếu có (gom tất cả Friend của KH Cha + con)
   //   - Trả Friend records cùng contactId family + ZaloAccount info + sale owner User
   //   - Sắp xếp: lastInboundAt DESC (nick chăm tích cực nhất lên đầu)
-  app.get('/api/v1/contacts/:id/teammates', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/contacts/:id/teammates', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -199,12 +209,15 @@ export async function cockpitRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true },
       });
       const familyIds = childIds.map((c) => c.id);
+      const nickScope = await getZaloScope(user.id, user.orgId, user.role);
+      const visibleNickIds = nickScope.displayableIds.filter(nickId => nickId !== query.excludeZaloAccountId);
 
       const friends = await prisma.friend.findMany({
         where: {
           orgId: user.orgId,
           contactId: { in: familyIds },
-          ...(query.excludeZaloAccountId ? { zaloAccountId: { not: query.excludeZaloAccountId } } : {}),
+          ...(!nickScope.isOrgAdmin ? { zaloAccountId: { in: visibleNickIds } }
+            : query.excludeZaloAccountId ? { zaloAccountId: { not: query.excludeZaloAccountId } } : {}),
         },
         select: {
           id: true,

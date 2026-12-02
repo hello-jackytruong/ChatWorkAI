@@ -8,7 +8,7 @@
  * webhook ...) đều có canonical phone, dedup chính xác cross-format. KHÔNG cần
  * 16 call sites tự nhớ set phoneNormalized.
  */
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { normalizePhone } from '../utils/phone.js';
 import { checkTenantGuard } from '../tenant/tenant-guard.js';
@@ -18,6 +18,7 @@ import { config } from '../../config/index.js';
 // $extends() returns a structurally-different type — alias to host extended client.
 type ExtendedPrisma = ReturnType<typeof createPrismaClient>;
 const globalForPrisma = globalThis as unknown as { prisma: ExtendedPrisma };
+const prismaNullValues = new Set<unknown>([Prisma.JsonNull, Prisma.DbNull, Prisma.AnyNull]);
 
 function deriveContactPhoneNormalized<T extends Record<string, unknown>>(data: T): T {
   if (!data || typeof data !== 'object') return data;
@@ -41,7 +42,7 @@ function stripNullBytes<T>(value: T, depth = 0): T {
     return (value.includes('\u0000') ? value.replace(/\u0000/g, '') : value) as T;
   }
   if (!value || typeof value !== 'object') return value;
-  if (value instanceof Date) return value;
+  if (value instanceof Date || prismaNullValues.has(value)) return value;
   if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) return value;
   if (Array.isArray(value)) {
     return value.map((v) => stripNullBytes(v, depth + 1)) as unknown as T;

@@ -1,8 +1,8 @@
 /**
- * analytics-routes.ts — Conversion funnel, team performance, response time, custom report.
- * All routes require JWT auth, scoped to user's orgId.
+ * Conversion funnel, team performance, response time and custom reports.
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import {
@@ -11,88 +11,62 @@ import {
   getResponseTimeAnalysis,
   executeCustomReport,
 } from './analytics-service.js';
-import type { ReportConfig } from './analytics-service.js';
+import { authorizedReportScope, type ReportScope } from './report-access.js';
+import { invalidReportPeriod, periodMetadata, reportPeriod } from './report-period.js';
+import { validReportConfig } from './report-config.js';
 
-type QueryParams = Record<string, string>;
+const periodReports = {
+  'conversion-funnel': getConversionFunnel,
+  'team-performance': getTeamPerformance,
+  'response-time': getResponseTimeAnalysis,
+};
 
-function defaultDateRange() {
-  const to = new Date().toISOString().split('T')[0];
-  const from = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-  return { from, to };
+export async function canFilterReportUser(orgId: string, scope: ReportScope, userId?: string) {
+  if (!userId) return true;
+  if (scope.userIds !== null) return scope.userIds.includes(userId);
+  return !!await prisma.user.findFirst({ where: { id: userId, orgId }, select: { id: true } });
 }
+
+export const invalidReportConfig = {
+  error: 'Provide supported metrics, grouping, date range and filters. Response-time metrics support date and user grouping and the user filter.',
+  code: 'invalid_report_config',
+};
+export const reportUserForbidden = { error: 'User is outside the report scope', code: 'report_user_forbidden' };
 
 export async function analyticsRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
-  // Phase Marketing+Analytics Scope 2026-05-27: gate access — sale member 403
-  app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) => {
-    const user = (request as any).user;
-    if (!user) return;
-    if (user.role === 'owner' || user.role === 'admin') return;
-    const { getContactScope } = await import('../contacts/contact-scope.js');
-    const cScope = await getContactScope(user.id, user.orgId, user.role);
-    if (cScope.isOrgAdmin || cScope.visibleUserIds.size > 1) return;
-    reply.status(403).send({
-      error: 'Sale member không có quyền xem phân tích team. Liên hệ trưởng phòng.',
-      code: 'analytics_member_forbidden',
+  for (const [key, buildReport] of Object.entries(periodReports)) {
+    app.get('/api/v1/analytics/' + key, async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const scope = await authorizedReportScope(request, reply);
+        if (!scope) return;
+        const period = reportPeriod(request.query as { from?: string; to?: string });
+        if (!period) return reply.code(400).send(invalidReportPeriod);
+        const data = await buildReport(request.user!.orgId, period.from, period.to, scope);
+        return { ...data, ...periodMetadata(period) };
+      } catch (err) {
+        logger.error('[analytics] Report error:', err);
+        return reply.code(500).send({ error: 'Failed to fetch analytics report' });
+      }
     });
-  });
+  }
 
-  // GET /api/v1/analytics/conversion-funnel?from=&to=
-  app.get('/api/v1/analytics/conversion-funnel', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from, to } = { ...defaultDateRange(), ...query };
-      const result = await getConversionFunnel(orgId, from, to);
-      return result;
-    } catch (err) {
-      logger.error('[analytics] Conversion funnel error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch conversion funnel' });
-    }
-  });
-
-  // GET /api/v1/analytics/team-performance?from=&to=
-  app.get('/api/v1/analytics/team-performance', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from, to } = { ...defaultDateRange(), ...query };
-      const result = await getTeamPerformance(orgId, from, to);
-      return result;
-    } catch (err) {
-      logger.error('[analytics] Team performance error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch team performance' });
-    }
-  });
-
-  // GET /api/v1/analytics/response-time?from=&to=
-  app.get('/api/v1/analytics/response-time', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from, to } = { ...defaultDateRange(), ...query };
-      const result = await getResponseTimeAnalysis(orgId, from, to);
-      return result;
-    } catch (err) {
-      logger.error('[analytics] Response time error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch response time' });
-    }
-  });
-
-  // POST /api/v1/analytics/custom — body: ReportConfig
   app.post('/api/v1/analytics/custom', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
+      const config = request.body;
+      if (!validReportConfig(config)) return reply.code(400).send(invalidReportConfig);
       const { orgId } = request.user!;
-      const config = request.body as ReportConfig;
-      if (!config.metrics?.length || !config.groupBy || !config.dateRange) {
-        return reply.status(400).send({ error: 'metrics, groupBy, and dateRange are required' });
+      if (!await canFilterReportUser(orgId, scope, config.filters?.userId)) {
+        return reply.code(403).send(reportUserForbidden);
       }
-      const result = await executeCustomReport(orgId, config);
-      return result;
+      const data = await executeCustomReport(orgId, config, scope);
+      return { ...data, ...periodMetadata(reportPeriod(config.dateRange)!) };
     } catch (err) {
       logger.error('[analytics] Custom report error:', err);
-      return reply.status(500).send({ error: 'Failed to execute custom report' });
+      return reply.code(500).send({ error: 'Failed to execute custom report' });
     }
   });
 }

@@ -18,6 +18,8 @@
 
 import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
+import { prisma } from '../../shared/database/prisma-client.js';
+import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { logger } from '../../shared/utils/logger.js';
 import { processGroupScan } from './group-scan-worker.js';
 
@@ -36,6 +38,7 @@ const DEFAULT_JOB_OPTIONS = {
 
 export interface GroupScanJobData {
   scanId: string;
+  requestedById?: string;
 }
 
 // ── Community Redis connection (BullMQ-tuned) ─────────────────────────────────
@@ -60,10 +63,13 @@ function getConnection(): Redis {
 
 // ── Queue singleton ───────────────────────────────────────────────────────────
 let queueInstance: Queue<GroupScanJobData> | null = null;
+let producer: Redis | null = null;
 function getQueue(): Queue<GroupScanJobData> {
   if (!queueInstance) {
+    producer = getConnection().duplicate({ maxRetriesPerRequest: 0, commandTimeout: 2500 });
+    producer.on('error', () => logger.warn('[group-scan-queue] producer connection unavailable'));
     queueInstance = new Queue<GroupScanJobData>(GROUP_SCAN_QUEUE, {
-      connection: getConnection() as ConnectionOptions,
+      connection: producer as ConnectionOptions,
       defaultJobOptions: DEFAULT_JOB_OPTIONS,
     });
     queueInstance.on('error', (err) => {
@@ -78,15 +84,49 @@ function getQueue(): Queue<GroupScanJobData> {
  * Enqueue 1 scan job. jobId = `gs-${scanId}` (deterministic) → re-enqueue cùng
  * scan không tạo job trùng (BullMQ dedup). resume/crash dùng lại cùng scanId.
  */
-export async function enqueueGroupScan(scanId: string): Promise<void> {
+export async function enqueueGroupScan(scanId: string, requestedById?: string): Promise<void> {
   const queue = getQueue();
-  await queue.add('scan-groups', { scanId }, { jobId: `gs-${scanId}` });
+  await queue.add('scan-groups', { scanId, requestedById }, { jobId: `gs-${scanId}` });
   logger.info(`[group-scan-queue] enqueued scanId=${scanId}`);
+}
+
+async function recoverActiveGroupScans() {
+  let cursor: string | undefined;
+  do {
+    const scans: { id: string }[] = await runSystemQuery(() => prisma.groupScan.findMany({
+      where: { state: { in: ['queued', 'running'] }, ...(cursor && { id: { gt: cursor } }) },
+      select: { id: true }, orderBy: { id: 'asc' }, take: 100,
+    }));
+    for (const scan of scans) {
+      const existing = await getQueue().getJob('gs-' + scan.id);
+      if (!existing) await enqueueGroupScan(scan.id);
+      else if (await existing.getState() === 'failed') await recordExhaustedScan(scan.id);
+    }
+    cursor = scans.length === 100 ? scans[99].id : undefined;
+  } while (cursor);
+}
+
+async function recordExhaustedScan(scanId: string) {
+  const scan = await runSystemQuery(() => prisma.groupScan.findUnique({ where: { id: scanId }, select: { orgId: true } }));
+  if (!scan) return;
+  await withTenant(scan.orgId, () => prisma.groupScan.updateMany({
+    where: { id: scanId, state: { in: ['queued', 'running'] } },
+    data: { state: 'failed', error: 'scan_worker_failed', completedAt: new Date() },
+  }));
 }
 
 // ── Worker lifecycle ──────────────────────────────────────────────────────────
 let workerInstance: Worker<GroupScanJobData> | null = null;
 let workerConnection: Redis | null = null;
+let recoveryTimer: ReturnType<typeof setInterval> | undefined;
+let activeRecovery: Promise<void> | undefined;
+
+function recoverScans() {
+  if (activeRecovery || !workerInstance) return;
+  activeRecovery = recoverActiveGroupScans()
+    .catch(() => logger.warn('[group-scan-worker] could not recover active scans'))
+    .finally(() => { activeRecovery = undefined; });
+}
 
 /** Wire the BullMQ Worker → processor. Gọi 1 lần lúc app start. */
 export function startGroupScanWorker(): Worker<GroupScanJobData> {
@@ -100,7 +140,7 @@ export function startGroupScanWorker(): Worker<GroupScanJobData> {
   workerConnection = getConnection().duplicate();
   workerInstance = new Worker<GroupScanJobData>(
     GROUP_SCAN_QUEUE,
-    (job: Job<GroupScanJobData>) => processGroupScan(job.data.scanId),
+    (job: Job<GroupScanJobData>) => processGroupScan(job.data.scanId, job.data.requestedById),
     {
       connection: workerConnection as ConnectionOptions,
       // Concurrency 1: 1 nick quét tuần tự — group_read đã rate-limited per-nick,
@@ -112,6 +152,9 @@ export function startGroupScanWorker(): Worker<GroupScanJobData> {
     logger.info(`[group-scan-worker] completed scanId=${job.data.scanId}`);
   });
   workerInstance.on('failed', (job, err) => {
+    if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
+      void recordExhaustedScan(job.data.scanId).catch(() => logger.warn('[group-scan-worker] could not record failure'));
+    }
     logger.error(
       `[group-scan-worker] failed scanId=${job?.data.scanId} attempt=${job?.attemptsMade}/${job?.opts.attempts}: ${err.message}`,
     );
@@ -119,15 +162,23 @@ export function startGroupScanWorker(): Worker<GroupScanJobData> {
   workerInstance.on('error', (err) => {
     logger.error(`[group-scan-worker] error: ${err.message}`);
   });
+  void workerInstance.waitUntilReady().then(recoverScans)
+    .catch(() => logger.warn('[group-scan-worker] queue not ready for scan recovery'));
+  recoveryTimer = setInterval(recoverScans, 30_000);
+  recoveryTimer.unref();
   logger.info('[group-scan-worker] started');
   return workerInstance;
 }
 
 export async function stopGroupScanWorker(): Promise<void> {
+  clearInterval(recoveryTimer);
+  recoveryTimer = undefined;
   if (workerInstance) {
-    await workerInstance.close();
+    const worker = workerInstance;
     workerInstance = null;
+    await worker.close();
   }
+  await activeRecovery;
   if (workerConnection) {
     await workerConnection.quit();
     workerConnection = null;
@@ -135,6 +186,10 @@ export async function stopGroupScanWorker(): Promise<void> {
   if (queueInstance) {
     await queueInstance.close();
     queueInstance = null;
+  }
+  if (producer) {
+    producer.disconnect();
+    producer = null;
   }
   if (connection) {
     await connection.quit();

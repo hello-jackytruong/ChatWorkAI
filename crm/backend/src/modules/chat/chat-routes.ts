@@ -24,6 +24,7 @@ import { normalizePhone } from '../../shared/utils/phone.js';
 // M53 2026-05-30 — AI Trợ Lý cho Virtual Chat (KH no-Zalo)
 import { triggerVirtualChatAiReply } from '../ai/ai-virtual-chat-service.js';
 // M55 2026-05-30 — Auto-attach collaborator khi sale gửi tin virtual conv
+import { canEditContactRecords } from '../contacts/contact-route-access.js';
 import { assertContactVisible, attachContactCollaboratorByUser } from '../contacts/contact-scope.js';
 // Fix 2026-06-03 — M11 optimistic badge cache (Anh báo "Sale CRM · Staff")
 import { getUserFullName } from './chat-helpers.js';
@@ -131,7 +132,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
   // ── Conversation filter counts (unread, unreplied, total) ───────────────
   // NOTE: Must be registered BEFORE /api/v1/conversations/:id to avoid route conflict
-  app.get('/api/v1/conversations/counts', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/conversations/counts', { preHandler: requireGrant('conversation', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { accountId = '', tab = '', threadType = '' } = request.query as QueryParams;
 
@@ -180,7 +181,7 @@ export async function chatRoutes(app: FastifyInstance) {
   // ── Event counts cho badge cột 1 (sinh nhật 7d / hẹn 24h / quá hạn) ──────
   // 2026-06-08 (anh chốt) — badge đếm THẬT thay hardcode 0. Đếm số KH (Contact)
   // distinct, scope org + zalo access. Phải đăng ký TRƯỚC /conversations/:id.
-  app.get('/api/v1/conversations/event-counts', async (request: FastifyRequest, _reply: FastifyReply) => {
+  app.get('/api/v1/conversations/event-counts', { preHandler: requireGrant('conversation', 'access') }, async (request: FastifyRequest, _reply: FastifyReply) => {
     const user = request.user!;
     const { folderId = '', accountId = '', tab = '', threadType = '' } = request.query as QueryParams;
 
@@ -219,7 +220,7 @@ export async function chatRoutes(app: FastifyInstance) {
         where: { id: folderId },
         include: { members: { select: { zaloAccountId: true } } },
       });
-      scopedAccountIds = folder && folder.userId === user.id
+      scopedAccountIds = folder && folder.userId === user.id && folder.orgId === user.orgId
         ? folder.members.map((m) => m.zaloAccountId)
         : []; // folder không thuộc user → rỗng
     } else if (accountId) {
@@ -338,7 +339,7 @@ export async function chatRoutes(app: FastifyInstance) {
   // zaloTags = ZaloLabel của các nick trong scope (ALL / folder / 1 nick).
   // Scope nick: folderId → members; accountId → 1 nick; else → mọi nick accessible.
   // Phải đăng ký TRƯỚC /conversations/:id.
-  app.get('/api/v1/conversations/sidebar-tags', async (request: FastifyRequest, _reply: FastifyReply) => {
+  app.get('/api/v1/conversations/sidebar-tags', { preHandler: requireGrant('conversation', 'access') }, async (request: FastifyRequest, _reply: FastifyReply) => {
     const user = request.user!;
     const { folderId = '', accountId = '' } = request.query as QueryParams;
     // 2026-06-20 (anh báo: tag cột 2 phải theo PHẠM VI XEM cột 1, không lấy toàn hệ thống):
@@ -352,7 +353,7 @@ export async function chatRoutes(app: FastifyInstance) {
         where: { id: folderId },
         include: { members: { select: { zaloAccountId: true } } },
       });
-      if (folder && folder.userId === user.id) {
+      if (folder && folder.userId === user.id && folder.orgId === user.orgId) {
         scopedAccountIds = folder.members.map((m) => m.zaloAccountId);
       } else {
         scopedAccountIds = []; // folder không thuộc user → rỗng
@@ -489,8 +490,10 @@ export async function chatRoutes(app: FastifyInstance) {
         where: { id: folderId },
         include: { members: { select: { zaloAccountId: true } } },
       });
-      if (folder && folder.userId === user.id) {
+      if (folder && folder.userId === user.id && folder.orgId === user.orgId) {
         folderAccountIds = folder.members.map((m) => m.zaloAccountId);
+      } else {
+        folderAccountIds = [];
       }
     }
 
@@ -1107,17 +1110,24 @@ export async function chatRoutes(app: FastifyInstance) {
   //    phone / birthday. Khi user click conv, gọi getUserInfo() lấy fresh profile và
   //    upsert những field còn NULL trong DB (KHÔNG ghi đè giá trị sale đã chỉnh).
   //    Cooldown 5min per conv để không spam SDK.
-  app.post('/api/v1/conversations/:id/touch-profile', { preHandler: requireZaloAccess('read') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/touch-profile', { preHandler: [requireGrant('contact', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
     const conv = await prisma.conversation.findFirst({
-      where: { id, orgId: user.orgId },
-      select: { id: true, contactId: true, zaloAccountId: true, externalThreadId: true, threadType: true },
+      where: { id, orgId: user.orgId, deletedAt: null },
+      select: {
+        id: true, contactId: true, zaloAccountId: true, externalThreadId: true, threadType: true,
+        zaloAccount: { select: { privacyMode: true, ownerUserId: true, archivedAt: true } },
+      },
     });
     if (!conv) return reply.status(404).send({ error: 'Conversation not found' });
     if (conv.threadType !== 'user' || !conv.contactId || !conv.externalThreadId) {
       return { ok: true, skipped: true, reason: 'group_or_no_contact' };
+    }
+
+    if (conv.zaloAccount.archivedAt || (conv.zaloAccount.privacyMode === 'main' && conv.zaloAccount.ownerUserId !== user.id)) {
+      return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
     }
 
     // Cooldown
@@ -1182,6 +1192,9 @@ export async function chatRoutes(app: FastifyInstance) {
               select: { id: true },
             });
             if (canonical) {
+              if (!(await canEditContactRecords(request, [conv.contactId, canonical.id]))) {
+                return { ok: true, skipped: true, reason: 'contact_scope' };
+              }
               // narrow: conv.contactId đã được guard non-null ở L625; capture vào const để
               // giữ narrowing trong async closure bên dưới.
               const stubContactId = conv.contactId;
@@ -2401,7 +2414,7 @@ export async function chatRoutes(app: FastifyInstance) {
   //   3. Tìm Contact phoneNormalized match trong org → Friend per (sender, contact)
   //   4. Dùng Friend.zaloUidInNick làm threadId → sendMessage
   //   5. Nếu không có match → báo lỗi rõ "sender chưa kết bạn nick target"
-  app.post('/api/v1/chat/send-handoff', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/chat/send-handoff', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const body = request.body as { senderZaloAccountId?: string; targetUserId?: string; content?: string };
     if (!body.senderZaloAccountId) return reply.status(400).send({ error: 'senderZaloAccountId required' });
@@ -2411,20 +2424,16 @@ export async function chatRoutes(app: FastifyInstance) {
 
     // Verify sender nick thuộc cùng org + user có access
     const senderNick = await prisma.zaloAccount.findFirst({
-      where: { id: body.senderZaloAccountId, orgId: user.orgId },
-      select: { id: true, ownerUserId: true, status: true, displayName: true },
+      where: { id: body.senderZaloAccountId, orgId: user.orgId, archivedAt: null },
+      select: { id: true, ownerUserId: true, status: true, displayName: true, privacyMode: true },
     });
     if (!senderNick) return reply.status(404).send({ error: 'Sender nick not found' });
 
-    if (!['owner', 'admin'].includes(user.role)) {
-      const access = await prisma.zaloAccountAccess.findFirst({
-        where: { zaloAccountId: senderNick.id, userId: user.id },
-        select: { permission: true },
-      });
-      const isOwnerOfNick = senderNick.ownerUserId === user.id;
-      if (!access && !isOwnerOfNick) {
-        return reply.status(403).send({ error: 'Không có quyền gửi từ nick này' });
-      }
+    if ((senderNick.privacyMode === 'main' && senderNick.ownerUserId !== user.id) ||
+        await checkZaloAccess({
+          userId: user.id, orgId: user.orgId, role: user.role, zaloAccountId: senderNick.id, minPermission: 'chat',
+        }) !== 'ok') {
+      return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
     }
 
     const instance = zaloPool.getInstance(senderNick.id);
@@ -2519,7 +2528,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // ── Move conversation to a different tab (main / other) ────────────────
-  app.patch('/api/v1/conversations/:id/tab', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.patch('/api/v1/conversations/:id/tab', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
     const { tab } = request.body as { tab: string };
@@ -2541,7 +2550,7 @@ export async function chatRoutes(app: FastifyInstance) {
   // 2026-06-11 (anh chốt) — xóa MỀM: set deletedAt, KHÔNG xóa Message vật lý.
   // Hội thoại biến mất khỏi list/count nhưng có thể khôi phục (POST .../restore).
   // Scope orgId + requireZaloAccess('chat') để tránh xóa chéo tenant/nick (privacy).
-  app.delete('/api/v1/conversations/:id', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/conversations/:id', { preHandler: [requireGrant('conversation', 'delete'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
@@ -2555,7 +2564,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // Khôi phục hội thoại đã ẩn (dự phòng — chưa gắn UI, để có đường khôi phục).
-  app.post('/api/v1/conversations/:id/restore', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/restore', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 

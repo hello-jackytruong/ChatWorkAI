@@ -17,7 +17,7 @@ async function listen(server, t) {
 test('HTTP negotiates MCP and checks the identity and scope on every request', async (t) => {
   const calls = [];
   const crmUrl = await listen(createServer((req, res) => {
-    calls.push([req.url, req.headers['x-zalocrm-mcp-credential']]);
+    calls.push([req.url, req.headers['x-zalocrm-mcp-credential'], req.headers['content-type']]);
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ contacts: [] }));
   }), t);
@@ -32,6 +32,9 @@ test('HTTP negotiates MCP and checks the identity and scope on every request', a
     resource, issuer: 'https://auth.example.test', crmUrl, bridgeSecret: 'fixture',
     uploadRoot, allowedOrigins: ['https://app.example.test'],
     async exchange(token, operation) {
+      if (token === 'administrator') {
+        return { ...(operation && { crmToken: 'crm-' + token }), userId: managerId, scopes: ['crm:admin'] };
+      }
       if (token === 'sale' || token === 'manager') {
         return {
           ...(operation && { crmToken: 'crm-' + token }),
@@ -100,4 +103,16 @@ test('HTTP negotiates MCP and checks the identity and scope on every request', a
   assert.equal(groupDenied.status, 403);
   assert.match(groupDenied.headers.get('www-authenticate'), /scope="crm:read crm:write group:admin"/);
   assert.equal(calls.length, 2);
+
+  const admin = await connect('administrator');
+  const uploadFile = base64 => admin.callTool({ name: 'upload_chatbot_document', arguments: {
+    title: 'Fixture upload', upload: { type: 'file', filename: 'fixture.pdf', base64 },
+  } });
+  const allowedUpload = await uploadFile(Buffer.alloc(512 * 1024, 1).toString('base64'));
+  assert.equal(allowedUpload.isError, undefined);
+  assert.equal(calls[2][0], '/api/v1/chatbot/documents');
+  assert.match(calls[2][2], /^multipart\/form-data;/);
+  const blockedUpload = await uploadFile(Buffer.alloc(512 * 1024 + 1, 1).toString('base64'));
+  assert.equal(blockedUpload.isError, true);
+  assert.equal(calls.length, 3);
 });

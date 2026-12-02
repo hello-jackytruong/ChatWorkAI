@@ -15,18 +15,20 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
 export async function presetRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', requireGrant('conversation', 'access'));
 
   // ── GET /filter-presets ─────────────────────────────────────────────────
   app.get('/api/v1/filter-presets', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const presets = await prisma.savedFilterPreset.findMany({
-        where: { userId: user.id, orgId: user.orgId },
+        where: { orgId: user.orgId, userId: user.id },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       });
       return { presets };
@@ -50,12 +52,12 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const dupe = await prisma.savedFilterPreset.findFirst({
-        where: { userId: user.id, name: body.name.trim() },
+        where: { orgId: user.orgId, userId: user.id, name: body.name.trim() },
       });
       if (dupe) return reply.status(409).send({ error: 'duplicate_name' });
 
       const last = await prisma.savedFilterPreset.findFirst({
-        where: { userId: user.id },
+        where: { orgId: user.orgId, userId: user.id },
         orderBy: { sortOrder: 'desc' },
         select: { sortOrder: true },
       });
@@ -94,7 +96,7 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
         const preset = await prisma.savedFilterPreset.findUnique({
           where: { id: request.params.id },
         });
-        if (!preset || preset.userId !== user.id) {
+        if (!preset || preset.orgId !== user.orgId || preset.userId !== user.id) {
           return reply.status(404).send({ error: 'preset_not_found' });
         }
 
@@ -124,7 +126,7 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
         const preset = await prisma.savedFilterPreset.findUnique({
           where: { id: request.params.id },
         });
-        if (!preset || preset.userId !== user.id) {
+        if (!preset || preset.orgId !== user.orgId || preset.userId !== user.id) {
           return reply.status(404).send({ error: 'preset_not_found' });
         }
         await prisma.savedFilterPreset.delete({
@@ -147,7 +149,7 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
         const preset = await prisma.savedFilterPreset.findUnique({
           where: { id: request.params.id },
         });
-        if (!preset || preset.userId !== user.id) {
+        if (!preset || preset.orgId !== user.orgId || preset.userId !== user.id) {
           return reply.status(404).send({ error: 'preset_not_found' });
         }
         await prisma.savedFilterPreset.update({

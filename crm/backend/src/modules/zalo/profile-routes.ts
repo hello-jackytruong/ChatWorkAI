@@ -3,6 +3,10 @@
  * Ports openzca `me` commands: info, last-online, avatar, status, update, avatars CRUD.
  * All routes scoped to /api/v1/zalo-accounts/:accountId/profile and require JWT auth.
  */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { imageSize } from 'image-size';
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
@@ -102,6 +106,43 @@ export async function profileRoutes(app: FastifyInstance) {
       return handleError(reply, err, 'changeAccountAvatar');
     }
   });
+
+  app.post<{ Params: { accountId: string }; Body: { imageBase64?: string } }>(
+    `${BASE}/avatar-upload`,
+    { bodyLimit: 720_000 },
+    async (request, reply) => {
+      const { accountId } = request.params;
+      const image = request.body?.imageBase64;
+      if (typeof image !== 'string' || image.length > 699_052 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(image)) {
+        return reply.code(400).send({ error: 'Provide a PNG or JPEG of at most 512 KiB' });
+      }
+      const bytes = Buffer.from(image, 'base64');
+      if (!bytes.length || bytes.length > 524_288 || bytes.toString('base64') !== image) {
+        return reply.code(400).send({ error: 'Invalid image encoding' });
+      }
+      let extension: string;
+      try {
+        const parsed = imageSize(bytes);
+        if (!(parsed.type === 'png' || parsed.type === 'jpg') ||
+            !parsed.width || !parsed.height || parsed.width > 4096 || parsed.height > 4096) throw new Error('invalid');
+        extension = parsed.type;
+      } catch { return reply.code(400).send({ error: 'Provide a PNG or JPEG with valid dimensions' }); }
+      try {
+        const account = await resolveAccount(accountId, request.user!.orgId);
+        if (account.archivedAt) return reply.code(404).send({ error: 'Account not available' });
+        if (!await checkAccess(request, reply, accountId, 'admin')) return;
+        const folder = await mkdtemp(join(tmpdir(), 'zcrm-avatar-'));
+        try {
+          const path = join(folder, 'avatar.' + extension);
+          await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+          await zaloOps.changeAccountAvatar(accountId, path);
+          return { success: true };
+        } finally {
+          await rm(folder, { recursive: true, force: true });
+        }
+      } catch (err) { return handleError(reply, err, 'uploadAccountAvatar'); }
+    },
+  );
 
   // DELETE .../profile/avatars/:avatarId — delete an avatar
   app.delete(`${BASE}/avatars/:avatarId`, async (request, reply) => {

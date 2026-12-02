@@ -86,6 +86,7 @@ async function main() {
     CHATBOT_ENABLED: 'true',
     CHATBOT_LIVE_SEND_ENABLED: 'false',
     JWT_SECRET: randomUUID(),
+    TOKEN_ENCRYPTION_KEY: 'ab'.repeat(32),
     OPENAI_BASE_URL: origin,
     OPENAI_AUTH_TOKEN: 'local-test',
     ANTHROPIC_AUTH_TOKEN: '',
@@ -175,6 +176,18 @@ async function main() {
   });
   const navigation = page.getByRole('navigation', { name: 'Quản lý trợ lý' });
   const toolbar = page.locator('.cb-page-toolbar');
+  await page.goto(address + '/assistants/connections');
+  await page.getByLabel('URL máy chủ MCP').fill('https://example.org/mcp');
+  const tokenInput = page.getByLabel('Mã truy cập Bearer');
+  await tokenInput.fill('fixture.secret-for-browser-test');
+  await page.getByRole('button', { name: 'Lưu thông tin xác thực' }).click();
+  await page.getByText('Đã lưu thông tin xác thực MCP.').waitFor();
+  assert.match(await page.getByLabel('Mã tham chiếu mới').inputValue(), /^[a-f0-9-]{36}$/);
+  assert.equal(await tokenInput.inputValue(), '');
+  await page.getByRole('button', { name: 'Thu hồi mã' }).click();
+  await page.getByRole('button', { name: 'Thu hồi', exact: true }).click();
+  await page.getByText('Đã thu hồi thông tin xác thực MCP.').waitFor();
+  assert.equal(await page.getByLabel('Mã tham chiếu mới').count(), 0);
   await page.goto(address + '/assistants/skills');
   await toolbar.getByRole('button', { name: '+ Thêm mới', exact: true }).click();
   await page.getByLabel('Tên kỹ năng').fill('Tư vấn lớp học');

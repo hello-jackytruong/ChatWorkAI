@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from './auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
+import { auditOrganizationAction, isOrganizationMcp } from '../mcp-auth/organization-actions.js';
 import { logger } from '../../shared/utils/logger.js';
 
 // Offset string "+HH:MM" hoặc "-HH:MM" (vd "+07:00"). HH 00-14, MM 00/15/30/45.
@@ -91,6 +92,10 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!org) return reply.status(404).send({ error: 'Organization not found' });
+      if (isOrganizationMcp(request)) {
+        const { systemNotifyZaloAccountId: _senderId, systemNotifyNick: _sender, ...profile } = org;
+        return profile;
+      }
       return org;
     } catch {
       return reply.status(500).send({ error: 'Failed to fetch organization' });
@@ -196,6 +201,7 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
         logger.info(
           `Organization updated: ${org.name} (tz=${org.timezone}) by ${user.email}`,
         );
+        await auditOrganizationAction(user, 'organization.profile_update', 'organization', user.orgId);
         return org;
       } catch {
         return reply.status(500).send({ error: 'Failed to update organization' });

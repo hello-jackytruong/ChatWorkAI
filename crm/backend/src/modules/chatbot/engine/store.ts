@@ -7,7 +7,7 @@ import type { Pin } from './inputs.js';
 import type { Permission } from './tools.js';
 
 export const runIdleMinutes = 4;
-export type Kind = 'owner' | 'customer' | 'simulation' | 'replay';
+export type Kind = 'owner' | 'customer' | 'simulation' | 'replay' | 'draft_trial';
 export type Decision = 'reply' | 'silent' | 'error' | 'needs_staff';
 export interface RunInput {
   orgId: string;
@@ -36,6 +36,7 @@ export interface RunInput {
   policyContext?: PolicyContext;
   pins?: Pin[];
   historical?: boolean;
+  draftTrial?: import('./draft-trial-snapshot.js').DraftTrialSnapshot;
   assumeAllowed?: boolean;
   assumptions?: string[];
   channel?: { kind: 'zalo_oa' | 'zalo_personal'; accountId: string; threadId: string; remoteId: string };
@@ -63,6 +64,7 @@ export interface RunRow {
   decision: Decision | 'running';
   reason: string | null;
   createdAt: Date;
+  finishedAt?: Date | null;
 }
 export interface SourceRef {
   documentId: string;
@@ -79,7 +81,7 @@ export interface Step {
 export const columns = Prisma.sql`r.id,r.org_id "orgId",r.kind,r.principal_id "principalId",r.assistant_id "assistantId",
  r.revision_id "revisionId",r.bot_id "botId",r.account_id "accountId",r.thread_id "threadId",r.session_id "sessionId",
  r.bot_revision "botRevision",r.mode,r.permission,r.origin_id "originId",r.original_thread_id "originalThreadId",r.trigger_ids "triggerIds",r.pins,
- r.input,r.text,r.decision,r.reason,r.created_at "createdAt"`;
+ r.input,r.text,r.decision,r.reason,r.created_at "createdAt",r.finished_at "finishedAt"`;
 
 export function startRun(i: RunInput) {
   const id = randomUUID();
@@ -150,7 +152,7 @@ export function references(events: Step[]): SourceRef[] {
       refs.set(ref.versionId + '/' + ref.chunkId, ref);
   return [...refs.values()];
 }
-export function pinRun(org: string, id: string, revisionId: string, pins: Pin[]) {
+export function pinRun(org: string, id: string, revisionId: string | null, pins: Pin[]) {
   return tenantTransaction(
     (
       tx,

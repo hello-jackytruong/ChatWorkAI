@@ -13,44 +13,75 @@
  * → merge sort → slice limit). Acceptable performance với composite indexes
  * đã có ở PR1 (entityType+entityId+createdAt DESC).
  */
+import type { Prisma } from '@prisma/client';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import ExcelJS from 'exceljs';
+import { buildOffendingContactIds, buildPrivacyContext } from '../privacy/redact.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { assertContactVisible } from '../contacts/contact-scope.js';
 
-type TimelineItem =
-  | { type: 'note'; createdAt: Date; data: unknown }
-  | { type: 'activity'; createdAt: Date; data: unknown };
+const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const maxInlineBytes = 512 * 1024;
+
+async function canReadActivity(request: FastifyRequest, contactId: string) {
+  const { id, orgId, role } = request.user!;
+  if (!(await assertContactVisible({ userId: id, orgId, legacyRole: role, contactId }))) return 404;
+  const privacyCtx = await buildPrivacyContext(request);
+  return (await buildOffendingContactIds([contactId], privacyCtx)).has(contactId) ? 403 : 200;
+}
+
+type TimelineSource = 'note' | 'activity';
+type TimelineItem = { type: TimelineSource; createdAt: Date; data: { id: string } };
+const newestFirst = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+const recordId = /^[\w:-]{1,160}$/;
+
+function olderThan(cursor: Date | null, id?: string, includeEqual = false) {
+  if (!cursor) return {};
+  if (!id) return { createdAt: { lt: cursor } };
+  return { OR: [
+    { createdAt: { lt: cursor } },
+    { createdAt: cursor, id: includeEqual ? { lte: id } : { lt: id } },
+  ] };
+}
+
+function compareTimeline(a: TimelineItem, b: TimelineItem) {
+  const byTime = +b.createdAt - +a.createdAt;
+  if (byTime) return byTime;
+  if (a.data.id !== b.data.id) return a.data.id < b.data.id ? 1 : -1;
+  return a.type === b.type ? 0 : a.type === 'activity' ? -1 : 1;
+}
 
 export async function timelineRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
   // ── GET /api/v1/customers/:id/timeline — compact unified stream ─────────
   //   Query: cursor (ISO date), limit, categories (csv: note|customer_info|...)
-  app.get('/api/v1/customers/:id/timeline', async (request: FastifyRequest<{
+  app.get<{
     Params: { id: string };
-    Querystring: { cursor?: string; limit?: string; categories?: string };
-  }>, reply: FastifyReply) => {
+    Querystring: { cursor?: string; cursorId?: string; limit?: string; categories?: string };
+  }>('/api/v1/customers/:id/timeline', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id: contactId } = request.params;
 
-      // Phase Contact Scope Hybrid 2026-05-27: scope gate
-      const visible = await assertContactVisible({
-        userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId,
-      });
-      if (!visible) return reply.status(404).send({ error: 'Contact not found' });
+      const access = await canReadActivity(request, contactId);
+      if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
         where: { id: contactId, orgId: user.orgId },
         select: { id: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
 
-      const limit = Math.min(parseInt(request.query.limit || '50') || 50, 200);
+      const limit = Number(request.query.limit ?? 50);
       const cursorDate = request.query.cursor ? new Date(request.query.cursor) : null;
-      if (cursorDate && Number.isNaN(cursorDate.getTime())) {
-        return reply.status(400).send({ error: 'Invalid cursor' });
+      const after = request.query.cursorId?.match(/^(note|activity):([\w:-]{1,160})$/);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+          (cursorDate && Number.isNaN(cursorDate.getTime())) ||
+          (request.query.cursorId && (!cursorDate || !after))) {
+        return reply.status(400).send({ error: 'Invalid pagination' });
       }
 
       const categoriesArr = request.query.categories
@@ -71,11 +102,10 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const fetchActivities =
         !categoriesArr || (activityCategoriesFilter !== null && activityCategoriesFilter.length > 0);
 
-      // Over-fetch để handle merge interleaving (lưu ý: edge case mất pagination
-      // nếu 1 table có quá nhiều rows trước cursor → next cursor có thể skip)
-      const overfetch = limit * 2;
-
-      const cursorWhere = cursorDate ? { createdAt: { lt: cursorDate } } : {};
+      // Both streams are sorted the same way. One extra row detects the next page after merging.
+      const overfetch = limit + 1;
+      const noteCursor = olderThan(cursorDate, after?.[2], after?.[1] === 'activity');
+      const activityCursor = olderThan(cursorDate, after?.[2]);
 
       const [notes, activities] = await Promise.all([
         includeNotes
@@ -84,7 +114,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
                 orgId: user.orgId,
                 contactId,
                 parentNoteId: null,
-                ...cursorWhere,
+                ...noteCursor,
               },
               include: {
                 author: { select: { id: true, fullName: true, email: true } },
@@ -97,7 +127,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
                 },
                 appointment: { select: { id: true, appointmentDate: true, status: true } },
               },
-              orderBy: { createdAt: 'desc' },
+              orderBy: newestFirst,
               take: overfetch,
             })
           : Promise.resolve([]),
@@ -110,12 +140,12 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
                 ...(activityCategoriesFilter && activityCategoriesFilter.length
                   ? { category: { in: activityCategoriesFilter } }
                   : {}),
-                ...cursorWhere,
+                ...activityCursor,
               },
               include: {
                 user: { select: { id: true, fullName: true, email: true } },
               },
-              orderBy: { createdAt: 'desc' },
+              orderBy: newestFirst,
               take: overfetch,
             })
           : Promise.resolve([]),
@@ -125,13 +155,13 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const merged: TimelineItem[] = [
         ...notes.map(n => ({ type: 'note' as const, createdAt: n.createdAt, data: n })),
         ...activities.map(a => ({ type: 'activity' as const, createdAt: a.createdAt, data: a })),
-      ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, limit);
-
-      const nextCursor = merged.length === limit
-        ? merged[merged.length - 1].createdAt.toISOString()
-        : null;
-
-      return { items: merged, nextCursor };
+      ].sort(compareTimeline);
+      const last = merged.length > limit ? merged[limit - 1] : undefined;
+      return {
+        items: merged.slice(0, limit),
+        nextCursor: last?.createdAt.toISOString() ?? null,
+        nextCursorId: last ? last.type + ':' + last.data.id : null,
+      };
     } catch (err) {
       logger.error('[timeline] Compact error:', err);
       return reply.status(500).send({ error: 'Failed to load timeline' });
@@ -140,33 +170,33 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
 
   // ── GET /api/v1/customers/:id/activity-log — full filter page ───────────
   //   Query: cursor, limit, categories, actors, from, to, search
-  app.get('/api/v1/customers/:id/activity-log', async (request: FastifyRequest<{
+  app.get<{
     Params: { id: string };
     Querystring: {
-      cursor?: string; limit?: string;
+      cursor?: string; cursorId?: string; limit?: string;
       categories?: string; actors?: string;
       from?: string; to?: string; search?: string;
     };
-  }>, reply: FastifyReply) => {
+  }>('/api/v1/customers/:id/activity-log', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id: contactId } = request.params;
 
-      // Phase Contact Scope Hybrid 2026-05-27: scope gate
-      const visible = await assertContactVisible({
-        userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId,
-      });
-      if (!visible) return reply.status(404).send({ error: 'Contact not found' });
+      const access = await canReadActivity(request, contactId);
+      if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
         where: { id: contactId, orgId: user.orgId },
         select: { id: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
 
-      const limit = Math.min(parseInt(request.query.limit || '100') || 100, 500);
+      const limit = Number(request.query.limit ?? 100);
       const cursorDate = request.query.cursor ? new Date(request.query.cursor) : null;
-      if (cursorDate && Number.isNaN(cursorDate.getTime())) {
-        return reply.status(400).send({ error: 'Invalid cursor' });
+      const { cursorId } = request.query;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500 ||
+          (cursorDate && Number.isNaN(cursorDate.getTime())) ||
+          (cursorId && (!cursorDate || !recordId.test(cursorId)))) {
+        return reply.status(400).send({ error: 'Invalid pagination' });
       }
 
       // Parse filters
@@ -191,51 +221,40 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const toDate = request.query.to ? new Date(request.query.to) : null;
       const search = (request.query.search || '').trim();
 
-      // Build where clause
-      const where: Record<string, unknown> = {
-        orgId: user.orgId,
-        entityType: 'contact',
-        entityId: contactId,
-      };
-      if (categoriesArr && categoriesArr.length) where.category = { in: categoriesArr };
-      if (actorUserIds.length || actorTypes.size > 0) {
-        const orClauses: Record<string, unknown>[] = [];
-        if (actorUserIds.length) orClauses.push({ userId: { in: actorUserIds } });
-        if (actorTypes.size > 0) orClauses.push({ actorType: { in: [...actorTypes] } });
-        where.OR = orClauses;
-      }
-      const dateConditions: Record<string, Date> = {};
-      if (fromDate && !Number.isNaN(fromDate.getTime())) dateConditions.gte = fromDate;
-      if (toDate && !Number.isNaN(toDate.getTime())) dateConditions.lte = toDate;
-      if (cursorDate) dateConditions.lt = cursorDate;
-      if (Object.keys(dateConditions).length) where.createdAt = dateConditions;
-
-      // Search: scan action + details JSON (Postgres native jsonb_path_query
-      // would be ideal but Prisma support limited — fall back to string contains
-      // on action + post-filter details. Worst-case slow if large dataset.)
+      const conditions: Prisma.ActivityLogWhereInput[] = [olderThan(cursorDate, cursorId)];
+      const actorConditions: Prisma.ActivityLogWhereInput[] = [];
+      if (actorUserIds.length) actorConditions.push({ userId: { in: actorUserIds } });
+      if (actorTypes.size) actorConditions.push({ actorType: { in: [...actorTypes] } });
+      if (actorConditions.length) conditions.push({ OR: actorConditions });
       if (search) {
-        where.OR = [
-          ...((where.OR as Record<string, unknown>[]) || []),
+        conditions.push({ OR: [
           { action: { contains: search, mode: 'insensitive' } },
-          { details: { string_contains: search } },  // Prisma JSON filter
-        ];
+          { details: { string_contains: search } },
+        ] });
       }
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(request.query.to ?? '')) toDate.setUTCHours(23, 59, 59, 999);
+      const gte = fromDate && !Number.isNaN(+fromDate) ? fromDate : undefined;
+      const lte = toDate && !Number.isNaN(+toDate) ? toDate : undefined;
+      const where: Prisma.ActivityLogWhereInput = {
+        orgId: user.orgId, entityType: 'contact', entityId: contactId, AND: conditions,
+        ...(categoriesArr?.length ? { category: { in: categoriesArr } } : {}),
+        ...(gte || lte ? { createdAt: { gte, lte } } : {}),
+      };
       const activities = await prisma.activityLog.findMany({
-        where: where as any,
+        where,
         include: {
           user: { select: { id: true, fullName: true, email: true } },
         },
-        orderBy: { createdAt: 'desc' },
-        take: limit,
+        orderBy: newestFirst,
+        take: limit + 1,
       });
 
-      const nextCursor = activities.length === limit
-        ? activities[activities.length - 1].createdAt.toISOString()
-        : null;
-
-      return { items: activities, nextCursor };
+      const last = activities.length > limit ? activities[limit - 1] : undefined;
+      return {
+        items: activities.slice(0, limit),
+        nextCursor: last?.createdAt.toISOString() ?? null,
+        nextCursorId: last?.id ?? null,
+      };
     } catch (err) {
       logger.error('[timeline] Activity log error:', err);
       return reply.status(500).send({ error: 'Failed to load activity log' });
@@ -244,7 +263,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
 
   // ── GET /api/v1/timeline/export — CSV download ──────────────────────────
   //   Query: customerId, format (csv default), from, to, categories
-  app.get('/api/v1/timeline/export', async (request: FastifyRequest<{
+  app.get<{
     Querystring: {
       customerId?: string;
       format?: string;
@@ -252,14 +271,16 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       to?: string;
       categories?: string;
     };
-  }>, reply: FastifyReply) => {
+  }>('/api/v1/timeline/export', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { customerId, from, to, categories } = request.query;
       const format = (request.query.format || 'csv').toLowerCase();
-      if (format !== 'csv') return reply.status(400).send({ error: 'Only CSV format supported' });
+      if (format !== 'csv' && format !== 'base64') return reply.status(400).send({ error: 'Invalid export format' });
 
       if (!customerId) return reply.status(400).send({ error: 'customerId required' });
+      const access = await canReadActivity(request, customerId);
+      if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
         where: { id: customerId, orgId: user.orgId },
         select: { id: true, fullName: true },
@@ -268,6 +289,12 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
 
       const fromDate = from ? new Date(from) : null;
       const toDate = to ? new Date(to) : null;
+      if (format === 'base64' && (!fromDate || !toDate || !/^\d{4}-\d{2}-\d{2}$/.test(from ?? '')
+          || !/^\d{4}-\d{2}-\d{2}$/.test(to ?? '') || !Number.isFinite(fromDate.getTime())
+          || !Number.isFinite(toDate.getTime()) || toDate < fromDate || +toDate - +fromDate >= 366 * 86_400_000)) {
+        return reply.status(400).send({ error: 'Use an inclusive UTC date range of at most 366 days' });
+      }
+      if (format === 'base64') toDate!.setUTCHours(23, 59, 59, 999);
       const categoriesArr = categories ? categories.split(',').map(s => s.trim()).filter(Boolean) : null;
 
       const where: Record<string, unknown> = {
@@ -283,31 +310,48 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
 
       // Cap export 10K rows to prevent runaway
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const maxRows = format === 'base64' ? 2_000 : 10_000;
       const rows = await prisma.activityLog.findMany({
         where: where as any,
         include: { user: { select: { fullName: true, email: true } } },
         orderBy: { createdAt: 'desc' },
-        take: 10_000,
+        take: maxRows + (format === 'base64' ? 1 : 0),
       });
 
-      // Build CSV
       const header = ['Thời gian', 'Category', 'Action', 'Actor type', 'Actor name', 'Details'];
       const escape = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
-      const lines = [header.map(escape).join(',')];
-      for (const r of rows) {
+      const handoff = {
+        webPath: '/contacts', contactId: customerId,
+        instruction: 'Open the contact in authenticated CRM and export its activity log.',
+      };
+      if (format === 'base64' && rows.length > maxRows) return handoff;
+      const values = rows.map(r => {
         const actorName = r.actorType === 'user'
           ? (r.user?.fullName || r.user?.email || '—')
           : r.actorType === 'bot' ? (r.botName || 'Bot')
           : (r.systemSource || 'System');
-        lines.push([
+        return [
           r.createdAt.toISOString(),
           r.category || '',
           r.action,
           r.actorType,
           actorName,
-          JSON.stringify(r.details),
-        ].map(escape).join(','));
+          JSON.stringify(r.details ?? null),
+        ];
+      });
+      if (format === 'base64') {
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet('Activity');
+        sheet.addRow(header);
+        sheet.addRows(values);
+        const bytes = Buffer.from(await workbook.xlsx.writeBuffer() as ArrayBuffer);
+        if (bytes.length > maxInlineBytes) return handoff;
+        return {
+          filename: 'contact-activity.xlsx', mimeType: xlsxMime,
+          size: bytes.length, data: bytes.toString('base64'),
+        };
       }
+      const lines = [header, ...values].map(row => row.map(escape).join(','));
       const csv = '﻿' + lines.join('\n');  // BOM cho Excel hiểu UTF-8
 
       const filename = `timeline-${contact.fullName || customerId}-${new Date().toISOString().slice(0, 10)}.csv`;

@@ -17,73 +17,98 @@
 
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import { checkZaloAccess } from './zalo-access-middleware.js';
+import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { scanGroupRoster } from './group-roster.js';
 
-export async function processGroupScan(scanId: string): Promise<void> {
-  const scan = await prisma.groupScan.findUnique({ where: { id: scanId } });
+export async function processGroupScan(scanId: string, legacyRequester?: string): Promise<void> {
+  const scan = await runSystemQuery(() => prisma.groupScan.findUnique({ where: { id: scanId } }));
   if (!scan) {
     logger.warn(`[group-scan-worker] scan ${scanId} not found — skip`);
     return;
   }
   const { orgId, zaloAccountId } = scan;
-  const groupIds: string[] = Array.isArray(scan.groupIds)
-    ? (scan.groupIds as unknown[]).map(String)
-    : [];
+  const requestedById = scan.requestedById ?? legacyRequester;
+  if (['completed', 'failed', 'partial'].includes(scan.state)) return;
+  return withTenant(orgId, async () => {
+    const mayScan = async () => {
+      if (!requestedById) return true;
+      const [actor, account] = await Promise.all([
+        prisma.user.findFirst({ where: { id: requestedById, orgId, isActive: true }, select: { role: true } }),
+        prisma.zaloAccount.findFirst({ where: { id: zaloAccountId, orgId, archivedAt: null }, select: { id: true } }),
+      ]);
+      return !!actor && !!account && await checkZaloAccess({
+        userId: requestedById, orgId, role: actor.role, zaloAccountId, minPermission: 'read',
+      }) === 'ok';
+    };
+    const stopIfRevoked = async () => {
+      if (await mayScan()) return false;
+      await prisma.groupScan.update({ where: { id: scanId }, data: {
+        state: 'failed', error: 'access_revoked', completedAt: new Date(),
+      } });
+      return true;
+    };
+    if (await stopIfRevoked()) return;
+    const groupIds: string[] = Array.isArray(scan.groupIds)
+      ? (scan.groupIds as unknown[]).map(String)
+      : [];
 
-  // Resume: bỏ qua group đã xử lý xong (resumeCursor = group cuối đã done).
-  let startIdx = 0;
-  if (scan.resumeCursor) {
-    const idx = groupIds.indexOf(scan.resumeCursor);
-    if (idx >= 0) startIdx = idx + 1; // group ở resumeCursor đã xong → bắt đầu sau nó
-  }
-
-  await prisma.groupScan.update({
-    where: { id: scanId },
-    data: {
-      state: 'running',
-      startedAt: scan.startedAt ?? new Date(),
-      totalGroups: groupIds.length,
-    },
-  });
-
-  let anyFailed = false;
-  let anyTruncated = false;
-
-  for (let i = startIdx; i < groupIds.length; i++) {
-    const groupId = groupIds[i];
-    try {
-      const added = await scanGroupRoster(orgId, zaloAccountId, groupId);
-      if (added.truncated) anyTruncated = true;
-      // Cập nhật tiến độ + resumeCursor SAU khi group xong (atomic increment).
-      // Member của group truncated VẪN được đếm (đã upsert) — chỉ scan = partial.
-      await prisma.groupScan.update({
-        where: { id: scanId },
-        data: {
-          resumeCursor: groupId,
-          scannedGroups: { increment: 1 },
-          memberCount: { increment: added.members },
-          friendCount: { increment: added.friends },
-        },
-      });
-    } catch (err) {
-      anyFailed = true;
-      logger.error(
-        `[group-scan-worker] scan=${scanId} group=${groupId} failed: ${(err as Error).message}`,
-      );
-      // Vẫn ghi cursor để resume không lặp lại group lỗi này; group khác tiếp tục.
-      await prisma.groupScan.update({
-        where: { id: scanId },
-        data: { resumeCursor: groupId, error: (err as Error).message.slice(0, 500) },
-      });
-      // NOTE: KHÔNG re-throw — 1 group lỗi không hủy cả scan (AC #7 → state=partial).
+    // Resume: bỏ qua group đã xử lý xong (resumeCursor = group cuối đã done).
+    let startIdx = 0;
+    if (scan.resumeCursor) {
+      const idx = groupIds.indexOf(scan.resumeCursor);
+      if (idx >= 0) startIdx = idx + 1; // group ở resumeCursor đã xong → bắt đầu sau nó
     }
-  }
 
-  // partial khi có group lỗi HOẶC roster thiếu (truncated); completed nếu đầy đủ.
-  const finalState = anyFailed || anyTruncated ? 'partial' : 'completed';
-  await prisma.groupScan.update({
-    where: { id: scanId },
-    data: { state: finalState, completedAt: new Date() },
+    await prisma.groupScan.update({
+      where: { id: scanId },
+      data: {
+        state: 'running',
+        startedAt: scan.startedAt ?? new Date(),
+        totalGroups: groupIds.length,
+      },
+    });
+
+    let anyFailed = false;
+    let anyTruncated = false;
+
+    for (let i = startIdx; i < groupIds.length; i++) {
+      if (i > startIdx && await stopIfRevoked()) return;
+      const groupId = groupIds[i];
+      try {
+        const added = await scanGroupRoster(orgId, zaloAccountId, groupId);
+        if (added.truncated) anyTruncated = true;
+        // Cập nhật tiến độ + resumeCursor SAU khi group xong (atomic increment).
+        // Member của group truncated VẪN được đếm (đã upsert) — chỉ scan = partial.
+        await prisma.groupScan.update({
+          where: { id: scanId },
+          data: {
+            resumeCursor: groupId,
+            scannedGroups: { increment: 1 },
+            memberCount: { increment: added.members },
+            friendCount: { increment: added.friends },
+          },
+        });
+      } catch (err) {
+        anyFailed = true;
+        logger.error(
+          `[group-scan-worker] scan=${scanId} group=${groupId} failed: ${(err as Error).message}`,
+        );
+        // Vẫn ghi cursor để resume không lặp lại group lỗi này; group khác tiếp tục.
+        await prisma.groupScan.update({
+          where: { id: scanId },
+          data: { resumeCursor: groupId, error: (err as Error).message.slice(0, 500) },
+        });
+        // NOTE: KHÔNG re-throw — 1 group lỗi không hủy cả scan (AC #7 → state=partial).
+      }
+    }
+
+    // partial khi có group lỗi HOẶC roster thiếu (truncated); completed nếu đầy đủ.
+    const finalState = anyFailed || anyTruncated ? 'partial' : 'completed';
+    await prisma.groupScan.update({
+      where: { id: scanId },
+      data: { state: finalState, completedAt: new Date() },
+    });
+    logger.info(`[group-scan-worker] scan=${scanId} done state=${finalState}`);
   });
-  logger.info(`[group-scan-worker] scan=${scanId} done state=${finalState}`);
 }

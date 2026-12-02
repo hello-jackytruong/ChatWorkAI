@@ -10,7 +10,8 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { requireCustomerListAccess } from './list-access.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { revalidatePhone, parseAndDedup } from './list-import-service.js';
@@ -24,6 +25,8 @@ import {
 import { randomUUID } from 'node:crypto';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
 import { onPhoneUidResolved } from './list-event-handlers.js';
+import { assertContactEditable } from '../contacts/contact-scope.js';
+import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 
 type EntryStatusTab =
@@ -39,6 +42,7 @@ type EntryStatusTab =
 
 export async function customerListEntryRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', requireCustomerListAccess);
 
   // ─── GET /customer-lists/:id/entries ───
   app.get<{
@@ -200,6 +204,17 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
     }
   });
 
+  app.get<{ Params: { id: string; entryId: string } }>('/api/v1/customer-lists/:id/entries/:entryId', async (request, reply) => {
+    const { id, entryId } = request.params;
+    const result = await prisma.customerListEntry.findFirst({
+      where: { id: entryId, customerListId: id, customerList: { orgId: request.user!.orgId } },
+      select: { id: true, rowIndex: true, nameRaw: true, phoneRaw: true, phoneE164: true, phoneValid: true,
+        personalNote: true, status: true, hasZalo: true, zaloName: true, createdAt: true, enrichedAt: true },
+    });
+    if (!result) return reply.code(404).send({ error: 'Entry not found', code: 'CUSTOMER_LIST_ENTRY_NOT_FOUND' });
+    return result;
+  });
+
   // ─── POST /customer-lists/:id/entries/bulk ───
   // Body: { entryIds: string[], action: 'skip' | 'overwrite' | 'keep_both' | 'delete' }
   //   skip: mark status='skipped' (won't be enriched/used in campaigns)
@@ -214,7 +229,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
     const { id } = request.params;
     const { entryIds, action } = request.body ?? { entryIds: [], action: 'skip' };
 
-    if (!Array.isArray(entryIds) || entryIds.length === 0) {
+    if (!Array.isArray(entryIds) || entryIds.length === 0 || entryIds.length > 100) {
       return reply.status(400).send({ error: 'entryIds_required' });
     }
 
@@ -237,9 +252,11 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
             where: { id: { in: entryIds }, customerListId: id },
             data: { status: 'skipped' },
           })).count;
-          // Append SKIPPED_BY_SALE message cho mỗi entry
-          await Promise.all(entryIds.map((eid) =>
-            appendSystemMessage(eid, { type: 'SKIPPED_BY_SALE', text: 'Sale loại' })
+          const entries = await prisma.customerListEntry.findMany({
+            where: { id: { in: entryIds }, customerListId: id }, select: { id: true },
+          });
+          await Promise.all(entries.map((entry) =>
+            appendSystemMessage(entry.id, { type: 'SKIPPED_BY_SALE', text: 'Sale loại' })
           ));
           break;
         case 'keep_both':
@@ -259,11 +276,33 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
             where: { id: { in: entryIds }, customerListId: id },
           })).count;
           break;
-        case 'overwrite':
-          // For dup_with_crm: chuyển nameRaw/phone từ entry → Contact existing
-          // TODO Phase 2: merge logic chi tiết hơn (handle full Contact field set)
-          affected = 0;
+        case 'overwrite': {
+          const entries = await prisma.customerListEntry.findMany({
+            where: { id: { in: entryIds }, customerListId: id, phoneValid: true, dupWithContactId: { not: null } },
+            select: { nameRaw: true, phoneE164: true, dupWithContactId: true },
+            orderBy: [{ rowIndex: 'asc' }, { id: 'asc' }],
+          });
+          const applied = new Set<string>();
+          for (const entry of entries) {
+            const target = entry.dupWithContactId;
+            const normalized = entry.phoneE164?.replace(/\D/g, '');
+            const name = entry.nameRaw?.trim();
+            if (!target || !normalized || !name || applied.has(target)) continue;
+            try {
+              await assertContactEditable({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: target });
+            } catch (err) {
+              if ([403, 404].includes((err as { statusCode?: number }).statusCode ?? 0)) continue;
+              throw err;
+            }
+            const update = await prisma.contact.updateMany({
+              where: { id: target, orgId: user.orgId, phoneNormalized: normalized },
+              data: { fullName: name.slice(0, 160) },
+            });
+            if (update.count) applied.add(target);
+          }
+          affected = applied.size;
           break;
+        }
         default:
           return reply.status(400).send({ error: 'invalid_action' });
       }
@@ -587,31 +626,46 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
 
   // ─── POST /customer-lists/:id/entries/:entryId/find-zalo ───
   // Phase 2026-05-30 — Sale bấm "Tìm Zalo" thủ công cho 1 lead bằng nick chọn từ popup.
-  // HỢP LỆ (thủ công 1 KH/1 click, KHÔNG vi phạm cấm auto-quét). Tìm ra → update entry
-  // qua onPhoneUidResolved. Không ra → đánh dấu hasZalo=false (anh chốt 2026-05-30).
+  // Browser matches feed the existing organization-wide event. An MCP lookup updates its selected entry.
   app.post<{ Params: { id: string; entryId: string }; Body: { zaloAccountId?: string } }>(
     '/api/v1/customer-lists/:id/entries/:entryId/find-zalo',
     async (request, reply) => {
       const user = request.user!;
       const { id, entryId } = request.params;
       const { zaloAccountId } = request.body ?? {};
-      if (!zaloAccountId) return reply.status(400).send({ error: 'zaloAccountId required' });
+      if (typeof zaloAccountId !== 'string' || !zaloAccountId) {
+        return reply.status(400).send({ error: 'zaloAccountId required' });
+      }
 
+      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      const customerList = viaMcp
+        ? { orgId: user.orgId, archivedAt: null, ...applyOwnerScope(await getOwnerScope({
+          userId: user.id, orgId: user.orgId, legacyRole: user.role,
+        })) }
+        : { orgId: user.orgId };
+      const entryWhere = { id: entryId, customerListId: id, customerList };
       const entry = await prisma.customerListEntry.findFirst({
-        where: { id: entryId, customerListId: id, customerList: { orgId: user.orgId } },
-        select: { id: true, phoneE164: true, phoneRaw: true, phoneValid: true },
+        where: entryWhere,
+        select: {
+          phoneE164: true, phoneValid: true, status: true, updatedAt: true, hasZalo: true, resolvedByNickId: true,
+        },
       });
       if (!entry) return reply.status(404).send({ error: 'entry_not_found' });
-      if (!entry.phoneValid || !entry.phoneE164) {
+      if (!entry.phoneValid || !entry.phoneE164 || (viaMcp && entry.status === 'invalid')) {
         return reply.status(400).send({ error: 'phone_invalid', detail: 'SĐT chưa hợp lệ, sửa số trước khi tìm Zalo' });
+      }
+      if (viaMcp && entry.status === 'skipped') {
+        return reply.status(409).send({ error: 'entry_skipped', code: 'CUSTOMER_LIST_ENTRY_SKIPPED' });
       }
 
       // Check quyền nick: nick phải thuộc org user (zaloOps.findUser tự verify connect)
       const nick = await prisma.zaloAccount.findFirst({
-        where: { id: zaloAccountId, orgId: user.orgId },
+        where: { id: zaloAccountId, orgId: user.orgId, archivedAt: null },
         select: { id: true },
       });
-      if (!nick) return reply.status(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
+      const canReadNick = nick && await checkZaloAccess({ userId: user.id, orgId: user.orgId, role: user.role,
+        zaloAccountId, minPermission: 'read' }) === 'ok';
+      if (!canReadNick) return reply.status(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
 
       const phone = entry.phoneE164.replace(/[^\d]/g, ''); // "84xxx"
       try {
@@ -619,29 +673,49 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
         const u = (result as Record<string, unknown>) || {};
         const uid = String(u.uid || u.userId || '') || null;
 
-        if (!uid) {
-          // Không ra Zalo → đánh dấu hasZalo=false (anh chốt). Chỉ entry này + status.
+        const zaloName = String(u.zaloName || u.displayName || u.display_name || '') || null;
+        const zaloGlobalId = String(u.globalId || '') || null;
+
+        if (viaMcp) {
+          const saved = await tenantTransaction(async (tx) => {
+            // Serialize with archive and other lookups while updating the entry and its list counters.
+            const locked = await tx.$queryRaw<Array<{ id: string }>>`
+              SELECT id FROM customer_lists WHERE id = ${id} AND org_id = ${user.orgId} FOR UPDATE
+            `;
+            if (!locked.length) return false;
+            const updated = await tx.customerListEntry.updateMany({
+              where: {
+                ...entryWhere, phoneE164: entry.phoneE164, phoneValid: true, status: entry.status, updatedAt: entry.updatedAt,
+              },
+              data: {
+                hasZalo: Boolean(uid), status: 'enriched', enrichedAt: new Date(),
+                ...(uid && (!entry.hasZalo || !entry.resolvedByNickId) && {
+                  zaloUid: uid, zaloGlobalId, zaloName, resolvedByNickId: zaloAccountId,
+                }),
+              },
+            });
+            if (!updated.count) return false;
+            await recomputeListCounters(id, tx);
+            return true;
+          });
+          if (!saved) return reply.code(409).send({ code: 'CUSTOMER_LIST_ENTRY_CHANGED' });
+        } else if (uid) {
+          await onPhoneUidResolved({
+            orgId: user.orgId, phoneNormalized: phone, zaloUidInNick: uid, zaloAccountId, zaloGlobalId,
+            zaloDisplayName: zaloName,
+          });
+        } else {
           await prisma.customerListEntry.updateMany({
             where: { id: entryId, customerListId: id },
             data: { hasZalo: false, status: 'enriched', enrichedAt: new Date() },
           });
           await recomputeListCounters(id);
-          return reply.send({ found: false, reason: 'no_zalo', detail: 'SĐT này không có Zalo' });
         }
-
-        // Tìm ra → update tất cả entry cùng SĐT qua handler có sẵn (idempotent)
-        await onPhoneUidResolved({
-          orgId: user.orgId,
-          phoneNormalized: phone,
-          zaloUidInNick: uid,
-          zaloAccountId,
-          zaloGlobalId: String(u.globalId || '') || null,
-          zaloDisplayName: String(u.zaloName || u.displayName || u.display_name || '') || null,
-        });
+        if (!uid) return reply.send({ found: false, reason: 'no_zalo', detail: 'SĐT này không có Zalo' });
         return reply.send({
           found: true,
           uid,
-          zaloName: String(u.zaloName || u.displayName || '') || null,
+          zaloName: viaMcp ? zaloName : String(u.zaloName || u.displayName || '') || null,
           avatar: String(u.avatar || '') || null,
         });
       } catch (err: unknown) {
@@ -658,7 +732,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
         }
         // Lỗi khác = coi như không tìm thấy
         logger.warn({ err, entryId, zaloAccountId }, '[find-zalo] lookup failed');
-        return reply.send({ found: false, reason: 'lookup_failed', detail: String(e?.message || err) });
+        return reply.status(502).send({ found: false, reason: 'lookup_failed', code: 'ZALO_LOOKUP_FAILED' });
       }
     },
   );
@@ -782,15 +856,18 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
  * Lưu ý: dup counters đếm theo dup_*_id fields độc lập — 1 entry có thể đồng thời
  * trùng list + trùng CRM (cả 2 fields set) → count vào cả 2.
  */
-export async function recomputeListCounters(listId: string): Promise<void> {
+export async function recomputeListCounters(
+  listId: string,
+  db: Pick<typeof prisma, 'customerList' | 'customerListEntry'> = prisma,
+): Promise<void> {
   const [counts, grouped] = await Promise.all([
     // Aggregate counters đọc trực tiếp từ DB
-    prisma.customerListEntry.aggregate({
+    db.customerListEntry.aggregate({
       where: { customerListId: listId },
       _count: { _all: true },
     }),
     // Group by status để separate counters
-    prisma.customerListEntry.groupBy({
+    db.customerListEntry.groupBy({
       by: ['status', 'hasZalo'],
       where: { customerListId: listId },
       _count: true,
@@ -800,16 +877,16 @@ export async function recomputeListCounters(listId: string): Promise<void> {
   const total = counts._count._all;
 
   const [dupInList, dupCross, dupCrm, valid] = await Promise.all([
-    prisma.customerListEntry.count({
+    db.customerListEntry.count({
       where: { customerListId: listId, dupInListWithEntryId: { not: null } },
     }),
-    prisma.customerListEntry.count({
+    db.customerListEntry.count({
       where: { customerListId: listId, dupWithListId: { not: null } },
     }),
-    prisma.customerListEntry.count({
+    db.customerListEntry.count({
       where: { customerListId: listId, dupWithContactId: { not: null } },
     }),
-    prisma.customerListEntry.count({
+    db.customerListEntry.count({
       where: { customerListId: listId, phoneValid: true },
     }),
   ]);
@@ -835,7 +912,7 @@ export async function recomputeListCounters(listId: string): Promise<void> {
     if (g.status === 'validated') pendingLookup += count;
   }
 
-  await prisma.customerList.update({
+  await db.customerList.update({
     where: { id: listId },
     data: {
       totalEntries: total,

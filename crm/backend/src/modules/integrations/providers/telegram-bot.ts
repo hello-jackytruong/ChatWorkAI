@@ -3,7 +3,6 @@
  * Config shape: { botToken: string, chatId: string }
  */
 import { prisma } from '../../../shared/database/prisma-client.js';
-import { logger } from '../../../shared/utils/logger.js';
 
 interface TelegramConfig {
   botToken?: string;
@@ -16,7 +15,7 @@ export async function sendTelegramNotification(
 ): Promise<{ direction: 'export'; recordCount: number; status: 'success' | 'failed'; errorMessage?: string }> {
   const { botToken, chatId } = config;
 
-  if (!botToken || !chatId) {
+  if (!botToken || !/^[0-9]+:[\w-]+$/.test(botToken) || !chatId) {
     return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: 'Missing botToken or chatId' };
   }
 
@@ -51,18 +50,16 @@ export async function sendTelegramNotification(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown' }),
       signal: AbortSignal.timeout(15_000),
+      redirect: 'error',
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      logger.error('[telegram-bot] API error:', body);
-      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Telegram API ${response.status}: ${body.slice(0, 200)}` };
+      await response.body?.cancel();
+      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Telegram API ${response.status}` };
     }
-
-    logger.info(`[telegram-bot] Sent daily summary to chat ${chatId}`);
+    await response.body?.cancel();
     return { direction: 'export', recordCount: 1, status: 'success' };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: msg };
+  } catch {
+    return { direction: 'export', recordCount: 0, status: 'failed' };
   }
 }

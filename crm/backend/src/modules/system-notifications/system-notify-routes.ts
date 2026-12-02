@@ -1,3 +1,4 @@
+import { imageSize } from 'image-size';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -6,7 +7,8 @@ import { normalizePhone } from '../../shared/utils/phone.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
+import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
+import { getZaloScope, requireAccountVisible } from '../zalo/zalo-scope.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { resolveSystemNotifyRecipient, sendSystemNotificationToUser, resolveUidBySenderFindUser } from './system-notify-service.js';
 import { DEFAULT_WELCOME_TEMPLATE, buildWelcomeMessage, validateTemplate, toZaloStyles } from './welcome-message-builder.js';
@@ -94,6 +96,52 @@ async function listRecipientRows(orgId: string) {
   }));
 }
 
+async function readRecipientState(orgId: string, query: { limit?: string; offset?: string }) {
+  const org = await prisma.organization.findUnique({
+    where: { id: orgId }, select: { systemNotifyZaloAccountId: true },
+  });
+  const sender = org?.systemNotifyZaloAccountId ?? null;
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '', 10) || 50, 1), 200);
+  const offset = Math.max(Number.parseInt(query.offset ?? '', 10) || 0, 0);
+  const where = { orgId, isActive: true };
+  const [members, total] = await Promise.all([
+    prisma.user.findMany({
+      where, orderBy: [{ fullName: 'asc' }, { id: 'asc' }], take: limit, skip: offset,
+      select: { id: true, fullName: true, phone: true, systemNotifyRecipients: {
+        where: { orgId, senderZaloAccountId: sender }, orderBy: { updatedAt: 'desc' }, take: 1,
+        select: { id: true, status: true, lastVerifiedAt: true },
+      } },
+    }),
+    prisma.user.count({ where }),
+  ]);
+  const senderOffline = sender ? zaloPool.getStatus(sender) !== 'connected' : false;
+  const summary: Record<string, number> = {};
+  const recipients = members.map(({ id, fullName, phone, systemNotifyRecipients }) => {
+    const previous = systemNotifyRecipients[0];
+    const status = !sender ? 'missing_system_sender' :
+      previous?.status === 'ready' && senderOffline ? 'sender_disconnected' :
+      previous?.status ?? (phone ? 'missing_internal_contact' : 'missing_internal_phone');
+    summary[status] = (summary[status] ?? 0) + 1;
+    return {
+      user: { id, fullName },
+      recipient: { id: previous?.id ?? null, lastVerifiedAt: previous?.lastVerifiedAt ?? null, status },
+    };
+  });
+  return { recipients, summary, total, limit, offset };
+}
+
+const retryableNotificationTypes = new Set(['test', 'appointment_created', 'appointment_manager_digest', 'sticky_hold_notification']);
+const welcomeImageMimes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+
+function notificationResponse(request: FastifyRequest, notification: { id: string; status: string; channel: string; createdAt?: Date }) {
+  return {
+    ok: notification.status === 'sent',
+    notification: isOrganizationMcp(request)
+      ? { id: notification.id, status: notification.status, channel: notification.channel, createdAt: notification.createdAt }
+      : notification,
+  };
+}
+
 export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
@@ -128,8 +176,8 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
 
       // 2026-06-11 FIX: trả status SỐNG từ pool thay DB status — DB hay kẹt 'qr_pending'
       // sau re-QR dù pool đang connected → picker nick gửi hiện "(offline)"/Offline sai.
-      const withLive = <T extends { id: string; status: string }>(n: T): T =>
-        ({ ...n, status: zaloPool.getStatus(n.id) });
+      const withLive = <T extends { id: string; status: string; displayName: string | null; avatarUrl: string | null }>(n: T) =>
+        ({ ...(isOrganizationMcp(request) ? { id: n.id, displayName: n.displayName, avatarUrl: n.avatarUrl } : n), status: zaloPool.getStatus(n.id) });
       return {
         systemNotifyZaloAccountId: org?.systemNotifyZaloAccountId ?? null,
         systemNotifyNick: org?.systemNotifyNick ? withLive(org.systemNotifyNick) : null,
@@ -147,8 +195,9 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       const accountId = body.zaloAccountId ?? null;
 
       if (accountId !== null) {
+        if (isOrganizationMcp(request) && !await requireAccountVisible(request, reply, accountId)) return;
         const nick = await prisma.zaloAccount.findFirst({
-          where: { id: accountId, orgId: currentUser.orgId },
+          where: { id: accountId, orgId: currentUser.orgId, archivedAt: null },
           select: { id: true, status: true, displayName: true },
         });
         if (!nick) return reply.status(404).send({ error: 'Nick không tồn tại trong org' });
@@ -162,6 +211,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         data: { systemNotifyZaloAccountId: accountId },
       });
 
+      await auditOrganizationAction(currentUser, 'system_notification.sender_update', 'zalo_account', accountId);
       return { ok: true, systemNotifyZaloAccountId: accountId };
     },
   );
@@ -171,6 +221,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: requireGrant('settings', 'access') },
     async (request: FastifyRequest) => {
       const currentUser = request.user!;
+      if (isOrganizationMcp(request)) return readRecipientState(currentUser.orgId, request.query as { limit?: string; offset?: string });
       const recipients = await listRecipientRows(currentUser.orgId);
       const summary = recipients.reduce<Record<string, number>>((acc, row) => {
         acc[row.recipient.status] = (acc[row.recipient.status] ?? 0) + 1;
@@ -185,6 +236,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: requireGrant('settings', 'access') },
     async (request: FastifyRequest) => {
       const currentUser = request.user!;
+      if (isOrganizationMcp(request)) return readRecipientState(currentUser.orgId, request.query as { limit?: string; offset?: string });
       const recipients = await listRecipientRows(currentUser.orgId);
       const summary = recipients.reduce<Record<string, number>>((acc, row) => {
         acc[row.recipient.status] = (acc[row.recipient.status] ?? 0) + 1;
@@ -236,79 +288,95 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       }
 
       // Lấy UID hiện đang lưu (để báo admin biết có thay đổi không)
-      const existing = await prisma.systemNotifyRecipient.findUnique({
-        where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
-        select: { threadIdInSenderView: true },
-      });
-      const previousUid = existing?.threadIdInSenderView ?? null;
-
       const phone = normalizePhone(targetUser.phone) || targetUser.phone;
-      const outcome = await resolveUidBySenderFindUser(senderId, phone, targetUser.fullName);
-      await logPhoneSearch({
-        orgId: currentUser.orgId, accountId: senderId, userId: currentUser.id, phone,
-        result: outcome.result === 'found' ? 'found_zalo' : outcome.result,
-        foundUid: outcome.uid, errorCode: outcome.errorCode,
-      });
+      return runOrganizationAction(request, reply, async () => {
+        const existing = await prisma.systemNotifyRecipient.findUnique({
+          where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
+          select: { threadIdInSenderView: true },
+        });
+        const previousUid = existing?.threadIdInSenderView ?? null;
 
-      // Không tìm thấy UID
-      if (!outcome.uid) {
+        const outcome = await resolveUidBySenderFindUser(senderId, phone, targetUser.fullName);
+        await logPhoneSearch({
+          orgId: currentUser.orgId, accountId: senderId, userId: currentUser.id, phone,
+          result: outcome.result === 'found' ? 'found_zalo' : outcome.result,
+          foundUid: outcome.uid, errorCode: outcome.errorCode,
+        });
+
+        // Không tìm thấy UID
+        if (!outcome.uid) {
+          const recipient = await prisma.systemNotifyRecipient.upsert({
+            where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
+            create: {
+              orgId: currentUser.orgId, targetUserId: userId, senderZaloAccountId: senderId,
+              status: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'uid_not_found',
+              error: outcome.errorMessage, lastVerifiedAt: new Date(),
+            },
+            update: {
+              status: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'uid_not_found',
+              error: outcome.errorMessage, lastVerifiedAt: new Date(),
+            },
+          });
+          if (isOrganizationMcp(request)) {
+            const verdict = outcome.result === 'lookup_failed' ? 'lookup_failed' : 'no_zalo';
+            await auditOrganizationAction(currentUser, 'system_notification.check_recipient', 'user', userId, { status: verdict });
+            return { ok: false, found: false, verdict, lastVerifiedAt: recipient.lastVerifiedAt };
+          }
+          return reply.status(outcome.result === 'lookup_failed' ? 503 : 200).send({
+            ok: false, found: false, verdict: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'no_zalo',
+            error: outcome.errorMessage, recipient,
+          });
+        }
+
+        // Tìm thấy UID nhưng TÊN LỆCH → CHẶN, không set ready, báo admin
+        if (!outcome.nameMatched) {
+          const recipient = await prisma.systemNotifyRecipient.upsert({
+            where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
+            create: {
+              orgId: currentUser.orgId, targetUserId: userId, senderZaloAccountId: senderId,
+              status: 'uid_not_found',
+              error: `UID tìm được trỏ tới "${outcome.zaloName}" — KHÔNG khớp nhân viên "${targetUser.fullName}". Đã chặn để tránh gửi nhầm.`,
+              lastVerifiedAt: new Date(),
+            },
+            update: {
+              status: 'uid_not_found',
+              error: `UID tìm được trỏ tới "${outcome.zaloName}" — KHÔNG khớp nhân viên "${targetUser.fullName}". Đã chặn để tránh gửi nhầm.`,
+              lastVerifiedAt: new Date(),
+            },
+          });
+          if (isOrganizationMcp(request)) {
+            await auditOrganizationAction(currentUser, 'system_notification.check_recipient', 'user', userId, { status: 'name_mismatch' });
+            return { ok: false, found: true, verdict: 'name_mismatch', lastVerifiedAt: recipient.lastVerifiedAt };
+          }
+          return reply.send({
+            ok: false, found: true, verdict: 'name_mismatch',
+            uid: outcome.uid, zaloName: outcome.zaloName, userName: targetUser.fullName,
+            previousUid, changed: previousUid !== outcome.uid, recipient,
+          });
+        }
+
+        // Khớp tên → set ready + lưu UID đúng
         const recipient = await prisma.systemNotifyRecipient.upsert({
           where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
           create: {
             orgId: currentUser.orgId, targetUserId: userId, senderZaloAccountId: senderId,
-            status: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'uid_not_found',
-            error: outcome.errorMessage, lastVerifiedAt: new Date(),
+            threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date(),
           },
           update: {
-            status: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'uid_not_found',
-            error: outcome.errorMessage, lastVerifiedAt: new Date(),
+            threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date(),
           },
         });
-        return reply.status(outcome.result === 'lookup_failed' ? 503 : 200).send({
-          ok: false, found: false, verdict: outcome.result === 'lookup_failed' ? 'lookup_failed' : 'no_zalo',
-          error: outcome.errorMessage, recipient,
-        });
-      }
-
-      // Tìm thấy UID nhưng TÊN LỆCH → CHẶN, không set ready, báo admin
-      if (!outcome.nameMatched) {
-        const recipient = await prisma.systemNotifyRecipient.upsert({
-          where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
-          create: {
-            orgId: currentUser.orgId, targetUserId: userId, senderZaloAccountId: senderId,
-            status: 'uid_not_found',
-            error: `UID tìm được trỏ tới "${outcome.zaloName}" — KHÔNG khớp nhân viên "${targetUser.fullName}". Đã chặn để tránh gửi nhầm.`,
-            lastVerifiedAt: new Date(),
-          },
-          update: {
-            status: 'uid_not_found',
-            error: `UID tìm được trỏ tới "${outcome.zaloName}" — KHÔNG khớp nhân viên "${targetUser.fullName}". Đã chặn để tránh gửi nhầm.`,
-            lastVerifiedAt: new Date(),
-          },
-        });
+        if (isOrganizationMcp(request)) {
+          const verdict = previousUid && previousUid !== outcome.uid ? 'updated' : 'pass';
+          await auditOrganizationAction(currentUser, 'system_notification.check_recipient', 'user', userId, { status: verdict });
+          return { ok: true, found: true, verdict, lastVerifiedAt: recipient.lastVerifiedAt };
+        }
         return reply.send({
-          ok: false, found: true, verdict: 'name_mismatch',
+          ok: true, found: true,
+          verdict: previousUid && previousUid !== outcome.uid ? 'updated' : 'pass',
           uid: outcome.uid, zaloName: outcome.zaloName, userName: targetUser.fullName,
           previousUid, changed: previousUid !== outcome.uid, recipient,
         });
-      }
-
-      // Khớp tên → set ready + lưu UID đúng
-      const recipient = await prisma.systemNotifyRecipient.upsert({
-        where: { targetUserId_senderZaloAccountId: { targetUserId: userId, senderZaloAccountId: senderId } },
-        create: {
-          orgId: currentUser.orgId, targetUserId: userId, senderZaloAccountId: senderId,
-          threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date(),
-        },
-        update: {
-          threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date(),
-        },
-      });
-      return reply.send({
-        ok: true, found: true,
-        verdict: previousUid && previousUid !== outcome.uid ? 'updated' : 'pass',
-        uid: outcome.uid, zaloName: outcome.zaloName, userName: targetUser.fullName,
-        previousUid, changed: previousUid !== outcome.uid, recipient,
       });
     },
   );
@@ -336,60 +404,63 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'Nick gửi hệ thống đang offline', status: 'sender_disconnected' });
       }
 
-      const users = await prisma.user.findMany({
-        where: { orgId: currentUser.orgId, isActive: true, phone: { not: null } },
-        select: { id: true, fullName: true, phone: true },
-        orderBy: { fullName: 'asc' },
+      return runOrganizationAction(request, reply, async () => {
+        const users = await prisma.user.findMany({
+          where: { orgId: currentUser.orgId, isActive: true, phone: { not: null } },
+          select: { id: true, fullName: true, phone: true },
+          orderBy: { fullName: 'asc' },
+        });
+
+        const summary = { total: users.length, ready: 0, updated: 0, mismatch: 0, no_zalo: 0, failed: 0, skipped: 0 };
+        const changes: Array<{ userName: string | null; verdict: string; zaloName: string | null }> = [];
+
+        for (const u of users) {
+          const phone = normalizePhone(u.phone) || u.phone!;
+          const existing = await prisma.systemNotifyRecipient.findUnique({
+            where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
+            select: { threadIdInSenderView: true },
+          });
+          const previousUid = existing?.threadIdInSenderView ?? null;
+          const outcome = await resolveUidBySenderFindUser(senderId, phone, u.fullName);
+          await logPhoneSearch({
+            orgId: currentUser.orgId, accountId: senderId, userId: currentUser.id, phone,
+            result: outcome.result === 'found' ? 'found_zalo' : outcome.result, foundUid: outcome.uid, errorCode: outcome.errorCode,
+          });
+
+          if (outcome.result === 'lookup_failed') { summary.failed++; continue; }
+          if (!outcome.uid) {
+            summary.no_zalo++;
+            await prisma.systemNotifyRecipient.upsert({
+              where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
+              create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, status: 'uid_not_found', error: outcome.errorMessage, lastVerifiedAt: new Date() },
+              update: { status: 'uid_not_found', error: outcome.errorMessage, lastVerifiedAt: new Date() },
+            });
+            continue;
+          }
+          if (!outcome.nameMatched) {
+            summary.mismatch++;
+            changes.push({ userName: u.fullName, verdict: 'name_mismatch', zaloName: outcome.zaloName });
+            await prisma.systemNotifyRecipient.upsert({
+              where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
+              create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, status: 'uid_not_found', error: `UID trỏ tới "${outcome.zaloName}" KHÔNG khớp "${u.fullName}"`, lastVerifiedAt: new Date() },
+              update: { status: 'uid_not_found', error: `UID trỏ tới "${outcome.zaloName}" KHÔNG khớp "${u.fullName}"`, lastVerifiedAt: new Date() },
+            });
+            continue;
+          }
+          const changed = previousUid !== null && previousUid !== outcome.uid;
+          if (changed) { summary.updated++; changes.push({ userName: u.fullName, verdict: 'updated', zaloName: outcome.zaloName }); }
+          else summary.ready++;
+          await prisma.systemNotifyRecipient.upsert({
+            where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
+            create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date() },
+            update: { threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date() },
+          });
+        }
+
+        logger.info(`[system-notify] recheck-all org=${currentUser.orgId}: ${JSON.stringify(summary)}`);
+        await auditOrganizationAction(currentUser, 'system_notification.recheck_recipients', 'zalo_account', senderId, { ...summary });
+        return { ok: true, summary, ...(isOrganizationMcp(request) ? {} : { changes }) };
       });
-
-      const summary = { total: users.length, ready: 0, updated: 0, mismatch: 0, no_zalo: 0, failed: 0, skipped: 0 };
-      const changes: Array<{ userName: string | null; verdict: string; zaloName: string | null }> = [];
-
-      for (const u of users) {
-        const phone = normalizePhone(u.phone) || u.phone!;
-        const existing = await prisma.systemNotifyRecipient.findUnique({
-          where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
-          select: { threadIdInSenderView: true },
-        });
-        const previousUid = existing?.threadIdInSenderView ?? null;
-        const outcome = await resolveUidBySenderFindUser(senderId, phone, u.fullName);
-        await logPhoneSearch({
-          orgId: currentUser.orgId, accountId: senderId, userId: currentUser.id, phone,
-          result: outcome.result === 'found' ? 'found_zalo' : outcome.result, foundUid: outcome.uid, errorCode: outcome.errorCode,
-        });
-
-        if (outcome.result === 'lookup_failed') { summary.failed++; continue; }
-        if (!outcome.uid) {
-          summary.no_zalo++;
-          await prisma.systemNotifyRecipient.upsert({
-            where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
-            create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, status: 'uid_not_found', error: outcome.errorMessage, lastVerifiedAt: new Date() },
-            update: { status: 'uid_not_found', error: outcome.errorMessage, lastVerifiedAt: new Date() },
-          });
-          continue;
-        }
-        if (!outcome.nameMatched) {
-          summary.mismatch++;
-          changes.push({ userName: u.fullName, verdict: 'name_mismatch', zaloName: outcome.zaloName });
-          await prisma.systemNotifyRecipient.upsert({
-            where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
-            create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, status: 'uid_not_found', error: `UID trỏ tới "${outcome.zaloName}" KHÔNG khớp "${u.fullName}"`, lastVerifiedAt: new Date() },
-            update: { status: 'uid_not_found', error: `UID trỏ tới "${outcome.zaloName}" KHÔNG khớp "${u.fullName}"`, lastVerifiedAt: new Date() },
-          });
-          continue;
-        }
-        const changed = previousUid !== null && previousUid !== outcome.uid;
-        if (changed) { summary.updated++; changes.push({ userName: u.fullName, verdict: 'updated', zaloName: outcome.zaloName }); }
-        else summary.ready++;
-        await prisma.systemNotifyRecipient.upsert({
-          where: { targetUserId_senderZaloAccountId: { targetUserId: u.id, senderZaloAccountId: senderId } },
-          create: { orgId: currentUser.orgId, targetUserId: u.id, senderZaloAccountId: senderId, threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date() },
-          update: { threadIdInSenderView: outcome.uid, status: 'ready', error: null, lastVerifiedAt: new Date() },
-        });
-      }
-
-      logger.info(`[system-notify] recheck-all org=${currentUser.orgId}: ${JSON.stringify(summary)}`);
-      return { ok: true, summary, changes };
     },
   );
 
@@ -407,16 +478,19 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!target) return reply.status(404).send({ error: 'User không tồn tại trong org' });
 
-      const notification = await sendSystemNotificationToUser({
-        orgId: currentUser.orgId,
-        targetUserId: body.targetUserId,
-        type: 'test',
-        title: body.title?.trim() || 'Test thông báo hệ thống',
-        content: body.content?.trim() || `Đây là tin test từ CRM gửi bởi ${currentUser.email}.`,
-        priority: body.priority ?? 'normal',
-      });
+      return runOrganizationAction(request, reply, async () => {
+        const notification = await sendSystemNotificationToUser({
+          orgId: currentUser.orgId,
+          targetUserId: target.id,
+          type: 'test',
+          title: body.title?.trim() || 'Test thông báo hệ thống',
+          content: body.content?.trim() || `Đây là tin test từ CRM gửi bởi ${currentUser.email}.`,
+          priority: body.priority ?? 'normal',
+        });
 
-      return { ok: notification.status === 'sent', notification };
+        await auditOrganizationAction(currentUser, 'system_notification.test', 'system_notification', notification.id, { status: notification.status });
+        return notificationResponse(request, notification);
+      });
     },
   );
 
@@ -518,6 +592,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         where: { id: currentUser.orgId },
         data,
       });
+      await auditOrganizationAction(currentUser, 'system_notification.template_update', 'organization', currentUser.orgId);
       return { ok: true };
     },
   );
@@ -537,16 +612,21 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
             if (buf.length > 5 * 1024 * 1024) {
               return reply.status(413).send({ error: 'Ảnh quá 5MB' });
             }
+            const format = imageSize(buf).type;
+            if (!format || welcomeImageMimes[format] !== part.mimetype) {
+              return reply.status(415).send({ code: 'WELCOME_IMAGE_FORMAT_MISMATCH' });
+            }
             const result = await uploadBuffer({ orgId: currentUser.orgId, kind: 'shared' }, buf, part.mimetype, part.filename);
             await prisma.organization.update({
               where: { id: currentUser.orgId },
               data: { welcomeImageUrl: result.url },
             });
+            await auditOrganizationAction(currentUser, 'system_notification.welcome_image_update', 'organization', currentUser.orgId);
             return { ok: true, url: result.url };
           }
         }
       } catch (err) {
-        return reply.status(400).send({ error: `Upload fail: ${(err as Error)?.message}` });
+        return reply.status(400).send({ code: 'WELCOME_IMAGE_UPLOAD_FAILED' });
       }
       return reply.status(400).send({ error: 'Không tìm thấy field "image" trong multipart' });
     },
@@ -632,7 +712,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       const [rows, total, byStatus, byType] = await Promise.all([
         prisma.systemNotification.findMany({
           where,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: limit,
           skip: offset,
           select: {
@@ -684,11 +764,10 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
           id: r.id,
           type: r.type,
           title: r.title,
-          content: r.content,
+          ...(isOrganizationMcp(request) ? {} : { content: r.content, error: r.error }),
           priority: r.priority,
           channel: r.channel,
           status: r.status,
-          error: r.error,
           createdAt: r.createdAt,
           sentAt: r.sentAt,
           conversationId: r.conversationId,
@@ -726,17 +805,29 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!original) return reply.status(404).send({ error: 'Không tìm thấy thông báo' });
 
-      // Gửi lại = tạo bản ghi gửi mới (giữ log gốc làm lịch sử). Reuse service.
-      const notification = await sendSystemNotificationToUser({
-        orgId: currentUser.orgId,
-        targetUserId: original.targetUserId,
-        type: original.type,
-        title: original.title,
-        content: original.content,
-        priority: (original.priority as 'low' | 'normal' | 'high') ?? 'normal',
+      if (original.status !== 'failed') return reply.code(409).send({ code: 'NOTIFICATION_NOT_FAILED' });
+      if (isOrganizationMcp(request) && !retryableNotificationTypes.has(original.type)) {
+        return reply.code(409).send({ code: 'NOTIFICATION_RETRY_REQUIRES_WEB' });
+      }
+      const recipient = await prisma.user.findFirst({
+        where: { id: original.targetUserId, orgId: currentUser.orgId, isActive: true }, select: { id: true },
       });
+      if (!recipient) return reply.code(409).send({ code: 'NOTIFICATION_RECIPIENT_INACTIVE' });
 
-      return { ok: notification.status === 'sent', notification };
+      return runOrganizationAction(request, reply, async () => {
+        // Gửi lại = tạo bản ghi gửi mới (giữ log gốc làm lịch sử). Reuse service.
+        const notification = await sendSystemNotificationToUser({
+          orgId: currentUser.orgId,
+          targetUserId: original.targetUserId,
+          type: original.type,
+          title: original.title,
+          content: original.content,
+          priority: (original.priority as 'low' | 'normal' | 'high') ?? 'normal',
+        });
+
+        await auditOrganizationAction(currentUser, 'system_notification.retry', 'system_notification', id, { status: notification.status });
+        return notificationResponse(request, notification);
+      });
     },
   );
 }

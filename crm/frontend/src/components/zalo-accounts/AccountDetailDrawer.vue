@@ -290,7 +290,7 @@
 
               <div v-if="tgLinkCode" class="tg-code">
                 Gõ trong Telegram cho bot: <code>/link {{ tgLinkCode }}</code>
-                <div class="tg-code-hint">(mã hết hạn sau 10 phút)</div>
+                <div class="tg-code-hint">(mã hết hạn sau {{ tgLinkExpiresInMinutes }} phút)</div>
               </div>
             </template>
           </template>
@@ -414,6 +414,7 @@ const tgStatus = ref<TgStatus | null>(null);
 const tgLoading = ref(false);
 const tgProvisioning = ref(false);
 const tgDisabling = ref(false);
+const tgLinkExpiresInMinutes = ref(60);
 const tgLinkCode = ref<string | null>(null);
 const tgLinkLoading = ref(false);
 const tgError = ref<string | null>(null);
@@ -450,8 +451,9 @@ async function getLinkCode() {
   if (tgLinkLoading.value) return;
   tgLinkLoading.value = true; tgError.value = null;
   try {
-    const { data } = await api.post<{ code: string }>('/telegram-bridge/link-code');
+    const { data } = await api.post<{ code: string; expiresInMinutes: number }>('/telegram-bridge/link-code', { zaloAccountId: props.account!.id });
     tgLinkCode.value = data.code;
+    tgLinkExpiresInMinutes.value = data.expiresInMinutes;
   } catch (e: unknown) {
     tgError.value = (e as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Lấy mã liên kết thất bại.';
   } finally {

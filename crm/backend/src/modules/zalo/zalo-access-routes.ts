@@ -5,6 +5,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { requireAccountManagement } from './zalo-scope.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/utils/logger.js';
@@ -27,11 +28,8 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
 
   // GET /api/v1/zalo-accounts/:id/access — list users with access to this account
   app.get('/api/v1/zalo-accounts/:id/access', async (request: FastifyRequest, reply: FastifyReply) => {
-    const user = request.user!;
     const { id } = request.params as { id: string };
-
-    const account = await prisma.zaloAccount.findFirst({ where: { id, orgId: user.orgId } });
-    if (!account) return reply.status(404).send({ error: 'Zalo account not found' });
+    if (!await requireAccountManagement(request, reply, id)) return;
 
     const accessList = await prisma.zaloAccountAccess.findMany({
       where: { zaloAccountId: id },

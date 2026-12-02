@@ -1,8 +1,10 @@
 import { prisma } from '../../shared/database/prisma-client.js';
-import { meteredSales, readSalesUsage } from '../chatbot/engine/quota.js';
+import { DailyQuotaExceeded, meteredSales, readSalesUsage } from '../chatbot/engine/quota.js';
 import { config } from '../../config/index.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getProviderConfig, getAvailableProviders, resolveProviderApiKey, getProviderBaseUrl } from './provider-registry.js';
+import { getProviderConfig, isValidProvider, resolveProviderConnection, trustedProviderBaseUrl } from './provider-registry.js';
+import { listProviderModels } from './providers/list-models.js';
+import { AiError } from './ai-errors.js';
 import { generateWithAnthropic } from './providers/anthropic.js';
 import { generateWithGemini } from './providers/gemini.js';
 import { generateWithOpenaiCompat } from './providers/openai-compat.js';
@@ -30,46 +32,63 @@ function buildConversationContext(messages: MessageContext[]) {
   return messages
     .map((msg) => {
       const author = msg.senderType === 'self' ? 'staff' : (msg.senderName || 'customer');
-      const content = escapeXmlBoundary(msg.content || '(empty)');
+      const content = escapeXmlBoundary((msg.content || '(empty)').slice(0, 2_000));
       return `[${msg.sentAt.toISOString()}] ${author}: ${content}`;
     })
     .join('\n');
 }
 
-// M53 2026-05-30: exported để ai-virtual-chat-service reuse
-export async function getProviderApiKey(orgId: string, provider: string) {
-  /* Ưu tiên key per-org (UI, mã hoá) → legacy plain → env fallback. */
-  return resolveProviderApiKey(orgId, provider);
-}
+const configDefaults = (orgId: string) => ({
+  orgId, provider: config.aiDefaultProvider, model: config.aiDefaultModel, maxDaily: 500, enabled: true,
+});
 
 export async function getAiConfig(orgId: string) {
-  let aiConfig = await prisma.aiConfig.findUnique({ where: { orgId } });
-  if (!aiConfig) {
-    aiConfig = await prisma.aiConfig.create({
-      data: { orgId, provider: config.aiDefaultProvider, model: config.aiDefaultModel, maxDaily: 500, enabled: true },
-    });
-  }
-  const availableProviders = await getAvailableProviders(orgId);
-  return { ...aiConfig, availableProviders };
+  const existing = await prisma.aiConfig.findUnique({ where: { orgId } });
+  if (existing) return existing;
+  await prisma.aiConfig.createMany({ data: configDefaults(orgId), skipDuplicates: true });
+  return prisma.aiConfig.findUniqueOrThrow({ where: { orgId } });
 }
 
-export async function updateAiConfig(orgId: string, input: { provider?: string; model?: string; maxDaily?: number; enabled?: boolean }) {
-  return prisma.aiConfig.upsert({
-    where: { orgId },
-    create: {
-      orgId,
-      provider: input.provider || config.aiDefaultProvider,
-      model: input.model || config.aiDefaultModel,
-      maxDaily: input.maxDaily ?? 500,
-      enabled: input.enabled ?? true,
-    },
-    update: {
-      provider: input.provider,
-      model: input.model,
-      maxDaily: input.maxDaily,
-      enabled: input.enabled,
-    },
+type ConfigFields = { provider?: string; model?: string; maxDaily?: number; enabled?: boolean };
+type AssistantFields = { aiAssistantEnabled?: boolean; aiAssistantPromptTemplate?: string | null; aiAssistantSkipNoisePattern?: string };
+
+async function assertProviderModel(orgId: string, provider: string, model: string) {
+  if (!isValidProvider(provider)) throw new AiError('AI_PROVIDER_INVALID');
+  const { apiKey, baseUrl } = await resolveProviderConnection(orgId, provider);
+  const models = apiKey ? await listProviderModels(provider, baseUrl, apiKey, orgId).catch(() => null) : null;
+  if (models?.some(({ value }) => value === model)) return;
+  const family = [
+    ['anthropic', /^claude-/i], ['gemini', /^gemini-/i], ['openai', /^(gpt-|chatgpt-|o[1-9](?:-|$))/i],
+    ['qwen', /^qwen/i], ['kimi', /^(kimi-|moonshot-)/i],
+  ] as const;
+  // Keep the Settings manual model fallback when the provider cannot list models.
+  const modelProvider = family.find(([, pattern]) => pattern.test(model))?.[0];
+  if (models?.length || modelProvider && modelProvider !== provider) throw new AiError('AI_MODEL_INVALID');
+}
+
+export async function updateAiConfig(orgId: string, input: ConfigFields) {
+  const current = await getAiConfig(orgId);
+  const provider = input.provider ?? current.provider;
+  const model = input.model ?? current.model;
+  if (provider !== current.provider && input.model === undefined) throw new AiError('AI_MODEL_INVALID');
+  const modelChanged = provider !== current.provider || model !== current.model;
+  if (!modelChanged) {
+    // The web form submits its observed provider/model even for a quota-only edit.
+    // Do not overwrite a pair saved by another request between the read and update.
+    const { maxDaily, enabled } = input;
+    return prisma.aiConfig.update({ where: { orgId }, data: { maxDaily, enabled } });
+  }
+  await assertProviderModel(orgId, provider, model);
+  const updated = await prisma.aiConfig.updateMany({
+    where: { orgId, provider: current.provider, model: current.model }, data: { ...input, provider, model },
   });
+  if (!updated.count) throw new AiError('AI_CONFIG_CONFLICT');
+  return getAiConfig(orgId);
+}
+
+export async function updateAiAssistantConfig(orgId: string, fields: AssistantFields) {
+  await getAiConfig(orgId);
+  return prisma.aiConfig.update({ where: { orgId }, data: fields });
 }
 
 export async function getAiUsage(orgId: string) {
@@ -96,24 +115,31 @@ async function loadConversation(conversationId: string, orgId: string) {
       },
     },
   });
-  if (!conversation) throw new Error('Conversation not found');
+  if (!conversation) throw new AiError('AI_SOURCE_NOT_FOUND');
   return { ...conversation, messages: [...conversation.messages].reverse() };
 }
 
 // M53 2026-05-30: exported để ai-virtual-chat-service reuse
 export async function generateText(provider: string, apiKey: string, model: string, system: string, prompt: string, maxTokens?: number, baseUrlOverride?: string) {
   const providerDef = getProviderConfig(provider);
-  const baseUrl = baseUrlOverride || providerDef?.baseUrl || '';
+  const baseUrl = baseUrlOverride ?? providerDef?.baseUrl ?? '';
 
-  if (provider === 'anthropic') return generateWithAnthropic(baseUrl, apiKey, model, system, prompt, maxTokens);
-  if (provider === 'gemini') return generateWithGemini(baseUrl, apiKey, model, system, prompt, maxTokens);
-
-  /* OpenAI, Qwen, Kimi all use OpenAI-compatible chat/completions API */
-  if (provider === 'openai') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, 'max_completion_tokens');
-  if (provider === 'qwen') return generateWithOpenaiCompat(`${baseUrl}/compatible-mode/v1/chat/completions`, apiKey, model, system, prompt, maxTokens);
-  if (provider === 'kimi') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens);
-
-  throw new Error(`Unsupported AI provider: ${provider}`);
+  try {
+    const deploymentBaseUrl = trustedProviderBaseUrl(baseUrl, providerDef?.baseUrl);
+    let output: string;
+    switch (provider) {
+      case 'anthropic': output = await generateWithAnthropic(baseUrl, apiKey, model, system, prompt, maxTokens, deploymentBaseUrl); break;
+      case 'gemini': output = await generateWithGemini(baseUrl, apiKey, model, system, prompt, maxTokens, deploymentBaseUrl); break;
+      case 'openai': output = await generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, 'max_completion_tokens', deploymentBaseUrl); break;
+      case 'qwen': output = await generateWithOpenaiCompat(`${baseUrl}/compatible-mode/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, 'max_tokens', deploymentBaseUrl); break;
+      case 'kimi': output = await generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, 'max_tokens', deploymentBaseUrl); break;
+      default: throw new AiError('AI_PROVIDER_INVALID');
+    }
+    return apiKey ? output.replaceAll(apiKey, '[redacted]') : output;
+  } catch (err) {
+    if (err instanceof AiError && err.code === 'AI_PROVIDER_INVALID') throw err;
+    throw new AiError('AI_PROVIDER_UNAVAILABLE');
+  }
 }
 
 async function saveSuggestion(input: { id?: string; orgId: string; conversationId: string | null; messageId?: string; type: AiTaskType; content: string; confidence: number }) {
@@ -136,10 +162,10 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
     loadConversation(input.conversationId, input.orgId),
   ]);
 
-  if (!currentConfig.enabled) throw new Error('AI is disabled for this organization');
+  if (!currentConfig.enabled) throw new AiError('AI_DISABLED');
 
-  const apiKey = await getProviderApiKey(input.orgId, currentConfig.provider);
-  if (!apiKey) throw new Error('AI provider key is not configured');
+  const { apiKey, baseUrl } = await resolveProviderConnection(input.orgId, currentConfig.provider);
+  if (!apiKey) throw new AiError('AI_PROVIDER_UNCONFIGURED');
 
   const contextText = buildConversationContext(conversation.messages);
   const language = detectLanguage(contextText);
@@ -157,19 +183,20 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
       ? buildSummaryPrompt(language)
       : buildSentimentPrompt(language);
 
-  const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider)));
+  const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, baseUrl));
 
   if (input.type === 'sentiment') {
     let parsed: SentimentResult;
     try {
-      parsed = JSON.parse(raw) as SentimentResult;
+      const value = JSON.parse(raw);
+      parsed = value && typeof value === 'object' ? value as SentimentResult : { label: 'neutral', confidence: 0.4, reason: raw };
     } catch {
       parsed = { label: 'neutral', confidence: 0.4, reason: raw };
     }
     const normalized = {
       label: ['positive', 'negative', 'neutral'].includes(parsed.label) ? parsed.label : 'neutral',
       confidence: Number.isFinite(parsed.confidence) ? Math.max(0, Math.min(1, parsed.confidence)) : 0.4,
-      reason: parsed.reason || raw,
+      reason: typeof parsed.reason === 'string' && parsed.reason ? parsed.reason : raw,
     };
     await saveSuggestion({
       id: reservationId,
@@ -226,11 +253,15 @@ export async function parseAppointmentFromText(input: { orgId: string; text: str
     // AI tắt → chỉ trả fallback nếu có intent
     return fallback.hasIntent ? { ...fallback, source: 'fallback' } : null;
   }
-  const apiKey = await getProviderApiKey(input.orgId, currentConfig.provider);
-  if (!apiKey) {
-    logger.warn('[ai-parse] No API key — using rule-based fallback');
+  const connection = await resolveProviderConnection(input.orgId, currentConfig.provider).catch((err: unknown) => {
+    if (err instanceof AiError && err.code === 'AI_ENDPOINT_INVALID') return null;
+    throw err;
+  });
+  if (!connection?.apiKey) {
+    logger.warn('[ai-parse] No usable provider connection — using rule-based fallback');
     return fallback.hasIntent ? { ...fallback, source: 'fallback' } : null;
   }
+  const { apiKey, baseUrl } = connection;
   const today = now.toISOString().slice(0, 10);
   const weekday = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'][now.getDay()];
 
@@ -264,17 +295,17 @@ export async function parseAppointmentFromText(input: { orgId: string; text: str
   let raw: string;
   try {
     // Appointment parsing had no suggestion-history quota before the ledger migration.
-    ({ result: raw } = await meteredSales(input.orgId, undefined, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, await getProviderBaseUrl(input.orgId, currentConfig.provider))));
+    ({ result: raw } = await meteredSales(input.orgId, undefined, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt, undefined, baseUrl)));
   } catch (err: unknown) {
     // AI fail (429 quota, timeout, network) → fallback to rule-based parser
-    const msg = err instanceof Error ? err.message : String(err);
-    const is429 = msg.includes('429');
+    const is429 = err instanceof DailyQuotaExceeded;
     if (fallback.hasIntent) {
-      logger.warn(`[ai-parse] AI failed (${is429 ? 'quota/rate-limit 429' : msg}) — using rule-based fallback`);
+      logger.warn('[ai-parse] AI failed — using rule-based fallback');
       return { ...fallback, source: 'fallback' };
     }
     // Không fallback được nữa → rethrow để FE biết là AI fail
-    throw new Error(is429 ? 'AI hết quota (429) — vui lòng đợi reset hoặc đổi provider' : msg);
+    if (is429) throw err;
+    throw new AiError('AI_PROVIDER_UNAVAILABLE');
   }
 
   // Strip code fences if model wrapped JSON in ```json ... ```
@@ -553,14 +584,14 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
   const currentConfig = await getAiConfig(input.orgId);
   if (!currentConfig.enabled) return { text, styles: [], source: 'fallback' };
 
-  const apiKey = await getProviderApiKey(input.orgId, currentConfig.provider);
-  if (!apiKey) return { text, styles: [], source: 'fallback' };
-
   try {
+    const { apiKey, baseUrl } = await resolveProviderConnection(input.orgId, currentConfig.provider);
+    if (!apiKey) return { text, styles: [], source: 'fallback' };
+
     // 2026-05-21 fix: cap đủ cho JSON output dài (text + nhiều style overlap per range).
     // Test với đoạn dự án 800 chars input → Gemini muốn trả ~7900 chars JSON ≈ 5000 tokens.
     // Set 8000 = sát limit Gemini 2.5 Flash (8192) + buffer. Nếu vẫn cap → cần shrink prompt.
-    const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, AI_FORMAT_SYSTEM_PROMPT, text, 8000, await getProviderBaseUrl(input.orgId, currentConfig.provider)));
+    const { result: raw, reservationId } = await meteredSales(input.orgId, currentConfig.maxDaily, async () => generateText(currentConfig.provider, apiKey, currentConfig.model, AI_FORMAT_SYSTEM_PROMPT, text, 8000, baseUrl));
 
     let parsed: { ranges?: unknown } | null = null;
     try {
@@ -573,7 +604,7 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
       }
       parsed = JSON.parse(cleaned);
     } catch (e) {
-      logger.warn(`[ai-format-rich] JSON parse fail (len=${raw.length}): ${raw.slice(0, 300)}... [end:${raw.slice(-100)}]`);
+      logger.warn('[ai-format-rich] Invalid formatting response');
       return { text, styles: [], source: 'fallback' };
     }
     // v4: phrase-based → BE tự indexOf → offsets chính xác 100%
@@ -591,8 +622,8 @@ export async function aiFormatRichText(input: { orgId: string; rawText: string }
 
     return { text, styles, source: 'ai' };
   } catch (err) {
-    if (err instanceof Error && err.message.includes('quota exceeded')) throw err;
-    logger.warn('[ai-format-rich] AI call failed:', err);
+    if (err instanceof DailyQuotaExceeded) throw err;
+    logger.warn('[ai-format-rich] AI call failed');
     return { text, styles: [], source: 'fallback' };
   }
 }

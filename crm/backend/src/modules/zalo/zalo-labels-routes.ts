@@ -552,6 +552,7 @@ export async function zaloLabelsRoutes(app: FastifyInstance): Promise<void> {
   }>, reply: FastifyReply) => {
     try {
       const user = request.user!;
+      if (!(await requireAccountVisible(request, reply, request.params.id))) return reply;
       const account = await prisma.zaloAccount.findFirst({
         where: { id: request.params.id, orgId: user.orgId },
         select: { id: true, displayName: true, avatarUrl: true, status: true },
@@ -758,6 +759,7 @@ export async function zaloLabelsRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!friend) return reply.status(404).send({ error: 'Friend not found' });
 
+      if (!(await requireAccountManagement(request, reply, friend.zaloAccountId))) return reply;
       const newLabelId = request.body?.labelId ?? null;
       const api = zaloPool.getApi(friend.zaloAccountId);
       if (!api || typeof api.updateLabels !== 'function') {

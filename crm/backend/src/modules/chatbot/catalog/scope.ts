@@ -10,6 +10,8 @@ export type KnowledgeScope = {
   threadId?: string | null;
   originalThreadId?: string | null;
   documentIds?: string[] | null;
+  versionIds?: string[];
+  lessonVersions?: { id: string; revision: number }[];
 };
 export type Viewer = {
   orgId: string;
@@ -20,9 +22,12 @@ export type Viewer = {
 };
 export async function viewer(req: FastifyRequest): Promise<Viewer> {
   const { orgId, id: userId } = req.user!;
-  const [manager, privacy, user] = await Promise.all([
+  const privacy = await buildPrivacyContext(req);
+  return actorViewer(orgId, userId, privacy.privacyUnlocked);
+}
+export async function actorViewer(orgId: string, userId: string, unlocked: boolean): Promise<Viewer> {
+  const [manager, user] = await Promise.all([
     userHasGrant(userId, 'settings', 'edit'),
-    buildPrivacyContext(req),
     rows<{ role: string }>(sql`SELECT role FROM users WHERE org_id=${orgId} AND id=${userId} AND is_active`),
   ]);
   found(user[0]);
@@ -32,7 +37,7 @@ export async function viewer(req: FastifyRequest): Promise<Viewer> {
     userId,
     manager,
     allAccounts: ['owner', 'admin'].includes(user[0].role),
-    unlocked: privacy.privacyUnlocked,
+    unlocked,
   };
 }
 export function manage(v: Viewer) {

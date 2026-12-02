@@ -10,6 +10,7 @@ import { evaluatePolicy } from './policy.js';
 import { runIdleMinutes } from './engine/store.js';
 import { maxRunInputs } from './engine/inputs.js';
 import { runAssistant } from './engine/run.js';
+import { startReplayWorker, stopReplayWorker } from './engine/replay-operations.js';
 import { scopedSql, loadBot, readThread, runtimeOn, sendsOn, transaction, type Db } from './store.js';
 import { dispatchAssistance, recordStaffGap } from './assistance.js';
 import { dispatchNext } from './delivery.js';
@@ -275,6 +276,7 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let pending: Promise<void> | undefined;
 export function startBotWorker() {
   if (timer || !runtimeOn()) return;
+  startReplayWorker();
   const runAccount = async (org: string, id: string) => {
     if (!runtimeOn() || !zaloPool.getApi(id)) return;
     await withTenant(org, async () => {
@@ -323,6 +325,5 @@ export function startBotWorker() {
 export async function stopBotWorker() {
   clearInterval(timer);
   timer = undefined;
-  await stopWakeQueue();
-  await pending;
+  await Promise.all([stopWakeQueue(), stopReplayWorker(), pending]);
 }

@@ -192,6 +192,10 @@ model Organization {
   chatbotMessageAliases ChatbotMessageAlias[]
   chatbotQuota ChatbotQuota[]
   chatbotQuotaLimits ChatbotQuotaLimit?
+  chatbotReplayOperations ChatbotReplayOperation[]
+  chatbotMcpSecrets ChatbotMcpSecret[]
+  chatbotMcpConnections ChatbotMcpConnection[]
+  chatbotMcpCheckQuota ChatbotMcpCheckQuota?
   chatbotRuns ChatbotRun[]
   chatbotSessions ChatbotSession[]
   chatbotSkills ChatbotSkill[]
@@ -236,6 +240,7 @@ model User {
   privacyFailedCount           Int                  @default(0) @map("privacy_failed_count")
   privacyLockedUntil           DateTime?            @map("privacy_locked_until")
   privacySessions              UserPrivacySession[]
+  chatbotReplayOperations ChatbotReplayOperation[]
   // Phase Privacy v2 2026-05-23 — hard cap số nick user được flip sang 'main' (privacyMode).
   // Default 2, admin sửa qua /users/:id/max-privacy-nicks. BE reject 400 khi vượt.
   maxPrivacyNicks              Int                  @default(2) @map("max_privacy_nicks")
@@ -1883,6 +1888,7 @@ model GroupScan {
   id            String    @id @default(uuid())
   orgId         String    @map("org_id")
   zaloAccountId String    @map("zalo_account_id")
+  requestedById String?   @map("requested_by_id")
   scope         String    @default("selected") // 'selected' | 'all'
   groupIds      Json      @map("group_ids") // ["gid1", ...] (snapshot lúc tạo)
   state         String    @default("queued") // queued|running|completed|failed|partial
@@ -1900,6 +1906,7 @@ model GroupScan {
   zaloAccount ZaloAccount  @relation(fields: [zaloAccountId], references: [id], onDelete: Cascade)
 
   @@index([orgId, zaloAccountId, createdAt(sort: Desc)])
+  @@index([state, id])
   @@map("group_scans")
 }
 
@@ -3334,6 +3341,7 @@ model UserPrivacySession {
   revokedAt      DateTime? @map("revoked_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chatbotReplayOperations ChatbotReplayOperation[]
 
   @@index([sessionToken])
   @@index([userId, expiresAt])
@@ -4542,6 +4550,35 @@ model ChatbotQuotaLimit {
   @@map("chatbot_quota_limits")
 }
 
+model ChatbotReplayOperation {
+  id String @id
+  orgId String @map("org_id")
+  principalId String @map("principal_id")
+  originId String @map("origin_id")
+  caseId String? @map("case_id")
+  privacySessionId String? @map("privacy_session_id")
+  idempotencyKey String @map("idempotency_key")
+  requestHash String @map("request_hash")
+  kind String
+  revision String
+  draftSnapshot Json? @map("draft_snapshot")
+  status String @default("accepted")
+  claim String?
+  leaseUntil DateTime? @db.Timestamptz(3) @map("lease_until")
+  runId String? @map("run_id")
+  result Json?
+  errorCode String? @map("error_code")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  finishedAt DateTime? @db.Timestamptz(3) @map("finished_at")
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor User @relation(fields: [principalId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  privacySession UserPrivacySession? @relation(fields: [privacySessionId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  origin ChatbotRun @relation("ReplayOperationOrigin", fields: [orgId, originId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  run ChatbotRun? @relation("ReplayOperationResult", fields: [orgId, runId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@unique([orgId, principalId, kind, idempotencyKey])
+  @@map("chatbot_replay_operations")
+}
+
 model ChatbotRun {
   id String @id
   orgId String @map("org_id")
@@ -4576,6 +4613,8 @@ model ChatbotRun {
   otherChatbotRuns ChatbotRun[] @relation("chatbot_runsTochatbot_runs")
   chatbotSessions ChatbotSession? @relation(fields: [orgId, sessionId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
   chatbotSteps ChatbotStep[]
+  replayOperationsAsOrigin ChatbotReplayOperation[] @relation("ReplayOperationOrigin")
+  replayOperationsAsResult ChatbotReplayOperation[] @relation("ReplayOperationResult")
   @@unique([orgId, batchId])
   @@unique([orgId, id])
   @@index([orgId, createdAt(sort: Desc), id(sort: Desc)], map: "chatbot_runs_history")
@@ -4667,4 +4706,40 @@ model ChatbotThread {
   @@unique([orgId, accountId, externalId])
   @@unique([orgId, id])
   @@map("chatbot_threads")
+}
+
+model ChatbotMcpSecret {
+  id String @id
+  orgId String @map("org_id")
+  endpoint String
+  ciphertext String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  revokedAt DateTime? @db.Timestamptz(3) @map("revoked_at")
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  connections ChatbotMcpConnection[]
+  @@unique([orgId, id])
+  @@map("chatbot_mcp_secrets")
+}
+
+model ChatbotMcpConnection {
+  id String @id
+  orgId String @map("org_id")
+  name String
+  endpoint String
+  secretRef String? @map("secret_ref")
+  readOnlyTools String[] @map("read_only_tools")
+  enabled Boolean @default(true)
+  revision Int @default(1)
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  secret ChatbotMcpSecret? @relation(fields: [orgId, secretRef], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
+  @@index([orgId, id], map: "chatbot_mcp_connections_org")
+  @@map("chatbot_mcp_connections")
+}
+
+model ChatbotMcpCheckQuota {
+  orgId String @id @map("org_id")
+  bucket DateTime @db.Timestamptz(3)
+  attempts Int
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@map("chatbot_mcp_check_quota")
 }

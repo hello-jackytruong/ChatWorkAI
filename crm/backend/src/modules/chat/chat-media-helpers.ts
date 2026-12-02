@@ -122,7 +122,32 @@ function isForwardMediaUrl(url: string): boolean {
 type DownloadedMedia = { buffer: Buffer; mimeType: string; url: string };
 type MediaReference = { url: string; filename?: string; mimeType?: string };
 
-async function fetchMedia(url: string, trustedForwardSources = false): Promise<DownloadedMedia> {
+async function readMediaBytes(response: Response, maxBytes: number | undefined) {
+  if (maxBytes === undefined) return Buffer.from(await response.arrayBuffer());
+  if (!response.body || Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body?.cancel();
+    throw new Error('Media exceeds the permitted size.');
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new Error('Media exceeds the permitted size.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function fetchMedia(url: string, trustedForwardSources = false, maxBytes?: number): Promise<DownloadedMedia> {
   const candidates = candidateDownloadUrls(url);
   const sources = trustedForwardSources ? candidates.filter(isForwardMediaUrl) : candidates;
   if (!sources.length) throw new Error('Forwarded media must come from Zalo or CRM storage.');
@@ -134,7 +159,7 @@ async function fetchMedia(url: string, trustedForwardSources = false): Promise<D
         ...(trustedForwardSources ? { redirect: 'error' as const } : {}),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = Buffer.from(await response.arrayBuffer());
+      const buffer = await readMediaBytes(response, maxBytes);
       if (!buffer.length) throw new Error('empty response');
       return { buffer, mimeType: response.headers.get('content-type')?.split(';')[0] || 'application/octet-stream', url: source };
     } catch (err) {
@@ -158,9 +183,9 @@ async function writeTempMedia(media: DownloadedMedia, filename: string) {
 }
 
 export async function downloadMediaToTemp(
-  media: MediaReference, kind: string, options: { trustedForwardSources?: boolean } = {},
+  media: MediaReference, kind: string, options: { trustedForwardSources?: boolean; maxBytes?: number } = {},
 ) {
-  const downloaded = await fetchMedia(media.url, options.trustedForwardSources);
+  const downloaded = await fetchMedia(media.url, options.trustedForwardSources, options.maxBytes);
   return writeTempMedia(downloaded, filenameFromUrl(downloaded.url, kind, media.filename));
 }
 

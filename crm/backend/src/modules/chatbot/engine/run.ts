@@ -1,9 +1,10 @@
+import { draftScope } from './draft-trial-snapshot.js';
 import { openConnectedTools, botTools } from './connected-tools.js';
 import { generateText } from '../../ai/ai-service.js';
-import { getProviderBaseUrl, resolveProviderApiKey } from '../../ai/provider-registry.js';
+import { getProviderConfig, resolveProviderConnection } from '../../ai/provider-registry.js';
 import { openaiTurn, type TurnMessage, type TurnResult } from '../../ai/providers/openai-compat.js';
 import { rows, sql } from '../catalog/db.js';
-import { compileAssistant, getAssistantRevision } from '../catalog/service.js';
+import { compileAssistant, compileAssistantDraft, getAssistantRevision } from '../catalog/service.js';
 import { limitPermission } from '../policy.js';
 import { getLessonInstructions } from '../catalog/knowledge.js';
 import { metered } from './quota.js';
@@ -11,6 +12,7 @@ import {
   asRefs,
   evidenceAvailable,
   knowledge,
+  intersectDocumentSelections,
   messages,
   queryHash,
   scopeFor,
@@ -55,14 +57,14 @@ async function modelTurn(
   sales: boolean,
   extras: Map<string, ReturnType<typeof toolSchema>>,
 ) {
-  const [apiKey, baseUrl] = await Promise.all([
-    resolveProviderApiKey(org, provider),
-    getProviderBaseUrl(org, provider),
-  ]);
+  const { apiKey, baseUrl } = await resolveProviderConnection(org, provider);
   if (!apiKey) throw new Error('provider_not_configured');
   return metered(org, sales ? 'sales' : 'bot', async (): Promise<TurnResult> => {
     if (provider === 'openai')
-      return openaiTurn({ apiKey, baseUrl, model, reasoning, messages: chat, tools: tools.map(name => extras.get(name) ?? toolSchema(name)) });
+      return openaiTurn({
+        apiKey, baseUrl, model, reasoning, messages: chat, deploymentBaseUrl: getProviderConfig('openai')!.baseUrl,
+        tools: tools.map(name => extras.get(name) ?? toolSchema(name)),
+      });
     if (tools.length || reasoning !== 'default') throw new Error('unsupported_capability');
     const text = await generateText(
       provider,
@@ -94,27 +96,29 @@ function safeFailure(err: unknown) {
     : 'generation_failed';
 }
 export async function runAssistant(i: RunInput) {
-  const [current] = await rows<{ rid: string }>(
-    sql`SELECT published_revision_id rid FROM chatbot_assistants WHERE org_id=${i.orgId} AND id=${i.assistantId} AND NOT archived`,
-  );
-  const requested = i.revisionId ?? current?.rid;
-  if (requested && !i.blockedReason) {
-    const revision = await getAssistantRevision(i.orgId, i.assistantId, requested);
-    const active = i.historical && current?.rid && current.rid !== requested
-      ? await getAssistantRevision(i.orgId, i.assistantId, current.rid)
-      : revision;
-    const selected = revision.documentIds ?? i.botConfig?.documentIds ?? null;
-    const documents = active.documentIds == null
-      ? selected
-      : (selected ?? active.documentIds).filter(id => active.documentIds!.includes(id));
-    let permission = revision.permission ?? i.permission ?? 'read_docs';
-    if (i.kind === 'owner' || i.historical) permission = limitPermission(i.permission ?? 'read_docs', revision.permission);
-    i = {
-      ...i,
-      revisionId: requested,
-      permission: limitPermission(permission, active.permission),
-      documentIds: documents,
-    };
+  const dryRun = i.kind === 'replay' || i.kind === 'draft_trial';
+  const draft = i.draftTrial;
+  const draftEvidence = draft ? draftScope({ orgId: i.orgId, assistantId: i.assistantId,
+    accountId: i.accountId ?? null, threadId: i.threadId ?? null, originalThreadId: i.originalThreadId ?? null }, draft) : undefined;
+  let requested: string | undefined;
+  if (!draft) {
+    const [current] = await rows<{ rid: string }>(
+      sql`SELECT published_revision_id rid FROM chatbot_assistants WHERE org_id=${i.orgId} AND id=${i.assistantId} AND NOT archived`,
+    );
+    requested = i.revisionId ?? current?.rid;
+    if (requested && !i.blockedReason) {
+      const revision = await getAssistantRevision(i.orgId, i.assistantId, requested);
+      const active = i.historical && current?.rid && current.rid !== requested
+        ? await getAssistantRevision(i.orgId, i.assistantId, current.rid)
+        : revision;
+      const selected = revision.documentIds ?? i.botConfig?.documentIds ?? null;
+      const documents = i.kind === 'replay'
+        ? intersectDocumentSelections(selected, active.documentIds, i.documentIds)
+        : selected;
+      let permission = revision.permission ?? i.permission ?? 'read_docs';
+      if (i.kind === 'owner' || i.historical) permission = limitPermission(i.permission ?? 'read_docs', revision.permission);
+      i = { ...i, revisionId: requested, permission: limitPermission(permission, active.permission), documentIds: documents };
+    }
   }
   const { id, existing } = await startRun(i);
   if (existing)
@@ -153,10 +157,10 @@ export async function runAssistant(i: RunInput) {
   try {
     await record('policy', 'eligibility', i.blockedReason ? 'silent' : 'ok', {
       reason: i.blockedReason ?? 'eligible',
-      ...(i.kind === 'simulation' || i.kind === 'replay'
+      ...(i.kind === 'simulation' || dryRun
         ? { assumeAllowed: i.assumeAllowed ?? false, assumptions: i.assumptions ?? [] }
         : {}),
-      ...(i.channel && (i.kind === 'simulation' || i.kind === 'replay') ? { channel: i.channel } : {}),
+      ...(i.channel && (i.kind === 'simulation' || dryRun) ? { channel: i.channel } : {}),
       ...(i.policyContext ? { context: i.policyContext } : {}),
     });
     if (i.blockedReason) {
@@ -171,7 +175,8 @@ export async function runAssistant(i: RunInput) {
       return await done('silent', i.blockedReason);
     }
     await permitted();
-    const assistant = await compileAssistant(i.orgId, i.assistantId, i.revisionId);
+    const assistant = draft ? await compileAssistantDraft(i.orgId, i.assistantId, draft.draft)
+      : await compileAssistant(i.orgId, i.assistantId, i.revisionId);
     revisionId = assistant.revisionId;
     const ctx = await messages(i);
     await pinRun(i.orgId, id, revisionId, ctx.pins);
@@ -184,6 +189,10 @@ export async function runAssistant(i: RunInput) {
         .join('\n');
     if (!question.trim()) return await done('needs_staff', 'input_unavailable');
     if (ctx.lines.some((l) => l.content === null)) return await done('needs_staff', 'input_unavailable');
+    const replayScope = i.kind === 'replay' ? { ...scopeFor(i), documentIds: i.documentIds } : undefined;
+    if (replayScope && i.historical && i.originId &&
+        !(await evidenceAvailable(await getRun(i.orgId, i.originId), true, replayScope)))
+      return await done('needs_staff', 'replay_snapshot_unavailable');
     const cfg = { provider: assistant.provider, model: assistant.model, reasoning: assistant.reasoning };
     async function turn(role: 'judge' | 'answer', chat: TurnMessage[], toolNames: string[]) {
       await permitted();
@@ -214,6 +223,7 @@ export async function runAssistant(i: RunInput) {
           model: result.model,
           reasoning,
           usage: result.usage,
+          quota: { pool: i.kind === 'owner' ? 'sales' : 'bot', units: 1 },
           request,
           calledTools: result.calls.filter(call => toolNames.includes(call.name)).map(call => connected.find(t => t.name === call.name)?.id ?? call.name),
           estimatedUsd:
@@ -235,7 +245,7 @@ export async function runAssistant(i: RunInput) {
     }
     if (i.judge) {
       let admitted = false;
-      const activePolicies = await getLessonInstructions(scopeFor(i), 'policy');
+      const activePolicies = await getLessonInstructions(draftEvidence ?? scopeFor(i), 'policy');
       const observed = (origin.find((e) => e.name === 'group_judge')?.detail.lessons ?? []) as {
         id: string;
         revision: number;
@@ -301,7 +311,7 @@ export async function runAssistant(i: RunInput) {
       sources: asRefs(hits),
       queryHash: queryHash(question.slice(-800)),
     });
-    const allMethods = await getLessonInstructions(scopeFor(i), 'method');
+    const allMethods = await getLessonInstructions(draftEvidence ?? scopeFor(i), 'method');
     const expected = origin.flatMap((s) => (s.detail.lessons ?? []) as { id: string; revision: number }[]);
     const methods =
       i.kind === 'replay' && i.historical
@@ -347,20 +357,20 @@ export async function runAssistant(i: RunInput) {
         }),
       },
     ];
-    grant = await openToolGrant(i, id, desiredTools);
+    if (!dryRun) grant = await openToolGrant(i, id, desiredTools);
     const supportsMcp = i.permission === 'write' || i.permission === 'full';
     const crmTools = supportsMcp && i.permission
       ? visibleTools(i.permission, desiredTools, ['add_contact_note', 'create_appointment']).filter(tool => !documentTools.includes(tool))
       : [];
     if (!grant && crmTools.length)
       await record('capability', 'mcp_crm', 'unavailable', {
-        reason: i.kind === 'replay' ? 'simulation_only' : 'worker_grant_unavailable',
+        reason: dryRun ? 'simulation_only' : 'worker_grant_unavailable',
         selected: crmTools,
       });
     const remoteSelection = supportsMcp ? desiredTools.filter(name => name.startsWith('mcp:')) : [];
-    if (remoteSelection.length && i.kind === 'replay')
+    if (remoteSelection.length && dryRun)
       await record('capability', 'connected_mcp', 'unavailable', { reason:'replay_does_not_call_external_mcp', selected: remoteSelection });
-    if (remoteSelection.length && i.kind !== 'replay') {
+    if (remoteSelection.length && !dryRun) {
       await permitted();
       connected = await openConnectedTools(i.orgId, remoteSelection);
       await record('capability','connected_mcp', connected.length === remoteSelection.length ? 'ok' : 'unavailable',
@@ -370,12 +380,12 @@ export async function runAssistant(i: RunInput) {
     const factualSources = [...hits];
     let remoteCalls = 0;
     for (let round = 0; round < 4; round++) {
-      if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical)))
+      if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
         return await done('needs_staff', 'evidence_unavailable');
       const r = await turn('answer', chat, names);
       await permitted();
       if (!r.calls.length) {
-        if (!(await evidenceAvailable((await getRun(i.orgId, id))!, i.kind === 'replay' && !!i.historical)))
+        if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
           return await done('needs_staff', 'evidence_unavailable');
         const value = output(r.text);
         if (value.decision === 'reply' &&

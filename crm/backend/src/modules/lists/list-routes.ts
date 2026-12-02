@@ -15,6 +15,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { Prisma } from '@prisma/client';
+import { requireCustomerListAccess } from './list-access.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { parseAndDedup, parseRawText, detectInternalDup } from './list-import-service.js';
@@ -31,6 +32,7 @@ const INTEGRATION_KEY_REGEX = /^[A-Z0-9-]{1,32}$/;
 
 export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', requireCustomerListAccess);
 
   // ─── GET /customer-lists — list all (filter active|archived|all) ───
   app.get<{ Querystring: { status?: string; page?: string; limit?: string; search?: string; platform?: string; leadSource?: string } }>(

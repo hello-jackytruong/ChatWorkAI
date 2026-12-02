@@ -41,6 +41,7 @@ export function html(res: ServerResponse, status: number, content: string) {
 const scopeLabels: Record<string, string> = {
   'crm:read': 'Đọc hồ sơ, hội thoại và lịch hẹn trong phạm vi tài khoản.',
   'crm:write': 'Gửi tin nhắn và cập nhật dữ liệu CRM theo quyền tài khoản.',
+  'crm:admin': 'Quản trị cấu hình và xem dữ liệu quản trị theo quyền ZaloCRM hiện hành.',
   'group:admin': 'Quản lý nhóm và thành viên theo quyền của nick Zalo.',
   offline_access: 'Duy trì kết nối khi bạn không mở trang ZaloCRM.',
   openid: 'Xác nhận danh tính ZaloCRM.',

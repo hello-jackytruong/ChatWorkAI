@@ -1,146 +1,163 @@
 /**
- * saved-report-routes.ts — CRUD for SavedReport + run saved config.
- * All routes require JWT auth, scoped to user's orgId.
+ * Saved-report metadata follows owner scope. Execution also needs report access.
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { Prisma } from '@prisma/client';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import {
-  getConversionFunnel,
-  getTeamPerformance,
-  getResponseTimeAnalysis,
-  executeCustomReport,
-} from './analytics-service.js';
-import type { ReportConfig } from './analytics-service.js';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
+import { getConversionFunnel, getTeamPerformance, getResponseTimeAnalysis, executeCustomReport } from './analytics-service.js';
+import { canFilterReportUser, invalidReportConfig, reportUserForbidden } from './analytics-routes.js';
+import { authorizedReportScope } from './report-access.js';
+import { record, validReportConfig, validSavedReportType } from './report-config.js';
+import { invalidReportPeriod, periodMetadata, reportPeriod } from './report-period.js';
+
+const periodReports = {
+  conversion_funnel: getConversionFunnel,
+  team_performance: getTeamPerformance,
+  response_time: getResponseTimeAnalysis,
+};
+
+const notFound = { error: 'Report not found' };
+
+async function ownedReports(request: FastifyRequest) {
+  const { orgId, id: userId, role } = request.user!;
+  const scope = await getOwnerScope({ orgId, userId, legacyRole: role });
+  return { orgId, ...applyOwnerScope(scope, 'createdBy') };
+}
+
+function nameIsValid(name: unknown): name is string {
+  return typeof name === 'string' && name.trim().length > 0 && name.length <= 160;
+}
+
+function configIsValid(type: string, config: unknown): config is Prisma.InputJsonObject {
+  if (type === 'custom') return validReportConfig(config);
+  const settings = record(config);
+  return !!settings && (settings.dateRange === undefined || !!reportPeriod(record(settings.dateRange), false));
+}
+
+function saveError(reply: FastifyReply, err: unknown, operation: string) {
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+    return reply.code(404).send(notFound);
+  }
+  logger.error('[saved-reports] ' + operation + ' error:', err);
+  return reply.code(500).send({ error: 'Saved report request failed' });
+}
 
 export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
-  // GET /api/v1/saved-reports — list all for org
-  app.get('/api/v1/saved-reports', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/saved-reports', async (request, reply) => {
     try {
-      const { orgId, id: userId, role } = request.user!;
-      // Phase Marketing Scope 2026-05-27: sale chỉ thấy report mình save
-      const ownerScope = await getOwnerScope({ userId, orgId, legacyRole: role });
-      const where: any = { orgId, ...applyOwnerScope(ownerScope, 'createdBy') };
-      const reports = await prisma.savedReport.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-      });
-      return { data: reports };
+      const where = await ownedReports(request);
+      const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+      const query = request.query as { page?: string; limit?: string };
+      if (query.page === undefined && query.limit === undefined) {
+        return { data: await prisma.savedReport.findMany({ where, orderBy }) };
+      }
+      const page = Number(query.page ?? 1);
+      const limit = Number(query.limit ?? 20);
+      if (!Number.isSafeInteger(page) || page < 1 || page > 10_000 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return reply.code(400).send({ error: 'Provide page 1–10000 and limit 1–100', code: 'invalid_report_page' });
+      }
+      const skip = (page - 1) * limit;
+      const [data, total] = await tenantTransaction(tx => Promise.all([
+        tx.savedReport.findMany({ where, orderBy, skip, take: limit }),
+        tx.savedReport.count({ where }),
+      ]), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+      return { data, page, limit, total, hasMore: skip + data.length < total };
     } catch (err) {
-      logger.error('[saved-reports] List error:', err);
-      return reply.status(500).send({ error: 'Failed to list saved reports' });
+      return saveError(reply, err, 'list');
     }
   });
 
-  // POST /api/v1/saved-reports — create
-  app.post('/api/v1/saved-reports', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/saved-reports', async (request, reply) => {
     try {
       const { orgId, id: userId } = request.user!;
-      const body = request.body as { name: string; type: string; config: any };
-      if (!body.name || !body.type) {
-        return reply.status(400).send({ error: 'name and type are required' });
+      const body = record(request.body);
+      if (!body || !nameIsValid(body.name) || !validSavedReportType(body.type)) {
+        return reply.code(400).send({ error: 'A name and known report type are required' });
       }
+      const config = body.config ?? {};
+      if (!configIsValid(body.type, config)) return reply.code(400).send(invalidReportConfig);
       const report = await prisma.savedReport.create({
-        data: {
-          orgId,
-          name: body.name,
-          type: body.type,
-          config: body.config ?? {},
-          createdBy: userId,
-        },
+        data: { orgId, name: body.name, type: body.type, config, createdBy: userId },
       });
-      return reply.status(201).send(report);
+      return reply.code(201).send(report);
     } catch (err) {
-      logger.error('[saved-reports] Create error:', err);
-      return reply.status(500).send({ error: 'Failed to create saved report' });
+      return saveError(reply, err, 'create');
     }
   });
 
-  // GET /api/v1/saved-reports/:id
-  app.get('/api/v1/saved-reports/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/saved-reports/:id', async (request, reply) => {
     try {
-      const { orgId, id: userId, role } = request.user!;
       const { id } = request.params as { id: string };
-      const ownerScope = await getOwnerScope({ userId, orgId, legacyRole: role });
-      const where: any = { id, orgId, ...applyOwnerScope(ownerScope, 'createdBy') };
+      const where = { id, ...await ownedReports(request) };
       const report = await prisma.savedReport.findFirst({ where });
-      if (!report) return reply.status(404).send({ error: 'Report not found' });
-      return report;
+      return report ?? reply.code(404).send(notFound);
     } catch (err) {
-      logger.error('[saved-reports] Get error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch saved report' });
+      return saveError(reply, err, 'get');
     }
   });
 
-  // PUT /api/v1/saved-reports/:id
-  app.put('/api/v1/saved-reports/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/saved-reports/:id', async (request, reply) => {
     try {
-      const { orgId } = request.user!;
       const { id } = request.params as { id: string };
-      const body = request.body as { name?: string; config?: any };
-      const _ownerScope = await getOwnerScope({ userId: request.user!.id, orgId, legacyRole: request.user!.role });
-      const _existingWhere: any = { id, orgId, ...applyOwnerScope(_ownerScope, 'createdBy') };
-      const existing = await prisma.savedReport.findFirst({ where: _existingWhere });
-      if (!existing) return reply.status(404).send({ error: 'Report not found' });
-      const updated = await prisma.savedReport.update({
-        where: { id },
-        data: { name: body.name ?? existing.name, config: body.config ?? existing.config },
+      const where = { id, ...await ownedReports(request) };
+      const report = await prisma.savedReport.findFirst({ where });
+      if (!report) return reply.code(404).send(notFound);
+      const body = record(request.body);
+      if (!body || (body.name !== undefined && !nameIsValid(body.name))) {
+        return reply.code(400).send({ error: 'Provide a valid report name' });
+      }
+      const { name, config } = body;
+      if (config !== undefined && !configIsValid(report.type, config)) {
+        return reply.code(400).send(invalidReportConfig);
+      }
+      return await prisma.savedReport.update({
+        where,
+        data: { ...(typeof name === 'string' && { name }), ...(config !== undefined && { config: config as Prisma.InputJsonObject }) },
       });
-      return updated;
     } catch (err) {
-      logger.error('[saved-reports] Update error:', err);
-      return reply.status(500).send({ error: 'Failed to update saved report' });
+      return saveError(reply, err, 'edit');
     }
   });
 
-  // DELETE /api/v1/saved-reports/:id
-  app.delete('/api/v1/saved-reports/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/saved-reports/:id', async (request, reply) => {
     try {
-      const { orgId } = request.user!;
       const { id } = request.params as { id: string };
-      const _ownerScope = await getOwnerScope({ userId: request.user!.id, orgId, legacyRole: request.user!.role });
-      const _existingWhere: any = { id, orgId, ...applyOwnerScope(_ownerScope, 'createdBy') };
-      const existing = await prisma.savedReport.findFirst({ where: _existingWhere });
-      if (!existing) return reply.status(404).send({ error: 'Report not found' });
-      await prisma.savedReport.delete({ where: { id } });
+      await prisma.savedReport.delete({ where: { id, ...await ownedReports(request) } });
       return { success: true };
     } catch (err) {
-      logger.error('[saved-reports] Delete error:', err);
-      return reply.status(500).send({ error: 'Failed to delete saved report' });
+      return saveError(reply, err, 'delete');
     }
   });
 
-  // POST /api/v1/saved-reports/:id/run — execute saved report
-  app.post('/api/v1/saved-reports/:id/run', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/saved-reports/:id/run', async (request, reply) => {
     try {
-      const { orgId } = request.user!;
       const { id } = request.params as { id: string };
-      const report = await prisma.savedReport.findFirst({ where: { id, orgId } });
-      if (!report) return reply.status(404).send({ error: 'Report not found' });
+      const report = await prisma.savedReport.findFirst({ where: { id, ...await ownedReports(request) } });
+      if (!report) return reply.code(404).send(notFound);
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
+      const { orgId } = request.user!;
+      if (!validSavedReportType(report.type)) return reply.code(400).send({ error: 'Unknown report type' });
 
-      const config = report.config as any;
-      const from = config.dateRange?.from ?? new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-      const to = config.dateRange?.to ?? new Date().toISOString().split('T')[0];
-
-      switch (report.type) {
-        case 'conversion_funnel':
-          return await getConversionFunnel(orgId, from, to);
-        case 'team_performance':
-          return await getTeamPerformance(orgId, from, to);
-        case 'response_time':
-          return await getResponseTimeAnalysis(orgId, from, to);
-        case 'custom':
-          return await executeCustomReport(orgId, config as ReportConfig);
-        default:
-          return reply.status(400).send({ error: `Unknown report type: ${report.type}` });
+      const config = record(report.config);
+      const period = reportPeriod(record(config?.dateRange));
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      if (report.type === 'custom') {
+        if (!validReportConfig(config)) return reply.code(400).send(invalidReportConfig);
+        if (!await canFilterReportUser(orgId, scope, config.filters?.userId)) {
+          return reply.code(403).send(reportUserForbidden);
+        }
+        return { ...await executeCustomReport(orgId, config, scope), ...periodMetadata(period) };
       }
+      const data = await periodReports[report.type](orgId, period.from, period.to, scope);
+      return { ...data, ...periodMetadata(period) };
     } catch (err) {
-      logger.error('[saved-reports] Run error:', err);
-      return reply.status(500).send({ error: 'Failed to run saved report' });
+      return saveError(reply, err, 'run');
     }
   });
 }

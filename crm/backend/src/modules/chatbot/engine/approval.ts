@@ -8,6 +8,7 @@ import { assertContactVisible } from '../../contacts/contact-scope.js';
 import { userHasGrant } from '../../rbac/permission-group-service.js';
 import { check, found, sql } from '../catalog/db.js';
 import { viewer } from '../catalog/scope.js';
+import { mcpRequest } from '../mcp-confirmation.js';
 import { getAssistantRevision } from '../catalog/service.js';
 import { loadBot, readThread, scopedSql } from '../store.js';
 
@@ -45,7 +46,7 @@ export async function approveOperation(
   check(isChatbotMcpWritesEnabled(), 'Thao tác ghi CRM đang tắt.', 409);
   const actor = await prisma.user.findFirstOrThrow({
     where: { orgId: v.orgId, id: v.userId, isActive: true },
-    select: { role: true },
+    select: { role: true, email: true },
   });
   check(
     (await userHasGrant(v.userId, 'contact', 'edit')) &&
@@ -155,11 +156,16 @@ export async function approveOperation(
       status = 'denied';
     else {
       const note = action.tool === 'add_contact_note';
+      // The delegated credential was scoped to this approval. The internal CRM route
+      // checks its own grants using a short-lived identity derived from the verified actor.
+      const authorization = mcpRequest(req) ? 'Bearer ' + app.jwt.sign(
+        { id: v.userId, orgId: v.orgId, role: actor.role, email: actor.email ?? '', typ: 'access' }, { expiresIn: '10s' },
+      ) : req.headers.authorization;
       const result = await app.inject({
         method: 'POST',
         url: note ? '/api/v1/contacts/' + encodeURIComponent(contact) + '/notes' : '/api/v1/appointments',
         headers: {
-          ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+          ...(authorization ? { authorization } : {}),
           ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
         },
         payload: note ? { body: action.detail.body } : { ...action.detail, contactId: contact },

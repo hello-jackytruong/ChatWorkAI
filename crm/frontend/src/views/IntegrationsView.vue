@@ -88,12 +88,12 @@
           <!-- Type-specific config fields -->
           <template v-if="form.type === 'google_sheets'">
             <v-text-field v-model="form.config.spreadsheetId" label="Spreadsheet ID *" class="mb-2" />
-            <v-text-field v-model="form.config.apiKey" label="API Key *" :type="showApiKey ? 'text' : 'password'" :append-inner-icon="showApiKey ? 'mdi-eye-off' : 'mdi-eye'" @click:append-inner="showApiKey = !showApiKey" class="mb-2" />
+            <v-text-field v-model="form.config.apiKey" :label="editing && selectedItem?.configured ? 'API Key mới (tùy chọn)' : 'API Key *'" :type="showApiKey ? 'text' : 'password'" :append-inner-icon="showApiKey ? 'mdi-eye-off' : 'mdi-eye'" @click:append-inner="showApiKey = !showApiKey" class="mb-2" />
             <v-text-field v-model="form.config.sheetName" label="Tên sheet" placeholder="Contacts" />
           </template>
 
           <template v-if="form.type === 'telegram'">
-            <v-text-field v-model="form.config.botToken" label="Bot Token *" :type="showBotToken ? 'text' : 'password'" :append-inner-icon="showBotToken ? 'mdi-eye-off' : 'mdi-eye'" @click:append-inner="showBotToken = !showBotToken" class="mb-2" />
+            <v-text-field v-model="form.config.botToken" :label="editing && selectedItem?.configured ? 'Bot Token mới (tùy chọn)' : 'Bot Token *'" :type="showBotToken ? 'text' : 'password'" :append-inner-icon="showBotToken ? 'mdi-eye-off' : 'mdi-eye'" @click:append-inner="showBotToken = !showBotToken" class="mb-2" />
             <v-text-field v-model="form.config.chatId" label="Chat ID *" class="mb-2" />
           </template>
 
@@ -103,7 +103,7 @@
           </template>
 
           <template v-if="form.type === 'zapier'">
-            <v-text-field v-model="form.config.webhookUrl" label="Webhook URL *" placeholder="https://hooks.zapier.com/..." />
+            <v-text-field v-model="form.config.webhookUrl" :label="editing && selectedItem?.configured ? 'Webhook URL mới (tùy chọn)' : 'Webhook URL *'" placeholder="https://hooks.zapier.com/..." />
           </template>
 
           <v-alert v-if="dialogError" type="error" density="compact" class="mt-2">{{ dialogError }}</v-alert>
@@ -150,6 +150,7 @@ interface Integration {
   config: Record<string, any>;
   enabled: boolean;
   lastSyncAt: string | null;
+  configured: boolean;
   syncLogs: SyncLog[];
 }
 

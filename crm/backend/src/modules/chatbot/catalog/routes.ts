@@ -1,11 +1,13 @@
+import { confirmMcpEffect, mcpRequest } from '../mcp-confirmation.js';
 import {requireChatbotSchema} from '../schema-readiness.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authMiddleware, requireActiveUser } from '../../auth/auth-middleware.js';
 import { requireGrant } from '../../rbac/rbac-middleware.js';
-import { checkConnectedTools } from '../engine/connected-tools.js';
+import { checkConnectedTools, connectedCatalog } from '../engine/connected-tools.js';
 import { capabilities } from './capabilities.js';
 import { registerAssistanceRoutes } from '../assistance-routes.js';
 import * as agents from './service.js';
+import { consumeConnectionCheck, createConnectionSecret, revokeConnectionSecret, saveOrganizationConnection } from './connections.js';
 import * as docs from './documents.js';
 import * as lessons from './lessons.js';
 import { CatalogError, check, field, found, rows, sql } from './db.js';
@@ -93,21 +95,42 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
   app.get(path + '/assistant-resource-options', admin, async (r) =>
     agents.assistantResourceOptions(await viewer(r), field(query(r).assistantId, 160) || null),
   );
-  app.post(path + '/mcp-connections/:id/test', admin, async (r) =>
-    found(await checkConnectedTools(org(r), field(params(r).id, 160, true))),
-  );
+  app.get(path + '/mcp-connections', admin, (r) => connectedCatalog(org(r)));
+  app.post(path + '/mcp-connections', admin, async (r, reply) =>
+    reply.code(201).send(await saveOrganizationConnection(await viewer(r), body(r))));
+  app.patch(path + '/mcp-connections/:id', admin, async (r) =>
+    saveOrganizationConnection(await viewer(r), body(r), params(r).id));
+  app.post(path + '/mcp-secrets', { ...admin, bodyLimit: 8192 }, async (r, reply) => {
+    check(!mcpRequest(r), 'Quản lý bí mật trong CRM.', 403);
+    return reply.code(201).send(await createConnectionSecret(await viewer(r), body(r)));
+  });
+  app.delete(path + '/mcp-secrets/:id', admin, async (r) => {
+    check(!mcpRequest(r), 'Quản lý bí mật trong CRM.', 403);
+    return revokeConnectionSecret(await viewer(r), params(r).id);
+  });
+  app.post(path + '/mcp-connections/:id/test', admin, async (r) => {
+    const id = field(params(r).id, 160, true);
+    const assistantId = field(body(r).assistantId, 160);
+    const assistant = assistantId ? await agents.getAssistant(org(r), assistantId) : undefined;
+    if (assistant) check(!assistant.archived, 'Trợ lý đã lưu trữ.', 409);
+    await consumeConnectionCheck(org(r));
+    return found(await checkConnectedTools(org(r), id, assistant ? assistant.mcpToolIds ?? [] : undefined));
+  });
   app.get(path + '/assistants', admin, (r) => agents.assistants(org(r), query(r)));
   app.get(path + '/assistants/:id', admin, (r) => agents.getAssistant(org(r), params(r).id));
   app.post(path + '/assistants', admin, async (r, reply) =>
     reply.code(201).send(await agents.createAssistant(await viewer(r), body(r))),
   );
   app.put(path + '/assistants/:id', admin, async (r) => agents.saveAssistant(await viewer(r), params(r).id, body(r)));
-  app.delete(path + '/assistants/:id', admin, async (r) =>
-    agents.saveAssistant(await viewer(r), params(r).id, { expectedRevision: Number(query(r).expectedRevision) }, true),
-  );
-  app.post(path + '/assistants/:id/publish', admin, async (r) =>
-    agents.publishAssistant(await viewer(r), params(r).id, body(r).expectedRevision),
-  );
+  app.delete(path + '/assistants/:id', admin, async r => {
+    confirmMcpEffect(r, query(r).confirmArchive === 'true');
+    return agents.saveAssistant(await viewer(r), params(r).id, { expectedRevision: Number(query(r).expectedRevision) }, true);
+  });
+  app.post(path + '/assistants/:id/publish', admin, async r => {
+    const input = body(r);
+    confirmMcpEffect(r, input.confirmPublish);
+    return agents.publishAssistant(await viewer(r), params(r).id, input.expectedRevision);
+  });
   app.get(path + '/assistants/:id/revisions', admin, (r) =>
     agents.assistantRevisions(org(r), params(r).id, query(r)),
   );
@@ -137,12 +160,16 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
       .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(original.filename));
     return reply.type(original.mime).send(original.data);
   });
-  app.post(version + '/publish', admin, async (r) =>
-    docs.publishDocument(await viewer(r), params(r).versionId, body(r)),
-  );
-  app.post(version + '/revoke', admin, async (r) =>
-    docs.publishDocument(await viewer(r), params(r).versionId, body(r), true),
-  );
+  app.post(version + '/publish', admin, async r => {
+    const input = body(r);
+    confirmMcpEffect(r, input.confirmPublish);
+    return docs.publishDocument(await viewer(r), params(r).versionId, input);
+  });
+  app.post(version + '/revoke', admin, async r => {
+    const input = body(r);
+    confirmMcpEffect(r, input.confirmRevoke);
+    return docs.publishDocument(await viewer(r), params(r).versionId, input, true);
+  });
   app.post(version + '/retry', admin, async (r) =>
     docs.processVersion(await viewer(r), params(r).versionId, true),
   );
@@ -153,10 +180,14 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
   app.put(path + '/lessons/:id', admin, async (r) =>
     lessons.saveLesson(await viewer(r), body(r), params(r).id),
   );
-  app.post(path + '/lessons/:id/publish', admin, async (r) =>
-    lessons.transitionLesson(await viewer(r), params(r).id, body(r), false),
-  );
-  app.post(path + '/lessons/:id/revoke', admin, async (r) =>
-    lessons.transitionLesson(await viewer(r), params(r).id, body(r), true),
-  );
+  app.post(path + '/lessons/:id/publish', admin, async r => {
+    const input = body(r);
+    confirmMcpEffect(r, input.confirmPublish);
+    return lessons.transitionLesson(await viewer(r), params(r).id, input, false);
+  });
+  app.post(path + '/lessons/:id/revoke', admin, async r => {
+    const input = body(r);
+    confirmMcpEffect(r, input.confirmRevoke);
+    return lessons.transitionLesson(await viewer(r), params(r).id, input, true);
+  });
 }

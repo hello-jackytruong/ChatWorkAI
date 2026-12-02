@@ -22,61 +22,68 @@ export async function groupScanRoutes(app: FastifyInstance) {
 
   const BASE = '/api/v1/zalo-accounts/:accountId/group-scans';
 
+  async function ensureQueued(scan: { id: string; state: string }) {
+    if (scan.state !== 'queued') return true;
+    try {
+      await enqueueGroupScan(scan.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // ── Create scan ───────────────────────────────────────────────────────────
   app.post<{ Params: { accountId: string }; Body: { groupIds?: string[]; all?: boolean } }>(
     BASE,
     async (request, reply) => {
       const { accountId } = request.params;
       const { groupIds, all } = request.body ?? {};
-      if (!all && (!Array.isArray(groupIds) || groupIds.length === 0)) {
-        return reply.status(400).send({ error: 'groupIds array is required when all is not set' });
+      if (all !== undefined && typeof all !== 'boolean' || all && groupIds?.length ||
+          !all && (!Array.isArray(groupIds) || !groupIds.length ||
+            groupIds.some((id) => typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id)))) {
+        return reply.status(400).send({ error: 'Provide all=true or valid selected group IDs' });
       }
-      // Chặn payload khổng lồ (review #4): IN (...) lớn + job/row flood.
       if (Array.isArray(groupIds) && groupIds.length > MAX_GROUPS_PER_SCAN) {
-        return reply
-          .status(400)
-          .send({ error: `too many groupIds (max ${MAX_GROUPS_PER_SCAN})` });
+        return reply.status(400).send({ error: `too many groupIds (max ${MAX_GROUPS_PER_SCAN})` });
       }
+      const user = request.user!;
+      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      const alreadyRunning = async (scan: { id: string; state: string }) => {
+        const scheduled = await ensureQueued(scan);
+        return viaMcp
+          ? reply.send({ alreadyRunning: true, scan: { id: scan.id, state: scan.state }, ...(scheduled ? {} : { queuePending: true }) })
+          : reply.status(409).send({ error: 'a scan is already running for this account', scan });
+      };
       try {
-        const account = await resolveAccount(accountId, request.user!.orgId);
+        const account = await resolveAccount(accountId, user.orgId);
+        if (account.archivedAt) return reply.status(404).send({ error: 'Account archived' });
         if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+        const where = { zaloAccountId: accountId, orgId: account.orgId, state: { in: ['queued', 'running'] } };
+        const existing = await prisma.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' } });
+        if (existing) return alreadyRunning(existing);
 
-        // Dedup in-flight (review #4): 1 nick chỉ 1 scan đang chạy — tránh 2 scan
-        // cùng nick race upsert + flood job. Trả scan đang chạy thay vì tạo mới.
-        const inFlight = await prisma.groupScan.findFirst({
-          where: { zaloAccountId: accountId, orgId: account.orgId, state: { in: ['queued', 'running'] } },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (inFlight) {
-          return reply.status(409).send({ error: 'a scan is already running for this account', scan: inFlight });
+        const ids = all
+          ? Object.keys(((await zaloOps.getAllGroups(accountId)) as { gridVerMap?: Record<string, string> } | null)?.gridVerMap ?? {})
+          : [...new Set(groupIds!)];
+        if (ids.length > MAX_GROUPS_PER_SCAN) {
+          return reply.status(400).send({ error: 'Select a smaller set of groups' });
         }
-
-        let ids: string[];
-        let scope: string;
-        if (all) {
-          // Snapshot toàn bộ group nick đang tham gia → groupIds.
-          const res = (await zaloOps.getAllGroups(accountId)) as {
-            gridVerMap?: Record<string, string>;
-          };
-          ids = Object.keys(res?.gridVerMap ?? {});
-          scope = 'all';
-        } else {
-          ids = [...new Set(groupIds!.map(String))];
-          scope = 'selected';
-        }
-
-        const scan = await prisma.groupScan.create({
-          data: {
-            orgId: account.orgId,
-            zaloAccountId: accountId,
-            scope,
-            groupIds: ids,
-            state: 'queued',
-            totalGroups: ids.length,
-          },
+        if (viaMcp && !(await checkAccess(request, reply, accountId, 'read'))) return;
+        const { scan, created } = await tenantTransaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'group-scan:' + accountId}))`;
+          const current = await tx.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' } });
+          if (current) return { scan: current, created: false };
+          const scan = await tx.groupScan.create({ data: {
+            orgId: account.orgId, zaloAccountId: accountId, scope: all ? 'all' : 'selected', groupIds: ids,
+            state: 'queued', totalGroups: ids.length, ...(viaMcp && { requestedById: user.id }),
+          } });
+          return { scan, created: true };
         });
-
-        await enqueueGroupScan(scan.id);
+        if (!created) return alreadyRunning(scan);
+        if (!await ensureQueued(scan)) {
+          if (viaMcp) return reply.status(202).send({ scan, queuePending: true });
+          return reply.status(503).send({ error: 'Could not reach scan queue', code: 'GROUP_SCAN_QUEUE_UNAVAILABLE', scan });
+        }
         return reply.status(201).send({ scan });
       } catch (err) {
         return handleError(reply, err, 'createGroupScan');

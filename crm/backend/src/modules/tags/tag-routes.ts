@@ -25,8 +25,9 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { TagScope, TagSource } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
+import { getZaloScope, requireAccountManagement } from '../zalo/zalo-scope.js';
 import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { assertContactEditable, assertContactVisible } from '../contacts/contact-scope.js';
 import { logger } from '../../shared/utils/logger.js';
@@ -145,6 +146,9 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     const user = req.user!;
     const { name, scope, source, color, emoji, groupId } = req.body;
     if (!name || !scope || !source) return reply.code(400).send({ error: 'MISSING_FIELDS' });
+    if (groupId && !(await prisma.crmTagGroup.findFirst({ where: { id: groupId, orgId: user.orgId }, select: { id: true } }))) {
+      return reply.code(404).send({ error: 'GROUP_NOT_FOUND' });
+    }
 
     try {
       const tag = await tenantTransaction(async (tx) => {
@@ -162,10 +166,15 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.patch('/:id', async (req: FastifyRequest<{ Params: { id: string }; Body: { name?: string; color?: string; emoji?: string; groupId?: string | null; priority?: number } }>, reply: FastifyReply) => {
+  app.patch<{ Params: { id: string }; Body: { name?: string; color?: string; emoji?: string; groupId?: string | null; priority?: number } }>('/:id', { preHandler: requireGrant('settings', 'edit') }, async (req, reply: FastifyReply) => {
     const user = req.user!;
     const tag = await prisma.tag.findUnique({ where: { id: req.params.id } });
     if (!tag || tag.orgId !== user.orgId) return reply.code(404).send({ error: 'TAG_NOT_FOUND' });
+    if (tag.zaloAccountId && !(await requireAccountManagement(req, reply, tag.zaloAccountId))) return reply;
+
+    if (req.body.groupId && !(await prisma.crmTagGroup.findFirst({
+      where: { id: req.body.groupId, orgId: user.orgId }, select: { id: true },
+    }))) return reply.code(404).send({ error: 'GROUP_NOT_FOUND' });
 
     const isZaloReal = tag.source === 'zalo_real' && tag.zaloAccountId && tag.sourceZaloLabelId != null;
     const wantsPushZalo = isZaloReal && (req.body.name !== undefined || req.body.color !== undefined || req.body.emoji !== undefined);
@@ -223,17 +232,26 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ tag: updated, pushedZalo: wantsPushZalo });
   });
 
-  app.delete('/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+  app.delete<{ Params: { id: string } }>('/:id', { preHandler: requireGrant('settings', 'edit') }, async (req, reply: FastifyReply) => {
     const user = req.user!;
     const tag = await prisma.tag.findUnique({ where: { id: req.params.id } });
     if (!tag || tag.orgId !== user.orgId) return reply.code(404).send({ error: 'TAG_NOT_FOUND' });
+    if (tag.zaloAccountId && !(await requireAccountManagement(req, reply, tag.zaloAccountId))) return reply;
     await prisma.tag.update({ where: { id: tag.id }, data: { archivedAt: new Date() } });
     return reply.send({ ok: true });
   });
 
-  app.post('/merge', async (req: FastifyRequest<{ Body: { sourceTagId: string; targetTagId: string } }>, reply: FastifyReply) => {
+  app.post<{ Body: { sourceTagId: string; targetTagId: string } }>('/merge', { preHandler: requireGrant('settings', 'edit') }, async (req, reply: FastifyReply) => {
     const user = req.user!;
     try {
+      const definitions = await prisma.tag.findMany({
+        where: { orgId: user.orgId, id: { in: [req.body.sourceTagId, req.body.targetTagId] } },
+        select: { zaloAccountId: true },
+      });
+      if (definitions.length !== 2) return reply.code(404).send({ error: 'TAG_NOT_FOUND' });
+      for (const accountId of new Set(definitions.map(tag => tag.zaloAccountId))) {
+        if (accountId && !(await requireAccountManagement(req, reply, accountId))) return reply;
+      }
       const result = await mergeTags({
         orgId: user.orgId,
         sourceTagId: req.body.sourceTagId,

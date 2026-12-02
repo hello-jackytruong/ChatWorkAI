@@ -210,11 +210,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
         [run.id],
       );
       const token = crm.jwt.sign({ id: 'owner', orgId: 'org', role: 'owner', typ: 'access' });
-      const send = (text: string) =>
+      const send = (text: string, mcp = false) =>
         crm.inject({
           method: 'POST',
           url: '/api/v1/chatbot/runs/' + run.id + '/operations/' + proposal.operationId + '/approve',
-          headers: { authorization: 'Bearer ' + token },
+          headers: { authorization: 'Bearer ' + token, ...(mcp ? { 'x-zalocrm-mcp-client': 'stdio' } : {}) },
           payload: { confirm: true, expected: { body: text } },
         });
       const before = await crmNoteCount();
@@ -226,7 +226,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
       } finally {
         vi.stubEnv('CHATBOT_MCP_WRITES', undefined);
       }
-      const approved = await send('specific action');
+      const approved = await send('specific action', true);
       expect(approved.json(), approved.body).toMatchObject({ status: 'ok' });
       expect((await send('specific action')).statusCode).toBe(409);
       expect(await crmNoteCount()).toBe(before + 1);
@@ -236,3 +236,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     }
   },
 );
+
+vi.mock('../src/modules/ai/providers/provider-http.js', async importOriginal => {
+  const { mockChatbotProviderHttp } = await import('./chatbot-db-fixture.js');
+  return mockChatbotProviderHttp(await importOriginal<typeof import('../src/modules/ai/providers/provider-http.js')>());
+});

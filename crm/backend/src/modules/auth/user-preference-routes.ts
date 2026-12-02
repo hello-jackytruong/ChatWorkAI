@@ -9,6 +9,7 @@
  *
  * Key namespace: lowercase, dot-separated. Value: any JSON.
  */
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from './auth-middleware.js';
@@ -28,7 +29,7 @@ export async function userPreferenceRoutes(app: FastifyInstance): Promise<void> 
         select: { key: true, value: true, updatedAt: true },
       });
       // Trả về object map { key: value } cho FE dễ consume
-      const map: Record<string, unknown> = {};
+      const map: Record<string, unknown> = Object.create(null);
       for (const p of prefs) map[p.key] = p.value;
       return { preferences: map };
     } catch (err) {
@@ -64,11 +65,13 @@ export async function userPreferenceRoutes(app: FastifyInstance): Promise<void> 
       if (!KEY_PATTERN.test(key)) return reply.status(400).send({ error: 'Invalid key' });
       const value = request.body?.value;
       if (value === undefined) return reply.status(400).send({ error: 'value required' });
+      const stored = value === null ? Prisma.JsonNull : value as Prisma.InputJsonValue;
+      if (Buffer.byteLength(JSON.stringify(value)) > 64 * 1024) return reply.code(413).send({ code: 'PREFERENCE_VALUE_TOO_LARGE' });
 
       const pref = await prisma.userPreference.upsert({
         where: { userId_key: { userId: user.id, key } },
-        create: { userId: user.id, key, value: value as object },
-        update: { value: value as object },
+        create: { userId: user.id, key, value: stored },
+        update: { value: stored },
       });
       return { key: pref.key, value: pref.value };
     } catch (err) {

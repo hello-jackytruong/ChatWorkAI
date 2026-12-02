@@ -13,6 +13,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { recomputeContactEngagement } from './engagement-service.js';
 import { runBackfill } from './engagement-backfill.js';
@@ -20,12 +21,16 @@ import { assertContactVisible } from '../contacts/contact-scope.js';
 
 export async function registerEngagementRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/contacts/:id/engagement-timeline
-  app.get('/api/v1/contacts/:id/engagement-timeline', { preHandler: authMiddleware }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/contacts/:id/engagement-timeline', { preHandler: [authMiddleware, requireGrant('contact', 'access')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = (request as any).user;
     if (!user) return reply.status(401).send({ error: 'unauthorized' });
 
     const { id } = request.params as { id: string };
-    const days = Math.min(84, Math.max(7, Number((request.query as any).days) || 28));
+    const query = request.query as { days?: string };
+    const days = Number(query.days ?? 28);
+    if (!Number.isInteger(days) || days < 7 || days > 84) {
+      return reply.status(400).send({ error: 'days must be an integer from 7 to 84' });
+    }
 
     // Phase Marketing+Analytics Scope 2026-05-27
     const visible = await assertContactVisible({
@@ -34,7 +39,7 @@ export async function registerEngagementRoutes(app: FastifyInstance): Promise<vo
     if (!visible) return reply.status(404).send({ error: 'contact not found' });
 
     const contact = await prisma.contact.findFirst({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, mergedInto: null },
       select: {
         id: true,
         leadScore: true,
@@ -53,7 +58,7 @@ export async function registerEngagementRoutes(app: FastifyInstance): Promise<vo
     since.setUTCDate(since.getUTCDate() - (days - 1));
 
     const rows = await prisma.contactEngagementDaily.findMany({
-      where: { contactId: id, date: { gte: since } },
+      where: { orgId: user.orgId, contactId: id, date: { gte: since } },
       select: {
         date: true,
         inboundMsgCount: true,

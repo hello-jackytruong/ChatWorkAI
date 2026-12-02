@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloPool } from './zalo-pool.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { startSavedReconnect } from './saved-reconnect.js';
 import { getZaloScope, canManageAccount, requireAccountManagement, requireAccountVisible } from './zalo-scope.js';
 
 export async function zaloRoutes(app: FastifyInstance): Promise<void> {
@@ -65,6 +66,10 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
       const { displayName, proxyUrl } = request.body ?? {};
       const userId = (user as any).userId ?? user.id;
 
+      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      if (viaMcp && proxyUrl !== null) {
+        return reply.status(400).send({ error: 'Configure proxy credentials in Settings', code: 'USE_ZALO_SETTINGS' });
+      }
       if (proxyUrl && !isValidProxyUrl(proxyUrl)) {
         return reply.status(400).send({ error: 'Invalid proxy URL format. Use: http://[user:pass@]host:port' });
       }
@@ -203,37 +208,21 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
       if (!gate) return reply;
       const account = await prisma.zaloAccount.findUnique({
         where: { id },
-        select: { sessionData: true, proxyUrl: true, disconnectReason: true },
+        select: { id: true, sessionData: true, proxyUrl: true, disconnectReason: true, archivedAt: true },
       });
-      if (!account) {
-        return reply.status(404).send({ error: 'Account not found' });
+      if (!account) return reply.status(404).send({ error: 'Account not found' });
+
+      const status = startSavedReconnect({ ...account, id });
+      if (status === 'needs_qr') {
+        return reply.status(409).send({ error: 'needs_qr', code: 'ZALO_RELOGIN_REQUIRED', needsQR: true,
+          message: 'Nick này cần đăng nhập lại trong trang Quản lý tài khoản Zalo.' });
       }
-
-      // T3 (YC1 2026-06-20): nick NGẮT THỦ CÔNG (manual) → session cũ đã đóng, reconnect ngầm
-      // sẽ bị zalo-pool skip IM LẶNG → caller nhận 200 giả → wizard nhảy "done" sai. Trả 409
-      // needsQR để FE chuyển sang QUÉT QR MỚI. (Nick passive/null vẫn reconnect ngầm bình thường.)
-      if (account.disconnectReason === 'manual') {
-        return reply.status(409).send({
-          error: 'needs_qr',
-          needsQR: true,
-          message: 'Nick này đã ngắt thủ công — vui lòng quét QR mới để đăng nhập lại.',
-        });
+      if (status === 'no_saved_session') {
+        return reply.status(400).send({ error: 'No saved session — please login with QR first',
+          code: 'ZALO_RELOGIN_REQUIRED', needsQR: true });
       }
-
-      const session = account.sessionData as {
-        cookie: any;
-        imei: string;
-        userAgent: string;
-      } | null;
-
-      if (!session?.imei) {
-        return reply.status(400).send({ error: 'No saved session — please login with QR first' });
-      }
-
-      // Fire-and-forget — result emitted via Socket.IO
-      zaloPool.reconnect(id, session, account.proxyUrl).catch(() => {});
-
-      return { message: 'Reconnect initiated' };
+      if (status === 'archived') return reply.status(409).send({ error: 'Account archived', code: 'ZALO_ACCOUNT_ARCHIVED' });
+      return { accountId: id, status, message: status === 'accepted' ? 'Reconnect initiated' : 'Reconnect already handled' };
     },
   );
 
@@ -492,6 +481,28 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  app.patch<{ Params: { id: string }; Body: { displayName?: string } }>(
+    '/api/v1/zalo-accounts/:id/metadata', async (request, reply) => {
+      const { id } = request.params;
+      if (!await requireAccountManagement(request, reply, id, true)) return;
+      const name = request.body?.displayName;
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 160) {
+        return reply.code(400).send({ error: 'Provide a display name of 1 to 160 characters' });
+      }
+      return prisma.zaloAccount.update({
+        where: { id, orgId: request.user!.orgId }, data: { displayName: name.trim() },
+        select: { id: true, displayName: true },
+      });
+    },
+  );
+
+  app.get<{ Params: { id: string } }>('/api/v1/zalo-accounts/:id/proxy-settings', async (request, reply) => {
+    const { id } = request.params;
+    if (!await requireAccountManagement(request, reply, id)) return;
+    const configured = await prisma.zaloAccount.count({ where: { id, orgId: request.user!.orgId, proxyUrl: { not: null } } });
+    return { accountId: id, hasProxy: configured > 0, settingsPath: '/settings/channels/zalo?account=' + encodeURIComponent(id) };
+  });
+
   // PUT /api/v1/zalo-accounts/:id/proxy — update proxy config
   app.put<{ Params: { id: string }; Body: { proxyUrl: string | null } }>(
     '/api/v1/zalo-accounts/:id/proxy',
@@ -503,6 +514,10 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
       const gate = await requireAccountManagement(request, reply, id);
       if (!gate) return reply;
 
+      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      if (viaMcp && proxyUrl !== null) {
+        return reply.status(400).send({ error: 'Configure proxy credentials in Settings', code: 'USE_ZALO_SETTINGS' });
+      }
       if (proxyUrl && !isValidProxyUrl(proxyUrl)) {
         return reply.status(400).send({ error: 'Invalid proxy URL format. Use: http://[user:pass@]host:port' });
       }

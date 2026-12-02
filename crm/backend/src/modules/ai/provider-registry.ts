@@ -1,143 +1,124 @@
-/**
- * Central AI provider registry.
- *
- * Catalog (id/name/default baseUrl/env token) đến từ .env, dựng 1 lần lúc boot.
- * Nhưng API key + base URL + danh sách model giờ quản lý PER-ORG trên UI:
- *   - key  : app_settings.value_encrypted (AES-GCM, key UI override .env)
- *   - url  : app_settings.value_plain (override .env)
- *   - model: lấy động từ provider (xem providers/list-models.ts), KHÔNG hardcode ở đây.
- */
 import { config } from '../../config/index.js';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { encryptToken, decryptToken } from '../integrations/_shared/token-encryption.util.js';
 import { logger } from '../../shared/utils/logger.js';
+import { AiError } from './ai-errors.js';
+import { validateProviderBaseUrl } from './providers/provider-http.js';
 
-export type ProviderModel = { title: string; value: string };
-
-/** Catalog entry tĩnh (env-based) */
-export type ProviderDef = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  authToken: string;
+const catalog = {
+  anthropic: { name: 'Anthropic', baseUrl: config.anthropicBaseUrl, authToken: config.anthropicAuthToken },
+  gemini: { name: 'Gemini', baseUrl: config.geminiBaseUrl, authToken: config.geminiAuthToken },
+  openai: { name: 'OpenAI', baseUrl: config.openaiBaseUrl, authToken: config.openaiAuthToken },
+  qwen: { name: 'Qwen', baseUrl: config.qwenBaseUrl, authToken: config.qwenAuthToken },
+  kimi: { name: 'Kimi', baseUrl: config.kimiBaseUrl, authToken: config.kimiAuthToken },
 };
+export type ProviderId = keyof typeof catalog;
 
-/** Thông tin provider trả về UI (KHÔNG kèm key thật) */
-export type ProviderInfo = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  hasKey: boolean;
-  keyMask: string;
-};
-
-const PROVIDER_IDS = ['anthropic', 'gemini', 'openai', 'qwen', 'kimi'] as const;
-export type ProviderId = (typeof PROVIDER_IDS)[number];
-
-/** Build catalog tĩnh từ config (env) */
-function buildCatalog(): ProviderDef[] {
-  return [
-    { id: 'anthropic', name: 'Anthropic', baseUrl: config.anthropicBaseUrl, authToken: config.anthropicAuthToken },
-    { id: 'gemini', name: 'Gemini', baseUrl: config.geminiBaseUrl, authToken: config.geminiAuthToken },
-    { id: 'openai', name: 'OpenAI', baseUrl: config.openaiBaseUrl, authToken: config.openaiAuthToken },
-    { id: 'qwen', name: 'Qwen', baseUrl: config.qwenBaseUrl, authToken: config.qwenAuthToken },
-    { id: 'kimi', name: 'Kimi', baseUrl: config.kimiBaseUrl, authToken: config.kimiAuthToken },
-  ];
+export function isValidProvider(id: unknown): id is ProviderId {
+  return typeof id === 'string' && Object.hasOwn(catalog, id);
 }
 
-const catalog = buildCatalog();
-
-/** Catalog entry (env defaults) cho 1 provider */
-export function getProviderConfig(providerId: string): ProviderDef | undefined {
-  return catalog.find((p) => p.id === providerId);
+export function getProviderConfig(id: string) {
+  return isValidProvider(id) ? { id, ...catalog[id] } : undefined;
 }
 
-function isValidProvider(id: string): id is ProviderId {
-  return (PROVIDER_IDS as readonly string[]).includes(id);
+export function trustedProviderBaseUrl(baseUrl: string, deploymentBaseUrl?: string): string | undefined {
+  if (!deploymentBaseUrl) return undefined;
+  const deployment = validateProviderBaseUrl(deploymentBaseUrl, deploymentBaseUrl);
+  return validateProviderBaseUrl(baseUrl, deployment) === deployment ? deployment : undefined;
 }
 
-const keySettingKey = (provider: string) => `ai_${provider}_api_key`;
-const urlSettingKey = (provider: string) => `ai_${provider}_base_url`;
+const keySetting = (provider: string) => `ai_${provider}_api_key`;
+const endpointSetting = (provider: string) => `ai_${provider}_base_url`;
+type ProviderStore = Pick<Parameters<Parameters<typeof tenantTransaction>[0]>[0], 'appSetting'>;
 
-/** Mask key để hiển thị UI: "••••1234" */
-function maskKey(key: string): string {
-  if (!key) return '';
-  return `••••${key.slice(-4)}`;
+async function providerRows(db: ProviderStore, orgId: string, provider: string) {
+  const keyName = keySetting(provider);
+  const endpointName = endpointSetting(provider);
+  const settings = await db.appSetting.findMany({ where: { orgId, settingKey: { in: [keyName, endpointName] } } });
+  return {
+    key: settings.find((row) => row.settingKey === keyName),
+    endpoint: settings.find((row) => row.settingKey === endpointName)?.valuePlain,
+  };
 }
 
-/**
- * Resolve API key per-org theo thứ tự ưu tiên:
- *   1. DB value_encrypted (giải mã)  ← key nhập trên UI
- *   2. DB value_plain (legacy)
- *   3. env authToken (.env fallback)
- */
-export async function resolveProviderApiKey(orgId: string, provider: string): Promise<string> {
-  const setting = await prisma.appSetting.findUnique({
-    where: { orgId_settingKey: { orgId, settingKey: keySettingKey(provider) } },
-  });
-  if (setting?.valueEncrypted) {
-    try {
-      return decryptToken(Buffer.from(setting.valueEncrypted).toString('utf8'));
-    } catch (err) {
-      logger.error('[ai-registry] decrypt key fail provider=%s: %s', provider, (err as Error).message);
+/** Resolve credentials and their destination from one database snapshot. */
+export async function resolveProviderConnection(orgId: string, provider: string): Promise<{ baseUrl: string; apiKey: string }> {
+  if (!isValidProvider(provider)) throw new AiError('AI_PROVIDER_INVALID');
+  const fallback = validateProviderBaseUrl(catalog[provider].baseUrl, catalog[provider].baseUrl);
+  const { endpoint, key } = await providerRows(prisma, orgId, provider);
+  const baseUrl = endpoint ? validateProviderBaseUrl(endpoint, fallback) : fallback;
+  if (key?.valueEncrypted) {
+    // Encrypted rows store only the destination alongside the ciphertext. Old rows have no destination field.
+    if (!key.valuePlain || key.valuePlain === baseUrl) {
+      try {
+        return { baseUrl, apiKey: decryptToken(Buffer.from(key.valueEncrypted).toString('utf8')) };
+      } catch {
+        logger.warn('[ai-registry] Could not decrypt provider credential');
+      }
     }
+    return { baseUrl, apiKey: '' };
   }
-  if (setting?.valuePlain) return setting.valuePlain;
-  return getProviderConfig(provider)?.authToken || '';
+  if (key?.valuePlain) return { baseUrl, apiKey: key.valuePlain };
+  return { baseUrl, apiKey: baseUrl === fallback ? catalog[provider].authToken : '' };
 }
 
-/** Resolve base URL per-org: DB value_plain → env default */
-export async function getProviderBaseUrl(orgId: string, provider: string): Promise<string> {
-  const setting = await prisma.appSetting.findUnique({
-    where: { orgId_settingKey: { orgId, settingKey: urlSettingKey(provider) } },
+export async function resolveProviderApiKey(orgId: string, provider: string): Promise<string> {
+  return (await resolveProviderConnection(orgId, provider)).apiKey;
+}
+
+type ProviderChanges = { apiKey?: string | null; baseUrl?: string | null };
+export async function updateProviderConnection(orgId: string, provider: string, input: ProviderChanges): Promise<void> {
+  if (!isValidProvider(provider)) throw new AiError('AI_PROVIDER_INVALID');
+  const fallback = validateProviderBaseUrl(catalog[provider].baseUrl, catalog[provider].baseUrl);
+  const endpoint = input.baseUrl?.trim() ? validateProviderBaseUrl(input.baseUrl.trim(), fallback) : null;
+  await tenantTransaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'ai-provider/' + orgId + '/' + provider}, 0))`;
+    const current = await providerRows(tx, orgId, provider);
+    let currentEndpoint: string;
+    try {
+      currentEndpoint = current.endpoint ? validateProviderBaseUrl(current.endpoint, fallback) : fallback;
+    } catch {
+      // A previously saved unsafe endpoint can be replaced or cleared without reusing its credential.
+      currentEndpoint = current.endpoint ?? fallback;
+    }
+    const target = input.baseUrl === undefined ? currentEndpoint : endpoint ?? fallback;
+    if (target !== currentEndpoint && current.key && input.apiKey === undefined) {
+      throw new AiError('AI_ENDPOINT_KEY_REQUIRED');
+    }
+    if (input.apiKey !== undefined) {
+      const settingKey = keySetting(provider);
+      if (input.apiKey?.trim()) {
+        const valueEncrypted = Buffer.from(encryptToken(input.apiKey.trim()), 'utf8');
+        const credential = { valueEncrypted, valuePlain: validateProviderBaseUrl(target, fallback) };
+        await tx.appSetting.upsert({
+          where: { orgId_settingKey: { orgId, settingKey } },
+          create: { orgId, settingKey, ...credential }, update: credential,
+        });
+      } else await tx.appSetting.deleteMany({ where: { orgId, settingKey } });
+    }
+    if (input.baseUrl !== undefined) {
+      const settingKey = endpointSetting(provider);
+      if (endpoint) {
+        await tx.appSetting.upsert({
+          where: { orgId_settingKey: { orgId, settingKey } },
+          create: { orgId, settingKey, valuePlain: endpoint }, update: { valuePlain: endpoint },
+        });
+      } else await tx.appSetting.deleteMany({ where: { orgId, settingKey } });
+    }
   });
-  return setting?.valuePlain || getProviderConfig(provider)?.baseUrl || '';
 }
 
-/** Set/xoá API key per-org (apiKey rỗng/null = xoá → quay về env fallback) */
-export async function setProviderApiKey(orgId: string, provider: string, apiKey: string | null): Promise<void> {
-  if (!isValidProvider(provider)) throw new Error(`Unknown provider: ${provider}`);
-  const settingKey = keySettingKey(provider);
-  if (!apiKey) {
-    await prisma.appSetting.deleteMany({ where: { orgId, settingKey } });
-    return;
-  }
-  const blob = Buffer.from(encryptToken(apiKey), 'utf8');
-  await prisma.appSetting.upsert({
-    where: { orgId_settingKey: { orgId, settingKey } },
-    create: { orgId, settingKey, valueEncrypted: blob },
-    update: { valueEncrypted: blob, valuePlain: null },
-  });
-}
-
-/** Set/xoá base URL per-org (rỗng/null = xoá → quay về env) */
-export async function setProviderBaseUrl(orgId: string, provider: string, baseUrl: string | null): Promise<void> {
-  if (!isValidProvider(provider)) throw new Error(`Unknown provider: ${provider}`);
-  const settingKey = urlSettingKey(provider);
-  const trimmed = baseUrl?.trim();
-  if (!trimmed) {
-    await prisma.appSetting.deleteMany({ where: { orgId, settingKey } });
-    return;
-  }
-  await prisma.appSetting.upsert({
-    where: { orgId_settingKey: { orgId, settingKey } },
-    create: { orgId, settingKey, valuePlain: trimmed },
-    update: { valuePlain: trimmed },
-  });
-}
-
-/**
- * Danh sách provider cho UI (cả 5), kèm baseUrl + trạng thái key per-org.
- * Một provider "khả dụng" khi có key (DB hoặc .env).
- */
-export async function getAvailableProviders(orgId: string): Promise<ProviderInfo[]> {
-  return Promise.all(
-    catalog.map(async (p) => {
-      const [key, baseUrl] = await Promise.all([
-        resolveProviderApiKey(orgId, p.id),
-        getProviderBaseUrl(orgId, p.id),
-      ]);
-      return { id: p.id, name: p.name, baseUrl, hasKey: !!key, keyMask: maskKey(key) };
-    }),
-  );
+/** The web settings form also needs the editable endpoint, while MCP projects only provider metadata and status. */
+export async function getAvailableProviders(orgId: string) {
+  return Promise.all(Object.keys(catalog).map(async (id) => {
+    const provider = getProviderConfig(id)!;
+    try {
+      const { apiKey, baseUrl } = await resolveProviderConnection(orgId, id);
+      return { id, name: provider.name, baseUrl, hasKey: Boolean(apiKey), keyMask: apiKey ? '••••' : '' };
+    } catch (err) {
+      if (!(err instanceof AiError && err.code === 'AI_ENDPOINT_INVALID')) throw err;
+      return { id, name: provider.name, baseUrl: '', hasKey: false, keyMask: '' };
+    }
+  }));
 }

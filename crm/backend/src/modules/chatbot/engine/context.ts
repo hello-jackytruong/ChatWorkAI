@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { rows, sql } from '../catalog/db.js';
-import { contextScope } from '../catalog/scope.js';
+import { contextScope, type KnowledgeScope } from '../catalog/scope.js';
 import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 import {
   listDocuments,
@@ -9,7 +9,9 @@ import {
   searchDocuments,
   getLessonInstructions, documentSelection,
 } from '../catalog/knowledge.js';
-import { checkAssistantEvidence } from '../catalog/service.js';
+import { checkAssistantEvidence, draftSkillsAvailable } from '../catalog/service.js';
+import { loadBot, scopedSql } from '../store.js';
+import { draftScope, draftTrialSourcePolicy, recordedDraftTrial } from './draft-trial-snapshot.js';
 import { createHash } from 'node:crypto';
 import { maxRunInputs, pinMessages, resolvePinned, type Pin } from './inputs.js';
 import { columns, getRun, references, steps, type RunRow, type RunInput, type SourceRef } from './store.js';
@@ -27,6 +29,40 @@ export const scopeFor = (
   threadId: row.threadId ?? undefined,
   originalThreadId: row.originalThreadId ?? undefined,
 });
+export function intersectDocumentSelections(...selections: (string[] | null | undefined)[]) {
+  return selections.reduce<string[] | null>((allowed, selection) => {
+    if (selection == null) return allowed;
+    if (allowed == null) return selection;
+    return allowed.filter(id => selection.includes(id));
+  }, null);
+}
+
+type SourceLocation = Parameters<typeof scopeFor>[0] & { botId?: string | null };
+export async function liveSourcePolicy(run: SourceLocation) {
+  const [[assistant], bot] = await Promise.all([
+    rows<{ revisionId: string; documentIds: unknown }>(sql`
+      SELECT r.id "revisionId",r.payload->'documentIds' "documentIds"
+      FROM chatbot_assistants a JOIN chatbot_assistant_revisions r ON r.org_id=a.org_id AND r.id=a.published_revision_id
+      WHERE a.org_id=${run.orgId} AND a.id=${run.assistantId} AND NOT a.archived`),
+    // The effective runtime bot projects assistant resources over this persisted bot configuration.
+    run.botId ? loadBot(scopedSql, run.orgId, run.botId, false, true) : undefined,
+  ]);
+  if (!assistant || (run.botId && (!bot || bot.assistantId !== run.assistantId ||
+    (run.accountId && !bot.accountIds.includes(run.accountId))))) return null;
+  const assistantSelection = assistant.documentIds;
+  if (assistantSelection != null &&
+      (!Array.isArray(assistantSelection) || !assistantSelection.every(id => typeof id === 'string'))) return null;
+  return {
+    revisionId: assistant.revisionId,
+    botRevision: bot?.revision,
+    botPrincipalId: bot?.principalId,
+    scope: { ...scopeFor(run), documentIds: intersectDocumentSelections(assistantSelection, bot?.config.documentIds) },
+  };
+}
+
+export const runSourcePolicy = (row: RunRow) =>
+  row.kind === 'draft_trial' ? draftTrialSourcePolicy(row) : liveSourcePolicy(row);
+
 export const asRefs = (hits: SourceRef[]) =>
   hits.map(({ documentId, versionId, chunkId }) => ({ documentId, versionId, chunkId }));
 const select = { id: true, content: true, isDeleted: true, senderType: true, sentAt: true, createdAt: true };
@@ -79,31 +115,36 @@ export async function messages(i: RunInput) {
   const pins = pinMessages(ordered);
   return { pins, lines: resolvePinned(pins, ordered) };
 }
-export async function sourcesFor(row: RunRow, historical: boolean) {
-  const scope = scopeFor(row),
-    refs = references(await steps(row.orgId, row.id));
+export async function sourcesFor(row: RunRow, historical: boolean, scope: KnowledgeScope = scopeFor(row), events?: Awaited<ReturnType<typeof steps>>) {
+  const refs = references(events ?? await steps(row.orgId, row.id));
   return Promise.all(
     refs.map((ref) =>
       (historical ? readHistoricalDocument : readDocument)(scope, ref.versionId, ref.chunkId),
     ),
   );
 }
-export async function evidenceAvailable(row: RunRow, historical: boolean) {
-  if (!row.revisionId) return !row.text;
+export async function evidenceAvailable(row: RunRow, historical: boolean, scope: KnowledgeScope = scopeFor(row)) {
+  if (!row.revisionId && row.kind !== 'draft_trial') return !row.text;
   try {
-    if (!(await checkAssistantEvidence(row.orgId, row.assistantId, row.revisionId))) return false;
-    const [sources, events] = await Promise.all([sourcesFor(row, historical), steps(row.orgId, row.id)]);
+    if (row.kind === 'draft_trial') {
+      const snapshot = await recordedDraftTrial(row);
+      if (!snapshot || !(await draftSkillsAvailable(row.orgId, row.assistantId, snapshot.draft))) return false;
+      scope = draftScope(row, snapshot);
+    } else if (!row.revisionId || !(await checkAssistantEvidence(row.orgId, row.assistantId, row.revisionId))) return false;
+    const events = await steps(row.orgId, row.id);
+    const sources = await sourcesFor(row, historical, scope, events);
     if (!sources.every(Boolean)) return false;
     const ids = [...new Set(events.flatMap((e) => (e.detail.versions as string[]) ?? []))];
     if (ids.length) {
       const allowed = await rows<{
         id: string;
       }>(sql`SELECT v.id FROM chatbot_document_versions v JOIN chatbot_documents d ON v.org_id=d.org_id AND v.document_id=d.id
-        WHERE ${contextScope(scopeFor(row))} AND v.id IN (${Prisma.join(ids)}) AND v.state='published' AND v.effective_from<=now() AND (v.effective_until IS NULL OR v.effective_until>now())`);
+        WHERE ${contextScope(scope)} ${documentSelection(scope)} AND v.id IN (${Prisma.join(ids)})
+        ${scope.versionIds ? sql`AND v.id=ANY(${scope.versionIds}::text[])` : Prisma.empty} AND v.state='published' AND v.effective_from<=now() AND (v.effective_until IS NULL OR v.effective_until>now())`);
       if (allowed.length !== ids.length) return false;
       if (
         !historical &&
-        (await listDocuments(scopeFor(row))).filter((d) => ids.includes(d.versionId)).length !== ids.length
+        (await listDocuments(scope)).filter((d) => ids.includes(d.versionId)).length !== ids.length
       )
         return false;
     }
@@ -112,7 +153,7 @@ export async function evidenceAvailable(row: RunRow, historical: boolean) {
     );
     if (expected.length) {
       const allowed = (
-        await Promise.all((['method', 'policy'] as const).map((k) => getLessonInstructions(scopeFor(row), k)))
+        await Promise.all((['method', 'policy'] as const).map((k) => getLessonInstructions(scope, k)))
       ).flat();
       if (expected.some((l) => !allowed.some((a) => a.id === l.id && a.revision === l.revision)))
         return false;
@@ -139,7 +180,9 @@ export function queryHash(q: string) {
 }
 export async function knowledge(i: RunInput) {
   const configured = i.documentIds ?? i.botConfig?.documentIds;
-  const scope = { ...scopeFor(i), documentIds: configured };
+  const scope = i.draftTrial ? draftScope({ ...scopeFor(i), accountId: i.accountId ?? null,
+    threadId: i.threadId ?? null, originalThreadId: i.originalThreadId ?? null }, i.draftTrial)
+    : { ...scopeFor(i), documentIds: configured };
   if (i.kind !== 'replay' || !i.historical || !i.originId)
     return {
       search: (q: string, _host = false) => searchDocuments(scope, q),

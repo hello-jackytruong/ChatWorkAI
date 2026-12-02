@@ -69,6 +69,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'skills/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
       { path: 'documents/:id?', name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
       { path: 'lessons/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
+      { path: 'connections', name: 'Chatbot.Connections', meta: { resource: 'settings', action: 'edit' }, component: () => import('@/views/chatbot/McpCredentials.vue') },
       { path: 'bots/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
       { path: 'sessions/:id?', name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
       { path: 'history', name: 'Chatbot.History', component: () => import('@/views/chatbot/History.vue'), props: chatbotPageProps },

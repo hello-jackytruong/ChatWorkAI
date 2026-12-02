@@ -1,204 +1,147 @@
 /**
- * report-routes.ts — Detailed reports for messages, contacts, appointments, and Excel export.
- * All routes require JWT auth, scoped to user's orgId.
- * Sheet builders are in excel-sheet-builders.ts.
+ * Detailed message, contact and appointment reports and their XLSX export.
  */
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { Prisma } from '@prisma/client';
 import ExcelJS from 'exceljs';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import {
-  buildMessagesSheet,
-  buildContactsSheet,
-  buildAppointmentsSheet,
-} from './excel-sheet-builders.js';
-import { getContactScope } from '../contacts/contact-scope.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
+import { authorizedReportScope, idFilter, idsSql, type ReportScope } from '../analytics/report-access.js';
+import { invalidReportPeriod, periodMetadata, reportPeriod, type ReportPeriod } from '../analytics/report-period.js';
+import { buildReportSheet, reportSheetLayouts, type BasicReportType } from './excel-sheet-builders.js';
 
-type QueryParams = Record<string, string>;
+const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const maxReportFileBytes = 512 * 1024;
+type ReportQuery = { from?: string; to?: string; type?: string; format?: string };
 
-/**
- * Phase Marketing+Analytics Scope 2026-05-27 — gate report routes:
- * - admin/owner → full org
- * - leader/deputy → dept-subtree (qua getContactScope/getZaloScope cascade)
- * - member thường → 403 (sale không cần xem report team-wide)
- */
-async function gateReportAccess(request: FastifyRequest, reply: FastifyReply): Promise<boolean> {
-  const user = request.user!;
-  if (user.role === 'owner' || user.role === 'admin') return true;
-  const cScope = await getContactScope(user.id, user.orgId, user.role);
-  if (cScope.isOrgAdmin) return true;
-  // Leader/deputy: visibleUserIds.size > 1 (có người dưới dept)
-  if (cScope.visibleUserIds.size > 1) return true;
-  reply.status(403).send({
-    error: 'Sale member không có quyền xem báo cáo team. Liên hệ trưởng phòng.',
-    code: 'reports_member_forbidden',
+export async function messageReportRows(orgId: string, scope: Pick<ReportScope, 'accountIds'>, { start, end }: ReportPeriod) {
+  const rows = await tenantTransaction(tx => tx.$queryRaw<Array<{ date: Date; sent: bigint; received: bigint; total: bigint }>>`
+    SELECT DATE(m.sent_at) AS date,
+      COUNT(*) FILTER (WHERE m.sender_type = 'self') AS sent,
+      COUNT(*) FILTER (WHERE m.sender_type = 'contact') AS received,
+      COUNT(*) AS total
+    FROM messages m
+    JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.org_id = ${orgId} AND m.sent_at >= ${start} AND m.sent_at < ${end}
+      ${idsSql(Prisma.sql`c.zalo_account_id`, scope.accountIds)}
+    GROUP BY DATE(m.sent_at)
+    ORDER BY date ASC
+  `);
+  return rows.map(row => ({
+    date: dateKey(row.date), sent: Number(row.sent), received: Number(row.received), total: Number(row.total),
+  }));
+}
+
+function dateKey(value: Date) {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value);
+}
+
+async function newContacts(orgId: string, scope: ReportScope, { start, end }: ReportPeriod) {
+  const rows = await tenantTransaction(tx => tx.$queryRaw<Array<{ date: Date; count: bigint }>>`
+    SELECT DATE(created_at) AS date, COUNT(*) AS count
+    FROM contacts
+    WHERE org_id = ${orgId} AND created_at >= ${start} AND created_at < ${end}
+      ${idsSql(Prisma.sql`id`, scope.contactIds)}
+    GROUP BY DATE(created_at)
+    ORDER BY date ASC
+  `);
+  return rows.map(row => ({ date: dateKey(row.date), count: Number(row.count) }));
+}
+
+function appointmentsFilter(orgId: string, scope: ReportScope, { start, end }: ReportPeriod) {
+  return { orgId, contactId: idFilter(scope.contactIds), appointmentDate: { gte: start, lt: end } };
+}
+
+async function appointmentStatuses(orgId: string, scope: ReportScope, period: ReportPeriod) {
+  const rows = await prisma.appointment.groupBy({
+    by: ['status'], where: appointmentsFilter(orgId, scope, period), _count: true,
   });
-  return false;
+  return rows.map(row => ({ status: row.status, count: row._count }));
 }
 
-function defaultDateRange() {
-  const to = new Date().toISOString().split('T')[0];
-  const from = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-  return { from, to };
+async function withBasicReport<T>(
+  request: FastifyRequest, reply: FastifyReply,
+  handler: (orgId: string, scope: ReportScope, period: ReportPeriod, query: ReportQuery) => Promise<T>,
+) {
+  try {
+    const scope = await authorizedReportScope(request, reply);
+    if (!scope) return;
+    const query = request.query as ReportQuery;
+    const period = reportPeriod(query);
+    if (!period) return reply.code(400).send(invalidReportPeriod);
+    return await handler(request.user!.orgId, scope, period, query);
+  } catch (err) {
+    logger.error('[reports] Report error:', err);
+    return reply.code(500).send({ error: 'Failed to fetch report' });
+  }
 }
+
+function isExportType(value: string): value is BasicReportType {
+  return Object.hasOwn(reportSheetLayouts, value);
+}
+
+const basicReportData = {
+  messages: messageReportRows,
+  contacts: newContacts,
+  appointments: appointmentStatuses,
+};
 
 export async function reportRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
-  // GET /api/v1/reports/messages?from=&to=
-  app.get('/api/v1/reports/messages', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      if (!(await gateReportAccess(request, reply))) return;
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: defaultFrom, to: defaultTo } = defaultDateRange();
-      const from = query.from || defaultFrom;
-      const to = query.to || defaultTo;
+  app.get('/api/v1/reports/messages', (request, reply) =>
+    withBasicReport(request, reply, async (orgId, scope, period) => ({
+      ...periodMetadata(period), data: await messageReportRows(orgId, scope, period),
+    })),
+  );
 
-      const rows = await prisma.$queryRaw<
-        Array<{ date: Date; sent: bigint; received: bigint; total: bigint }>
-      >`
-        SELECT
-          DATE(m.sent_at) AS date,
-          COUNT(*) FILTER (WHERE m.sender_type = 'self') AS sent,
-          COUNT(*) FILTER (WHERE m.sender_type = 'contact') AS received,
-          COUNT(*) AS total
-        FROM messages m
-        JOIN conversations c ON c.id = m.conversation_id
-        WHERE c.org_id = ${orgId}
-          AND m.sent_at >= ${from}::date
-          AND m.sent_at < (${to}::date + interval '1 day')
-        GROUP BY DATE(m.sent_at)
-        ORDER BY date ASC
-      `;
-
-      const data = rows.map((r) => ({
-        date: r.date instanceof Date ? r.date.toISOString().split('T')[0] : String(r.date),
-        sent: Number(r.sent),
-        received: Number(r.received),
-        total: Number(r.total),
-      }));
-
-      return { from, to, data };
-    } catch (err) {
-      logger.error('[reports] Messages error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch message report' });
-    }
-  });
-
-  // GET /api/v1/reports/contacts?from=&to= — contacts by status distribution
-  app.get('/api/v1/reports/contacts', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      if (!(await gateReportAccess(request, reply))) return;
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: defaultFrom, to: defaultTo } = defaultDateRange();
-      const from = query.from || defaultFrom;
-      const to = query.to || defaultTo;
-
-      const [newPerDay, statusDist] = await Promise.all([
-        prisma.$queryRaw<Array<{ date: Date; count: bigint }>>`
-          SELECT DATE(created_at) AS date, COUNT(*) AS count
-          FROM contacts
-          WHERE org_id = ${orgId}
-            AND created_at >= ${from}::date
-            AND created_at < (${to}::date + interval '1 day')
-          GROUP BY DATE(created_at)
-          ORDER BY date ASC
-        `,
+  app.get('/api/v1/reports/contacts', (request, reply) =>
+    withBasicReport(request, reply, async (orgId, scope, period) => {
+      const [newPerDay, statuses] = await Promise.all([
+        newContacts(orgId, scope, period),
         prisma.contact.groupBy({
-          by: ['status'],
-          where: { orgId, status: { not: null } },
-          _count: true,
+          by: ['status'], where: { orgId, id: idFilter(scope.contactIds), status: { not: null } }, _count: true,
         }),
       ]);
+      return { ...periodMetadata(period), newPerDay, byStatus: statuses.map(row => ({ status: row.status, count: row._count })) };
+    }),
+  );
 
-      return {
-        from,
-        to,
-        newPerDay: newPerDay.map((r) => ({
-          date: r.date instanceof Date ? r.date.toISOString().split('T')[0] : String(r.date),
-          count: Number(r.count),
-        })),
-        byStatus: statusDist.map((s) => ({
-          status: s.status,
-          count: s._count,
-        })),
-      };
-    } catch (err) {
-      logger.error('[reports] Contacts error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch contact report' });
-    }
-  });
-
-  // GET /api/v1/reports/appointments?from=&to=
-  app.get('/api/v1/reports/appointments', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      if (!(await gateReportAccess(request, reply))) return;
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: defaultFrom, to: defaultTo } = defaultDateRange();
-      const from = query.from || defaultFrom;
-      const to = query.to || defaultTo;
-
-      const dateFilter = { gte: new Date(from), lte: new Date(to) };
-      const [byStatus, byType] = await Promise.all([
-        prisma.appointment.groupBy({
-          by: ['status'],
-          where: { orgId, appointmentDate: dateFilter },
-          _count: true,
-        }),
-        prisma.appointment.groupBy({
-          by: ['type'],
-          where: { orgId, appointmentDate: dateFilter },
-          _count: true,
-        }),
+  app.get('/api/v1/reports/appointments', (request, reply) =>
+    withBasicReport(request, reply, async (orgId, scope, period) => {
+      const [byStatus, types] = await Promise.all([
+        appointmentStatuses(orgId, scope, period),
+        prisma.appointment.groupBy({ by: ['type'], where: appointmentsFilter(orgId, scope, period), _count: true }),
       ]);
+      return { ...periodMetadata(period), byStatus, byType: types.map(row => ({ type: row.type, count: row._count })) };
+    }),
+  );
 
-      return {
-        from,
-        to,
-        byStatus: byStatus.map((s) => ({ status: s.status, count: s._count })),
-        byType: byType.map((t) => ({ type: t.type, count: t._count })),
-      };
-    } catch (err) {
-      logger.error('[reports] Appointments error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch appointment report' });
-    }
-  });
-
-  // GET /api/v1/reports/export?type=messages&from=&to=
-  app.get('/api/v1/reports/export', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      if (!(await gateReportAccess(request, reply))) return;
-      const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: defaultFrom, to: defaultTo } = defaultDateRange();
-      const type = query.type || 'messages';
-      const from = query.from || defaultFrom;
-      const to = query.to || defaultTo;
-
+  app.get('/api/v1/reports/export', (request, reply) =>
+    withBasicReport(request, reply, async (orgId, scope, period, { type = 'messages', format }) => {
+      if (!isExportType(type) || (format !== undefined && format !== 'base64')) {
+        return reply.code(400).send({ error: 'Export type must be messages, contacts, or appointments' });
+      }
       const workbook = new ExcelJS.Workbook();
-
-      if (type === 'messages') {
-        await buildMessagesSheet(workbook, orgId, from, to);
-      } else if (type === 'contacts') {
-        await buildContactsSheet(workbook, orgId, from, to);
-      } else if (type === 'appointments') {
-        await buildAppointmentsSheet(workbook, orgId, from, to);
-      } else {
-        return reply.status(400).send({ error: 'Invalid export type. Use: messages, contacts, appointments' });
+      const rows = await basicReportData[type](orgId, scope, period);
+      buildReportSheet(workbook, type, rows);
+      const buffer = Buffer.from(await workbook.xlsx.writeBuffer() as ArrayBuffer);
+      if (buffer.length > maxReportFileBytes) {
+        return reply.code(413).send({ error: 'Report file exceeds 512 KiB', code: 'report_export_too_large' });
       }
 
-      const buffer = await workbook.xlsx.writeBuffer();
-      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      reply.header('Content-Disposition', `attachment; filename=${type}-report.xlsx`);
-      return reply.send(Buffer.from(buffer as ArrayBuffer));
-    } catch (err) {
-      logger.error('[reports] Export error:', err);
-      return reply.status(500).send({ error: 'Failed to export report' });
-    }
-  });
+      const filename = type + '-report.xlsx';
+      reply.header('Cache-Control', 'private, no-store');
+      if (format === 'base64') {
+        return {
+          filename, mimeType: xlsxMime, size: buffer.length, data: buffer.toString('base64'),
+          columns: reportSheetLayouts[type].columns.map(column => ({ key: column.key, header: column.header })),
+          ...periodMetadata(period),
+        };
+      }
+      reply.type(xlsxMime).header('Content-Disposition', 'attachment; filename=' + filename);
+      return reply.send(buffer);
+    }),
+  );
 }

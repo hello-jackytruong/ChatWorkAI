@@ -9,9 +9,9 @@ import { logger } from '../../shared/utils/logger.js';
 import { redisAdapter } from './redis-adapter.js';
 import type { JwtPayload } from '../auth/auth-service.js';
 
-export const scopes = ['crm:read', 'crm:write', 'group:admin'] as const;
-type Scope = typeof scopes[number];
-type Worker = { userId: string; orgId: string; scopes: Scope[]; chatbot?:boolean };
+export const scopes = ['crm:read', 'crm:write', 'group:admin', 'crm:admin'] as const;
+export type McpScope = typeof scopes[number];
+type Worker = { userId: string; orgId: string; scopes: McpScope[]; chatbot?:boolean };
 export type CimdClient = { clientId: string; redirectUris: string[]; name: string; jwksUri?: string };
 export type PilotClient = ClientMetadata & { worker?: Worker };
 type IdentityServices = {

@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ModelTool } from '../../ai/providers/openai-compat.js';
 import type { BotConfig } from '../policy.js';
 import { builtinToolCatalog } from './tools.js';
+import { connectionCredential, listOrganizationConnections } from '../catalog/connections.js';
+import type { Tx } from '../catalog/db.js';
+import { connectedRequest } from './connected-transport.js';
 
 type Server = {
   id: string;
@@ -9,6 +12,7 @@ type Server = {
   name: string;
   url: string;
   token?: string;
+  revision?: number;
   readOnlyTools: string[];
 };
 const identifier = /^[a-zA-Z0-9_-]{1,48}$/;
@@ -19,7 +23,7 @@ export const botTools = (cfg: BotConfig | undefined, defaults: string[]) =>
     ? defaults
     : cfg.toolIds.filter((id) => id.startsWith('mcp:') || defaults.includes(id));
 
-function servers(orgId: string) {
+function deploymentServers(orgId: string) {
   let configured: Server[];
   try {
     const raw: unknown = JSON.parse(process.env.CHATBOT_MCP_CONNECTIONS_JSON || '[]');
@@ -62,14 +66,31 @@ function servers(orgId: string) {
   }
   return result;
 }
-export function connectedToolOptions(orgId: string) {
+async function servers(orgId: string, tx?: Tx) {
+  const connections = deploymentServers(orgId);
+  for (const connection of await listOrganizationConnections(orgId, tx)) {
+    if (!connections.has(connection.id) && connection.enabled && connection.credentialReady)
+      connections.set(connection.id, { ...connection, orgId });
+  }
+  return connections;
+}
+export async function connectedToolOptions(orgId: string, tx?: Tx) {
   return {
     tools: builtinToolCatalog(),
-    connections: [...servers(orgId).values()].map((server) => ({
+    connections: [...(await servers(orgId, tx)).values()].map((server) => ({
       id: server.id,
       name: server.name,
       tools: server.readOnlyTools.map((name) => ({ id: remoteId(server.id, name), name })),
     })),
+  };
+}
+export async function connectedCatalog(orgId: string) {
+  return {
+    connections: [
+      ...[...deploymentServers(orgId).values()].map(({ id, name, readOnlyTools }) =>
+        ({ id, name, readOnlyTools, enabled: true, credentialReady: true, source: 'deployment' })),
+      ...(await listOrganizationConnections(orgId)).map(connection => ({ ...connection, source: 'organization' })),
+    ],
   };
 }
 
@@ -95,21 +116,28 @@ async function connect(server: Server) {
   let version = protocol;
   const discovery = AbortSignal.timeout(12000);
   let initializing = true;
+  let secret = server.token;
+  async function send(method: string, headers: Record<string, string>, signal: AbortSignal, body?: string) {
+    // Reload the revocable reference before every RPC and best-effort session cleanup.
+    secret = server.revision === undefined ? server.token : await connectionCredential(server.orgId, server.id, server.revision);
+    const input = { method, headers: { ...headers, ...(secret ? { Authorization: 'Bearer ' + secret } : {}) }, signal, body };
+    return server.revision === undefined ? fetch(server.url, { ...input, redirect: 'error' }) : connectedRequest(server.url, input);
+  }
+  function scrub(value: string) {
+    if (!secret) return value;
+    const encodings = new Set([secret, encodeURIComponent(secret), Buffer.from(secret).toString('base64')]);
+    for (const credential of encodings) value = value.replaceAll(credential, '[redacted]');
+    return value;
+  }
   async function rpc(method: string, params: object, notification = false): Promise<RpcResult> {
     const id = notification ? undefined : randomUUID();
-    const response = await fetch(server.url, {
-      method: 'POST',
-      redirect: 'error',
-      signal: initializing ? AbortSignal.any([discovery, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
-      headers: {
+    const response = await send('POST', {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': version,
-        ...(server.token ? { Authorization: 'Bearer ' + server.token } : {}),
         ...(session ? { 'Mcp-Session-Id': session } : {}),
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-    });
+      }, initializing ? AbortSignal.any([discovery, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+      JSON.stringify({ jsonrpc: '2.0', id, method, params }));
     if (!response.ok) throw new Error('mcp_connection_unavailable');
     const header = response.headers.get('Mcp-Session-Id');
     if (header && header.length <= 160) session = header;
@@ -158,16 +186,10 @@ async function connect(server: Server) {
   async function close() {
     if (!session) return;
     try {
-      const response = await fetch(server.url, {
-        method: 'DELETE',
-        redirect: 'error',
-        signal: AbortSignal.timeout(1000),
-        headers: {
-          'Mcp-Session-Id': session,
-          'MCP-Protocol-Version': version,
-          ...(server.token ? { Authorization: 'Bearer ' + server.token } : {}),
-        },
-      });
+      const response = await send('DELETE', {
+        'Mcp-Session-Id': session,
+        'MCP-Protocol-Version': version,
+      }, AbortSignal.timeout(1000));
       void response.body?.cancel().catch(() => {});
     } catch {
       // Some servers expire their sessions instead of supporting DELETE.
@@ -202,7 +224,8 @@ async function connect(server: Server) {
         break;
     }
     initializing = false;
-    return { rpc, tools, close };
+    if (server.revision !== undefined) await connectionCredential(server.orgId, server.id, server.revision);
+    return { rpc, tools, close, scrub };
   } catch (err) {
     await close();
     throw err;
@@ -211,13 +234,13 @@ async function connect(server: Server) {
 
 export async function openConnectedTools(orgId: string, selection: string[]) {
   const result = await Promise.all(
-    [...servers(orgId).values()]
+    [...(await servers(orgId)).values()]
       .filter((server) => server.readOnlyTools.some((name) => selection.includes(remoteId(server.id, name))))
       .slice(0, 8)
       .map(async (server) => {
         let cleanup: (() => Promise<void>) | undefined;
         try {
-          const { tools, rpc, close } = await connect(server);
+          const { tools, rpc, close, scrub } = await connect(server);
           cleanup = close;
           const used = new Set<string>();
           const approved = tools.flatMap((tool) => {
@@ -251,7 +274,7 @@ export async function openConnectedTools(orgId: string, selection: string[]) {
               type: 'function',
               function: {
                 name,
-                description: (typeof tool.description === 'string' ? tool.description : tool.name).slice(
+                description: scrub(typeof tool.description === 'string' ? tool.description : tool.name).slice(
                   0,
                   600,
                 ),
@@ -263,7 +286,7 @@ export async function openConnectedTools(orgId: string, selection: string[]) {
                       {
                         type: value.type,
                         description:
-                          typeof value.description === 'string' ? value.description.slice(0, 200) : undefined,
+                          typeof value.description === 'string' ? scrub(value.description).slice(0, 200) : undefined,
                       },
                     ]),
                   ),
@@ -298,14 +321,15 @@ export async function openConnectedTools(orgId: string, selection: string[]) {
                   )
                     throw new Error('invalid_tool_arguments');
                   const response = await rpc('tools/call', { name: tool.name, arguments: args });
+                  if (server.revision !== undefined)
+                    await connectionCredential(server.orgId, server.id, server.revision);
                   const content = (response.content ?? [])
                     .flatMap((part) => {
                       const p = part as { type?: string; text?: string };
                       return p?.type === 'text' && typeof p.text === 'string' ? [p.text] : [];
                     })
-                    .join('\n')
-                    .slice(0, 8000);
-                  return { content };
+                    .join('\n');
+                  return { content: scrub(content).slice(0, 8000) };
                 },
               },
             ];
@@ -320,10 +344,11 @@ export async function openConnectedTools(orgId: string, selection: string[]) {
   );
   return result.flat();
 }
-export async function checkConnectedTools(orgId: string, connection: string) {
-  const server = servers(orgId).get(connection);
+export async function checkConnectedTools(orgId: string, connection: string, selection?: string[]) {
+  const server = (await servers(orgId)).get(connection);
   if (!server) return null;
-  const selected = server.readOnlyTools.map((name) => remoteId(server.id, name));
+  const selected = server.readOnlyTools.map((name) => remoteId(server.id, name))
+    .filter(id => selection === undefined || selection.includes(id));
   const available = await openConnectedTools(orgId, selected);
   await Promise.all([...new Set(available.map((tool) => tool.close))].map((close) => close()));
   return { ready: available.length > 0, tools: available.map(({ id, tool }) => ({ id, name: tool })) };

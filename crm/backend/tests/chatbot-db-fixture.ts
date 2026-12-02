@@ -60,3 +60,18 @@ export async function createChatbotDb() {
     throw err;
   }
 }
+
+/** Keep provider traffic on suite-owned loopback HTTP servers. */
+export function mockChatbotProviderHttp(
+  actual: typeof import('../src/modules/ai/providers/provider-http.js'),
+) {
+  const fixture = /^http:\/\/127\.0\.0\.1:\d+(?:\/|$)/;
+  return {
+    ...actual,
+    validateProviderBaseUrl: (url: string) => fixture.test(url) ? url : actual.validateProviderBaseUrl(url),
+    providerFetch: (url: string, input: RequestInit) => {
+      if (!fixture.test(url)) throw new Error('Unexpected provider request outside the chatbot fixture.');
+      return fetch(url, { ...input, redirect: 'error' });
+    },
+  };
+}

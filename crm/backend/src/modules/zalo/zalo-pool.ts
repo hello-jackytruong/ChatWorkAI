@@ -811,8 +811,12 @@ class ZaloAccountPool {
     this.instances.delete(accountId);
   }
 
+  getObservedStatus(accountId: string): ZaloInstance['status'] | undefined {
+    return this.instances.get(accountId)?.status;
+  }
+
   getStatus(accountId: string): string {
-    return this.instances.get(accountId)?.status ?? 'disconnected';
+    return this.getObservedStatus(accountId) ?? 'disconnected';
   }
 
   getAllStatuses(): Record<string, string> {

@@ -4,7 +4,6 @@
  * Uses simple API key auth for public/shared sheets.
  */
 import { prisma } from '../../../shared/database/prisma-client.js';
-import { logger } from '../../../shared/utils/logger.js';
 
 interface SheetConfig {
   spreadsheetId?: string;
@@ -18,7 +17,7 @@ export async function syncGoogleSheets(
 ): Promise<{ direction: 'export'; recordCount: number; status: 'success' | 'partial' | 'failed'; errorMessage?: string }> {
   const { spreadsheetId, apiKey, sheetName = 'Contacts' } = config;
 
-  if (!spreadsheetId || !apiKey) {
+  if (!spreadsheetId || !/^[\w-]+$/.test(spreadsheetId) || !apiKey) {
     return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: 'Missing spreadsheetId or apiKey' };
   }
 
@@ -50,25 +49,23 @@ export async function syncGoogleSheets(
 
   try {
     const range = `${sheetName}!A1`;
-    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}?valueInputOption=RAW&key=${apiKey}`;
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}?valueInputOption=RAW&key=${encodeURIComponent(apiKey)}`;
 
     const response = await fetch(url, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ range, majorDimension: 'ROWS', values }),
       signal: AbortSignal.timeout(15_000),
+      redirect: 'error',
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      logger.error('[google-sheets] API error:', text);
-      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Sheets API ${response.status}: ${text.slice(0, 200)}` };
+      await response.body?.cancel();
+      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Sheets API ${response.status}` };
     }
-
-    logger.info(`[google-sheets] Exported ${contacts.length} contacts to spreadsheet ${spreadsheetId}`);
+    await response.body?.cancel();
     return { direction: 'export', recordCount: contacts.length, status: 'success' };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: msg };
+  } catch {
+    return { direction: 'export', recordCount: 0, status: 'failed' };
   }
 }

@@ -57,37 +57,46 @@ export interface BackfillResult {
   errors: number;
 }
 
-interface PumpStats { pagesRequested: number; messagesInserted: number; messagesReceived: number; }
+type StrictBackfill = { result: BackfillResult; checkpoint: () => Promise<void> };
+interface PumpStats {
+  pagesRequested: number; messagesInserted: number; messagesReceived: number; errors: number;
+}
 
 /**
  * Drives Zalo's `requestOldMessages` pagination AND directly persists each
  * incoming batch via `handleIncomingMessage`. This bypasses the main listener's
  * `old_messages` handler so insertion is deterministic and counted.
  */
-async function pumpOldMessages(api: any, threadType: number, accountId: string): Promise<PumpStats> {
-  return new Promise((resolve) => {
-    const stats: PumpStats = { pagesRequested: 0, messagesInserted: 0, messagesReceived: 0 };
+async function pumpOldMessages(api: any, threadType: number, accountId: string, strict?: StrictBackfill): Promise<PumpStats> {
+  return new Promise((resolve, reject) => {
+    const stats: PumpStats = { pagesRequested: 0, messagesInserted: 0, messagesReceived: 0, errors: 0 };
     const requestedCursors = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let finished = false;
+    let handling = false;
 
-    const finish = () => {
+    const finish = (error?: unknown) => {
       if (finished) return;
       finished = true;
       try { api.listener.off?.('old_messages', onPage); } catch {}
       if (timer) clearTimeout(timer);
-      resolve(stats);
+      if (error) reject(error);
+      else resolve(stats);
     };
 
     const resetIdleTimer = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(finish, DM_PAGE_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        if (strict) stats.errors++;
+        finish();
+      }, DM_PAGE_TIMEOUT_MS);
     };
 
-    const requestPage = (cursor: string | null): boolean => {
+    const requestPage = async (cursor: string | null): Promise<boolean> => {
       const c = (cursor ?? '').trim();
       if (c && requestedCursors.has(c)) return false;
       if (c) requestedCursors.add(c);
+      if (strict) await strict.checkpoint();
       try {
         api.listener.requestOldMessages(threadType, c || null);
         stats.pagesRequested++;
@@ -100,9 +109,13 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string):
     };
 
     const onPage = async (messages: any[], type: number) => {
-      if (finished) return;
-      if (type !== threadType) return;
+      if (finished || type !== threadType || (strict && handling)) return;
       if (!Array.isArray(messages) || messages.length === 0) { finish(); return; }
+      if (strict) {
+        handling = true;
+        if (timer) clearTimeout(timer);
+        try { await strict.checkpoint(); } catch (error) { finish(error); return; }
+      }
 
       const threadTypeLabel = threadType === THREAD_TYPE_USER ? 'user' : 'group';
       stats.messagesReceived += messages.length;
@@ -141,31 +154,52 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string):
             albumTotal: album.albumTotal,
             isBackfill: true,
           });
-          if (inserted) stats.messagesInserted++;
+          if (inserted) {
+            stats.messagesInserted++;
+            if (strict) strict.result.messagesBackfilled++;
+          }
         } catch (err) {
+          if (strict) stats.errors++;
           logger.warn(`[backfill:${accountId}] DM insert failed:`, err);
         }
       }
 
-      if (stats.pagesRequested >= DM_MAX_PAGES) { finish(); return; }
+      if (stats.pagesRequested >= DM_MAX_PAGES) {
+        if (strict) stats.errors++;
+        finish();
+        return;
+      }
 
       // Try multi-cursor candidates — different cursors may unlock different
       // page slices (oldest-by-ts / last / first).
       const candidates = pickNextCursors(messages);
       let requested = false;
-      for (const c of candidates) {
-        if (requestPage(c)) { requested = true; break; }
+      handling = false;
+      try {
+        for (const c of candidates) {
+          if (await requestPage(c)) { requested = true; break; }
+        }
+      } catch (error) {
+        finish(error);
+        return;
       }
-      if (!requested) finish();
+      if (!requested) {
+        if (strict) stats.errors++;
+        finish();
+      }
     };
 
     api.listener.on('old_messages', onPage);
-    if (!requestPage(null)) finish();
+    void requestPage(null).then(requested => {
+      if (requested) return;
+      if (strict) stats.errors++;
+      finish();
+    }, finish);
   });
 }
 
-export async function backfillAccountHistory(api: any, accountId: string): Promise<BackfillResult> {
-  const result: BackfillResult = {
+export async function backfillAccountHistory(api: any, accountId: string, strict?: StrictBackfill): Promise<BackfillResult> {
+  const result: BackfillResult = strict?.result ?? {
     friendsSynced: 0,
     groupsSynced: 0,
     messagesBackfilled: 0,
@@ -178,11 +212,13 @@ export async function backfillAccountHistory(api: any, accountId: string): Promi
     select: { orgId: true },
   });
   if (!account) {
+    if (strict) result.errors++;
     logger.warn(`[backfill:${accountId}] Account not found`);
     return result;
   }
 
   // ── 1. Sync friends → contacts ─────────────────────────────────────────
+  if (strict) await strict.checkpoint();
   try {
     const friendsRaw = await api.getAllFriends();
     const friends = Array.isArray(friendsRaw) ? friendsRaw : Object.values(friendsRaw || {});
@@ -223,6 +259,7 @@ export async function backfillAccountHistory(api: any, accountId: string): Promi
 
   // ── 2. Sync groups → conversations + history ───────────────────────────
   let groups: any[] = [];
+  if (strict) await strict.checkpoint();
   try {
     const groupsRaw = await api.getAllGroups();
     // getAllGroups returns { gridVerMap: {...}, gridInfoMap: { groupId: { groupInfo... } } }
@@ -235,9 +272,11 @@ export async function backfillAccountHistory(api: any, accountId: string): Promi
   }
 
   const groupSubset = groups.slice(0, MAX_GROUPS);
+  if (strict && groups.length > groupSubset.length) result.errors++;
   for (const group of groupSubset) {
     const groupId = String(group?.groupId || group?.id || '');
     if (!groupId) continue;
+    if (strict) await strict.checkpoint();
 
     try {
       const groupName = group?.name || group?.groupName || 'Nhóm';
@@ -296,18 +335,22 @@ export async function backfillAccountHistory(api: any, accountId: string): Promi
   // Zalo pushes batches via `old_messages` event; the listener handler in
   // zalo-listener-factory persists them. We only drive cursor pagination.
   let dmReceived = 0;
+  if (strict) await strict.checkpoint();
   try {
     if (api?.listener?.requestOldMessages) {
-      const stats = await pumpOldMessages(api, THREAD_TYPE_USER, accountId);
+      const stats = await pumpOldMessages(api, THREAD_TYPE_USER, accountId, strict);
       result.dmPagesRequested = stats.pagesRequested;
       dmReceived = stats.messagesReceived;
       // Count by raw received — main listener may win the insert race, but
       // the message still ends up in DB. messagesInserted alone undercounts.
-      result.messagesBackfilled += stats.messagesReceived;
+      if (strict) result.errors += stats.errors;
+      else result.messagesBackfilled += stats.messagesReceived;
     } else {
+      if (strict) result.errors++;
       logger.warn(`[backfill:${accountId}] api.listener.requestOldMessages unavailable — skipping DM backfill`);
     }
   } catch (err) {
+    if (strict) throw err;
     result.errors++;
     logger.warn(`[backfill:${accountId}] DM pump failed:`, err);
   }

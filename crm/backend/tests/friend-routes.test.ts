@@ -27,6 +27,7 @@ vi.mock('../src/shared/zalo-operations.js', () => ({
 vi.mock('../src/shared/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: vi.fn().mockResolvedValue(true) }));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
@@ -96,7 +97,7 @@ describe('Friend Queries', () => {
     const res = await buildApp().inject({ method: 'GET', url: `${BASE}/aliases` });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ data: [{ alias: 'Bob' }] });
-    expect(zaloOpsMock.getAliasList).toHaveBeenCalledWith('za-1');
+    expect(zaloOpsMock.getAliasList).toHaveBeenCalledWith('za-1', 100, 1);
   });
 });
 
@@ -129,6 +130,19 @@ describe('Friend Requests', () => {
     expect(zaloOpsMock.sendFriendRequest).toHaveBeenCalledWith('za-1', 'Hi!', 'u8');
   });
 
+  it('does not dispatch a second friend request when the selected nick already has one', async () => {
+    zaloOpsMock.getFriendRequestStatus.mockResolvedValue({ is_friend: 0, is_requesting: 0, is_requested: 1 });
+    const app = buildApp();
+    try {
+      const res = await app.inject({ method: 'POST', url: BASE + '/requests',
+        headers: { 'x-zalocrm-mcp-client': 'stdio' }, payload: { userId: '123', message: 'Fixture' } });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ status: 'request_exists' });
+      expect(zaloOpsMock.getFriendRequestStatus).toHaveBeenCalledWith('za-1', '123');
+      expect(zaloOpsMock.sendFriendRequest).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it('POST /friends/requests — returns 400 when userId missing', async () => {
     const res = await buildApp().inject({
       method: 'POST', url: `${BASE}/requests`, payload: {},
@@ -143,6 +157,25 @@ describe('Friend Requests', () => {
     const res = await buildApp().inject({ method: 'POST', url: `${BASE}/requests/u9/accept`, payload: {} });
     expect(res.statusCode).toBe(200);
     expect(zaloOpsMock.acceptFriendRequest).toHaveBeenCalledWith('za-1', 'u9');
+  });
+
+  it('accepts only the verified incoming MCP request, without falling back to an outgoing request', async () => {
+    const app = buildApp();
+    try {
+      const inject = () => app.inject({ method: 'POST', url: BASE + '/requests/123/accept',
+        headers: { 'x-zalocrm-mcp-client': 'stdio' }, payload: {} });
+      zaloOpsMock.getFriendRequestStatus.mockResolvedValueOnce({ is_requesting: 0 });
+      expect((await inject()).statusCode).toBe(409);
+      expect(zaloOpsMock.acceptFriendRequest).not.toHaveBeenCalled();
+      zaloOpsMock.getFriendRequestStatus.mockResolvedValueOnce({ is_requesting: 1 });
+      zaloOpsMock.acceptFriendRequest.mockRejectedValueOnce(new Error('Invalid'));
+      expect((await inject()).statusCode).toBe(500);
+      expect(zaloOpsMock.sendFriendRequest).not.toHaveBeenCalled();
+      zaloOpsMock.getFriendRequestStatus.mockResolvedValueOnce({ is_requesting: 1 });
+      zaloOpsMock.acceptFriendRequest.mockResolvedValueOnce({ success: true });
+      expect((await inject()).json()).toMatchObject({ method: 'accept', acceptUid: '123' });
+      expect(zaloOpsMock.acceptFriendRequest).toHaveBeenCalledWith('za-1', '123');
+    } finally { await app.close(); }
   });
 
   it('POST /friends/requests/:userId/reject — rejects request', async () => {

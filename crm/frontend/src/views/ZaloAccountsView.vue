@@ -815,6 +815,10 @@ onMounted(async () => {
   setupSocket();
   await Promise.all([refreshAll(), fetchDeptTree(), loadPrivacyCounter(), loadInternalContactBadge(), loadSdkLimits()]);
   lastRefresh.value = new Date();
+  const handoffAccount = route.query.account;
+  if (typeof handoffAccount === 'string' && enriched.value.some((account) => account.id === handoffAccount)) {
+    openDrawer(handoffAccount);
+  }
 
   // Light polling — refresh stats every 60s while page is open.
   // No refresh of enriched list to avoid blowing away in-flight selection state.

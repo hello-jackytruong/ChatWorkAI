@@ -5,11 +5,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { ZaloOpError } from '../../shared/zalo-operations.js';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { checkZaloAccess } from './zalo-access-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
 export type Permission = 'read' | 'chat' | 'admin';
-const hierarchy: Record<Permission, number> = { read: 1, chat: 2, admin: 3 };
-
 /** Validate accountId belongs to user's org, throw 404 if not */
 export async function resolveAccount(accountId: string, orgId: string) {
   const account = await prisma.zaloAccount.findFirst({ where: { id: accountId, orgId } });
@@ -23,16 +22,10 @@ export async function checkAccess(request: FastifyRequest, reply: FastifyReply, 
   if (['owner', 'admin'].includes(user.role)) return true;
 
   try {
-    const access = await prisma.zaloAccountAccess.findFirst({
-      where: { zaloAccountId: accountId, userId: user.id },
-    });
-    if (!access) {
-      reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này' });
-      return false;
-    }
-    const userLevel = hierarchy[access.permission as Permission] ?? 0;
-    if (userLevel < hierarchy[minPermission]) {
-      reply.status(403).send({ error: 'Không đủ quyền' });
+    const decision = await checkZaloAccess({ userId: user.id, orgId: user.orgId, role: user.role,
+      zaloAccountId: accountId, minPermission });
+    if (decision !== 'ok') {
+      reply.status(403).send({ error: 'Không đủ quyền truy cập tài khoản Zalo này' });
       return false;
     }
   } catch {

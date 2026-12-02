@@ -4,8 +4,7 @@
  * Sends latest contacts as payload to Zapier catch hook.
  */
 import { prisma } from '../../../shared/database/prisma-client.js';
-import { logger } from '../../../shared/utils/logger.js';
-import { assertSafeOutboundUrl, SsrfBlockedError } from '../../../shared/utils/ssrf-guard.js';
+import { validatePublicHttpsUrl, postPublicHttps } from '../../../shared/utils/public-https-post.js';
 
 interface ZapierConfig {
   webhookUrl?: string;
@@ -21,14 +20,9 @@ export async function triggerZapierWebhook(
     return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: 'Missing webhookUrl' };
   }
 
-  // SSRF guard via shared util — covers loopback, RFC1918, link-local, metadata,
-  // IPv6 ULA + scheme enforcement (HTTPS only). See ssrf-guard.ts for full list.
   try {
-    assertSafeOutboundUrl(webhookUrl);
-  } catch (err) {
-    if (err instanceof SsrfBlockedError) {
-      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: err.message };
-    }
+    validatePublicHttpsUrl(webhookUrl);
+  } catch {
     return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: 'Invalid webhookUrl' };
   }
 
@@ -57,23 +51,10 @@ export async function triggerZapierWebhook(
       })),
     };
 
-    const response = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!response.ok) {
-      const body = await response.text();
-      logger.error('[zapier-webhook] Error:', body);
-      return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: `Zapier ${response.status}: ${body.slice(0, 200)}` };
-    }
-
-    logger.info(`[zapier-webhook] Sent ${contacts.length} contacts to Zapier`);
-    return { direction: 'export', recordCount: contacts.length, status: 'success' };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { direction: 'export', recordCount: 0, status: 'failed', errorMessage: msg };
+    const result = await postPublicHttps(webhookUrl, { 'Content-Type': 'application/json' }, JSON.stringify(payload));
+    const delivered = result.status === 'delivered' || result.status === 'accepted';
+    return { direction: 'export', recordCount: delivered ? contacts.length : 0, status: delivered ? 'success' : 'failed' };
+  } catch {
+    return { direction: 'export', recordCount: 0, status: 'failed' };
   }
 }

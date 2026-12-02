@@ -1,6 +1,6 @@
 import {
   getAvailableProviders,
-  getProviderBaseUrl,
+  resolveProviderConnection,
   resolveProviderApiKey,
 } from '../../ai/provider-registry.js';
 import { listProviderModels } from '../../ai/providers/list-models.js';
@@ -24,8 +24,7 @@ async function options(orgId: string, provider: string, hasKey: boolean, discove
   if (provider === 'openai') {
     const reasoning = [...reasoningModels];
     if (hasKey && discoverLuna) {
-      const url = await getProviderBaseUrl(orgId, provider);
-      const key = await resolveProviderApiKey(orgId, provider);
+      const { baseUrl: url, apiKey: key } = await resolveProviderConnection(orgId, provider);
       const models = await listProviderModels(provider, url, key, orgId).catch(() => []);
       if (models.some((m) => m.value === lunaModel)) reasoning.push(lunaModel);
     }
@@ -39,10 +38,7 @@ async function options(orgId: string, provider: string, hasKey: boolean, discove
     ];
   }
   if (!hasKey) return [];
-  const [key, url] = await Promise.all([
-    resolveProviderApiKey(orgId, provider),
-    getProviderBaseUrl(orgId, provider),
-  ]);
+  const { baseUrl: url, apiKey: key } = await resolveProviderConnection(orgId, provider);
   const models = await listProviderModels(provider, url, key, orgId);
   return models
     .filter((m) => families[provider]?.test(m.value))
