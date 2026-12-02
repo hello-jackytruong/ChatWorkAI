@@ -14,16 +14,27 @@ import fastifyJwt from '@fastify/jwt';
 import jwt from 'jsonwebtoken';
 import { createOAuthProvider } from '../src/modules/mcp-auth/provider.js';
 
-const testContext = vi.hoisted(() => ({ redis: null as Redis | null, findUser: vi.fn() }));
-vi.mock('../src/shared/database/prisma-client.js', () => ({
-  prisma: { user: { findUnique: testContext.findUser, findFirst: testContext.findUser } }, tenantTransaction: vi.fn(),
+const testContext = vi.hoisted(() => ({
+  redis: null as Redis | null, findUser: vi.fn(),
+  findPolicy: vi.fn(async (): Promise<{ enabled: boolean } | null> => null),
+  findConnection: vi.fn(async (): Promise<{ id: string } | null> => null),
 }));
+vi.mock('../src/shared/database/prisma-client.js', () => {
+  const prisma = {
+    user: { findUnique: testContext.findUser, findFirst: testContext.findUser },
+    mcpWorkspacePolicy: { findUnique: testContext.findPolicy },
+    mcpOAuthConnection: { findFirst: testContext.findConnection },
+    mcpAuditEvent: { create: async () => ({}) },
+    $executeRaw: async () => 0,
+  };
+  return { prisma, tenantTransaction: async (work: (tx: typeof prisma) => Promise<unknown>) => work(prisma) };
+});
 vi.mock('../src/shared/redis-client.js', () => ({ getRedis: async () => testContext.redis }));
 vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 
 import { authMiddleware } from '../src/modules/auth/auth-middleware.js';
 import { createRestExchange, mountMcpRoutes, mountMcpStdioAuthorization } from '../src/modules/mcp-auth/routes.js';
-import { restSecrets } from '../src/modules/mcp-auth/credential.js';
+import { issueCredential, restSecrets } from '../src/modules/mcp-auth/credential.js';
 
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0;
 if (!redisAvailable && process.env.MCP_OAUTH_E2E === '1') throw new Error('Integration test requires redis-server in PATH');
@@ -50,6 +61,41 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
     redis = new Redis(socket, { lazyConnect: true, retryStrategy: () => null });
     await redis.connect();
     testContext.redis = redis;
+  });
+
+  it('denies a delegated write after pause or connection revoke before the REST effect', async () => {
+    vi.stubEnv('MCP_OAUTH_ENABLED', 'true');
+    const app = Fastify();
+    const effect = vi.fn(() => ({ ok: true }));
+    const path = '/api/v1/contacts/example/notes';
+    const connectionId = randomUUID();
+    const headers = () => ({
+      'x-zalocrm-mcp-credential': issueCredential(restSecrets.key, human, { method: 'POST', url: path },
+        'human', 'test-client', { connectionId, generation: 0 }),
+      'x-zalocrm-mcp-bridge': restSecrets.peer,
+    });
+    testContext.findUser.mockResolvedValue({ ...human, jwtTokenVersion: human.tv, isActive: true });
+    app.post('/api/v1/contacts/:id/notes', { preHandler: authMiddleware }, effect);
+    try {
+      const beforePause = headers();
+      testContext.findPolicy.mockResolvedValue({ enabled: false });
+      const paused = await app.inject({ method: 'POST', url: path, headers: beforePause });
+      expect(paused.json()).toMatchObject({ code: 'MCP_WORKSPACE_PAUSED' });
+      const beforeRevoke = headers();
+      testContext.findPolicy.mockResolvedValue(null);
+      const revoked = await app.inject({ method: 'POST', url: path, headers: beforeRevoke });
+      expect(revoked.json()).toMatchObject({ code: 'MCP_CONNECTION_REVOKED' });
+      expect(effect).not.toHaveBeenCalled();
+      testContext.findConnection.mockResolvedValue({ id: connectionId });
+      expect((await app.inject({ method: 'POST', url: path, headers: headers() })).statusCode).toBe(200);
+      expect(effect).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+      testContext.findPolicy.mockResolvedValue(null);
+      testContext.findConnection.mockResolvedValue(null);
+      testContext.findUser.mockReset();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('completes a signed stdio request with HTTP OAuth disabled', async () => {
@@ -532,6 +578,7 @@ describe('MCP REST operation authorization', () => {
       'x-zalocrm-mcp-client': 'stdio',
     };
     vi.stubEnv('MCP_CRM_MANAGEMENT_ENABLED', 'false');
+    vi.stubEnv('MCP_LEGACY_STDIO_ENABLED', 'true');
     testContext.findUser.mockResolvedValue({ ...identity, role: 'sale', jwtTokenVersion: identity.tv, isActive: true });
     try {
       expect((await app.inject({ url: '/api/v1/ai/config', headers })).statusCode).toBe(401);
@@ -539,6 +586,10 @@ describe('MCP REST operation authorization', () => {
       expect((await app.inject({ url: '/api/v1/contacts/duplicates', headers })).statusCode).toBe(403);
       expect(handler).not.toHaveBeenCalled();
       expect((await app.inject({ url: '/api/v1/ai/config', headers })).statusCode).toBe(200);
+      vi.stubEnv('MCP_LEGACY_STDIO_ENABLED', 'false');
+      const blocked = await app.inject({ url: '/api/v1/ai/config', headers });
+      expect(blocked.statusCode).toBe(403);
+      expect(blocked.json()).toMatchObject({ code: 'MCP_STDIO_DELEGATION_REQUIRED' });
     } finally {
       await app.close();
       testContext.findUser.mockReset();

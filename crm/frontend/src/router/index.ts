@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router';
 import { allowedAssistantPages } from './chatbot-access';
+import { mcpApprovalLoginLocation } from './mcp-approval-link';
 import { useAuthStore } from '@/stores/auth';
 import { useToast } from '@/composables/use-toast';
 // Open-core: extension route injection (empty in Community edition via @ee stub).
@@ -197,6 +198,7 @@ const routes: RouteRecordRaw[] = [
 
       // 🛠 Dev & API
       { path: 'dev/api',           name: 'Settings.Api',          component: () => import('@/views/ApiSettingsView.vue'), meta: { anyGrant: [['webhook'], ['public_api'], ['public_api', 'create']] } },
+      { path: 'dev/mcp',           name: 'Settings.Mcp',          component: () => import('@/views/settings/McpSettingsView.vue') },
       { path: 'dev/public-token',  name: 'Settings.PublicToken',  component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'public-token' }, meta: { resource: 'settings' } },
       { path: 'dev/feature-flags', name: 'Settings.FeatureFlags', component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'feature-flags' }, meta: { resource: 'settings' } },
       { path: 'dev/backup',        name: 'Settings.Backup',       component: () => import('@/views/settings/SettingsComingSoon.vue'), props: { feature: 'backup' }, meta: { resource: 'settings' } },
@@ -307,13 +309,13 @@ router.beforeEach(async (to, _from, next) => {
   // Check auth for protected routes
   if (to.meta.requiresAuth) {
     if (!authStore.token) {
-      return next('/login');
+      return next(mcpApprovalLoginLocation(to));
     }
     // Fetch profile if not loaded yet
     if (!authStore.user) {
       await authStore.init();
       if (!authStore.isAuthenticated) {
-        return next('/login');
+        return next(mcpApprovalLoginLocation(to));
       }
     }
     // Phase Onboarding v1 2026-05-24 — force change password lần đầu.
@@ -428,6 +430,7 @@ const ROUTE_TITLES: Record<string, string> = {
   'Settings.RateLimit': 'Giới hạn tốc độ',
   'Settings.Automation': 'Cài đặt Automation',
   'Settings.Integrations': 'Tích hợp',
+  'Settings.Mcp': 'MCP',
   'Settings.Api': 'API & Webhook',
   'Settings.PublicToken': 'Public Token',
   'Settings.FeatureFlags': 'Feature Flags',

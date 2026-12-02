@@ -136,6 +136,7 @@ export function startAppointmentReminder(io: Server): void {
             where: {
               orgId: org.id,
               status: { in: ['scheduled', 'overdue'] },
+              zaloRemindersAllowed: true,
               actionPromptCount: { lt: 3 },
               assignedUserId: { not: null },
               assignedUser: { is: { isActive: true } },

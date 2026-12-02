@@ -498,12 +498,12 @@ function registerThreadRoutes(app: FastifyInstance) {
         })) inaccessible();
         const status = verb === 'approve' ? 'approved' : 'dismissed';
         await tx.$executeRaw`UPDATE chatbot_drafts SET status=${status},revision=revision+1,text=${text},approved_by=${u.id} WHERE org_id=${org} AND id=${id}`;
-        if (session)
-          await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,
-          approved_by,approval_session_id,approval_token_version)
+        const jobs = session ? await tx.$queryRaw<{ id: string }[]>`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,
+          approved_by,approval_session_id,approval_token_version,mcp_provenance)
         VALUES(${org},${conv.id},${thread.id},${bot.id},${draft.run_id},${conv.zaloAccountId},${thread.epoch},${bot.revision},${text},${draft.message_ids}::text[],
-          ${u.id},${session.sessionId},${session.tokenVersion})`;
-        return { status, runId: draft.run_id };
+          ${u.id},${session.sessionId},${session.tokenVersion},
+          ${req.mcpProvenance ? JSON.stringify(req.mcpProvenance) : null}::jsonb) RETURNING id` : [];
+        return { status, runId: draft.run_id, ...(req.mcpProvenance && jobs[0] && { operationId: jobs[0].id }) };
       });
     });
 }

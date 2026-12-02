@@ -174,10 +174,10 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
   read('filter_crm_appointments', 'List appointments with optional contact, date, status and source filters.', '/appointments', {
     contactId: id.optional(), ...paging, ...dates, status: appointmentStatus.optional(), source: z.enum(['zalo', 'manual']).optional(),
   }, 'crm:read', filteredQuery);
-  action('schedule_crm_appointment_with_assignee', 'Create an appointment with optional assignee and status. CRM can send scheduled reminders after creation.',
+  action('schedule_crm_appointment_with_assignee', 'Create a CRM appointment with optional assignee and status.',
     '/appointments', 'POST', { ...appointmentFields, ...contact, ...confirm }, 'crm:write', false,
     ({ confirm, ...body }) => body);
-  action('edit_crm_appointment_with_assignee', 'Update appointment details, contact or assignee. Rescheduling may send a new reminder.',
+  action('edit_crm_appointment_with_assignee', 'Update CRM appointment details, contact or assignee.',
     '/appointments/:appointmentId', 'PUT', {
       ...appointmentFields, appointmentDate: appointmentFields.appointmentDate.optional(),
       appointmentId: id, contactId: id.optional(), ...confirm,
@@ -215,10 +215,11 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
     { ...conversation, messageId: id, onlyMe: z.boolean(), ...confirm }, 'crm:write', true, ({ onlyMe }) => ({ onlyMe }));
   action('send_crm_conversation_block', 'Send a configured message block to a Zalo conversation. Requires explicit confirmation.',
     conversations + '/send-block', 'POST', { ...conversation, blockId: id, ...confirm }, 'crm:write', true, ({ blockId }) => ({ blockId }));
-  action('send_crm_handoff_notice', 'Send a Zalo notice to a CRM teammate about a handoff. Requires explicit confirmation.',
+  action('send_crm_handoff_notice', 'Request CRM approval for a Zalo notice to a CRM teammate whose nick is already a friend of the sending nick.',
     '/chat/send-handoff', 'POST', {
       senderZaloAccountId: id, targetUserId: id, content: text(2000), ...confirm,
-    }, 'crm:write', true, ({ confirm, ...body }) => body);
+      idempotencyKey: id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.'),
+    }, 'crm:write', true, ({ confirm, idempotencyKey, ...body }) => body);
 
   read('list_crm_inbox_account_folders', 'List your personal Inbox account folders.', '/account-folders',
     { tab: tab.optional(), threadType: threadType.optional() }, 'crm:read', query => query);

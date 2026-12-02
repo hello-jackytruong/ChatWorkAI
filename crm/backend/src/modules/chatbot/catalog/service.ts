@@ -6,6 +6,7 @@ import { validateCapability } from './capabilities.js';
 import { documentAccess, type Viewer } from './scope.js';
 import { connectedToolOptions } from '../engine/connected-tools.js';
 import type { Permission } from '../policy.js';
+import { internalMcpTools } from '../../mcp-auth/internal-tool-policy.js';
 
 type Input = Record<string, unknown>;
 function assistantFields(body: Input) {
@@ -25,7 +26,7 @@ function assistantFields(body: Input) {
     model: field(body.model ?? '', 160),
     reasoning: field(body.reasoning ?? 'default', 40, true),
     skillRevisionIds: stringList(body.skillRevisionIds ?? [], 32),
-    toolAllowlist: stringList(body.toolAllowlist ?? [], 8),
+    toolAllowlist: stringList(body.toolAllowlist ?? [], 16),
     permission: permission ?? null,
     documentIds: body.documentIds == null ? null : stringList(body.documentIds, 300),
     mcpToolIds: remote == null ? null : [...new Set(remote as string[])],
@@ -33,6 +34,9 @@ function assistantFields(body: Input) {
 }
 export type AssistantFields = ReturnType<typeof assistantFields>;
 async function validateResources(v: Viewer, id: string, draft: AssistantFields, tx?: Tx) {
+  if (draft.toolAllowlist.some(tool => tool !== 'add_contact_note' && internalMcpTools.some(id => id === tool))) {
+    check(v.canUseMcp, 'Cần quyền dùng MCP để chọn công cụ CRM.', 403);
+  }
   if (draft.documentIds?.length) {
     check(v.canReadKnowledge, 'Cần quyền đọc tài liệu để gắn cho trợ lý.', 403);
     const allowed = await rows(sql`SELECT d.id FROM chatbot_documents d WHERE ${documentAccess(v)}

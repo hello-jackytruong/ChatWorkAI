@@ -14,6 +14,7 @@ import {
   type Run,
 } from '@/api/chatbot';
 import { useOptionalRouter } from '@/composables/use-optional-router';
+import { mcpApprovalLocation } from '@/router/mcp-approval-link';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 
 const props = defineProps<{ id?: string; assistantId?: string }>();
@@ -325,6 +326,14 @@ function onComposerKeydown(e: KeyboardEvent) {
                   <p v-else class="history-no-text">{{ stateNames[m.decision] || m.reason }}</p>
                   <div class="cs-bot-foot">
                     <RouterLink
+                      v-for="{ approvalId } in m.mcpApprovals" :key="approvalId"
+                      class="cs-run-link"
+                      :to="mcpApprovalLocation(approvalId)"
+                    >
+                      <span>Xem yêu cầu phê duyệt MCP</span>
+                      <ArrowUpRight :size="13" aria-hidden="true" />
+                    </RouterLink>
+                    <RouterLink
                       class="cs-run-link"
                       :to="{ path: '/assistants/history', query: { runId: m.id } }"
                     >
@@ -393,3 +402,10 @@ function onComposerKeydown(e: KeyboardEvent) {
     </section>
   </div>
 </template>
+
+<style scoped>
+.cs-bot-foot {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+</style>

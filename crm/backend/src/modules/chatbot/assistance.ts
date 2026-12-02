@@ -1,3 +1,5 @@
+import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
+import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { chatbotSchemaReady } from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
@@ -48,6 +50,7 @@ type Request = {
   approved_by: string | null;
   approval_session_id: string | null;
   approval_token_version: number | null;
+  mcp_provenance?: McpProvenance | null;
   assistant_revision_id: string | null;
   trigger_ids: string[];
   expires_at: Date;
@@ -258,6 +261,7 @@ async function mayDispatch(tx: Db, r: Request) {
   const thread = await readThread(tx, org, r.conversation_id);
   if (!thread || thread.id !== r.thread_id || thread.botId !== r.bot_id || thread.epoch !== r.epoch)
     return false;
+  if (r.mcp_provenance && await authorizeMcpDispatch(r.mcp_provenance)) return false;
   const bot = await loadBot(tx, org, r.bot_id),
     ctx = await contextFor(tx, org, account, r.conversation_id);
   if (
@@ -370,7 +374,7 @@ export async function dispatchAssistance(org: string, account: string, adapter =
   );
   if (!candidate || !(await adapter.allowed(account, candidate.kind))) return false;
   const attempt = randomUUID();
-  const r = await transaction(org, async (tx) => {
+  const result = await transaction(org, async (tx) => {
     await readThread(tx, org, candidate.conversation_id, true);
     const [r] = await tx.$queryRaw<
       Request[]
@@ -378,13 +382,18 @@ export async function dispatchAssistance(org: string, account: string, adapter =
     if (!r) return;
     if (!(await mayDispatch(tx, r))) {
       await tx.$executeRaw`UPDATE chatbot_assistance SET status='cancelled',updated_at=now() WHERE id=${r.id} AND org_id=${org}`;
-      return;
+      return { item: r, cancelled: true };
     }
     if (!sendsOn() || adapter.session(account) !== session) return;
     await tx.$executeRaw`UPDATE chatbot_assistance SET status='dispatching',attempt_id=${attempt},updated_at=now() WHERE org_id=${org} AND id=${r.id}`;
-    return r;
+    return { item: r, cancelled: false };
   });
-  if (!r) return false;
+  if (!result) return false;
+  const r = result.item;
+  if (result.cancelled) {
+    await recordMcpJobOutcome(r.mcp_provenance, r.id, 'chatbot_assistance_job', 'denied', 'resource_denied');
+    return false;
+  }
   let next = 'unknown',
     remote: string | null = null;
   if (!sendsOn() || adapter.session(account) !== session ||
@@ -414,6 +423,8 @@ export async function dispatchAssistance(org: string, account: string, adapter =
       await tx.$executeRaw`INSERT INTO chatbot_steps(org_id,run_id,kind,name,status,detail)
       VALUES(${org},${r.run_id},'handoff','staff_dispatch',${next},${JSON.stringify({ requestId: r.id, remoteId: remote })}::jsonb)`;
   });
+  await recordMcpJobOutcome(r.mcp_provenance, r.id, 'chatbot_assistance_job',
+    next === 'cancelled' ? 'denied' : next === 'unknown' ? 'unknown' : 'success');
   return true;
 }
 

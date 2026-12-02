@@ -75,9 +75,23 @@ const toolLabels: Record<string, string> = {
   list_documents: 'Xem danh sách tài liệu',
   search_documents: 'Tìm trong tài liệu',
   read_document: 'Đọc trích đoạn',
+  search_contacts: 'Tìm khách hàng trong CRM',
+  list_conversations: 'Xem danh sách hội thoại CRM',
+  list_conversation_messages: 'Đọc tin nhắn trong hội thoại CRM',
+  list_appointments: 'Xem lịch hẹn CRM',
+  get_crm_report: 'Xem báo cáo CRM',
   add_contact_note: 'Thêm ghi chú khách qua MCP CRM',
   create_appointment: 'Tạo lịch hẹn qua MCP CRM',
+  send_message: 'Gửi tin nhắn Zalo qua MCP CRM (cần phê duyệt)',
 };
+const internalReadTools = new Set(['search_contacts', 'list_conversations', 'list_conversation_messages', 'list_appointments', 'get_crm_report']);
+const internalWriteTools = new Set(['add_contact_note', 'create_appointment', 'send_message']);
+const allowsCrmWrite = computed(() => form.value.permission === 'write' || form.value.permission === 'full');
+function canSelectTool(tool: string) {
+  if (form.value.toolAllowlist.includes(tool)) return true;
+  if (internalWriteTools.has(tool)) return allowsCrmWrite.value;
+  return !internalReadTools.has(tool) || form.value.permission !== 'suggest';
+}
 const provider = computed(() => providers.value.find((p) => p.id === form.value.provider));
 const matches = computed(() =>
   skills.value.filter((s) =>
@@ -478,9 +492,12 @@ function archive() {
           <fieldset v-if="model?.tools.length" class="cb-stack">
             <legend>Công cụ được phép</legend>
             <label v-for="tool in model.tools" :key="tool" class="bot-option-row">
-              <input v-model="form.toolAllowlist" type="checkbox" :value="tool" />
+              <input v-model="form.toolAllowlist" type="checkbox" :value="tool" :disabled="!canSelectTool(tool)" />
               <span><strong>{{ toolLabels[tool] || tool }}</strong></span>
             </label>
+            <small v-if="model.tools.some(tool => internalReadTools.has(tool))" class="cb-muted">
+              Khi chat riêng, các công cụ CRM áp dụng quyền của người đang đăng nhập. Gửi tin nhắn Zalo cần phê duyệt trong CRM.
+            </small>
           </fieldset>
 
           <AssistantAccessPicker
@@ -491,7 +508,7 @@ function archive() {
             :loading="resourcesLoading"
             :error="resourcesError"
             :supports-tools="!!model?.tools.length"
-            :allows-mcp="form.permission === 'write' || form.permission === 'full'"
+            :allows-mcp="allowsCrmWrite"
           />
 
           <details class="cb-disclosure">

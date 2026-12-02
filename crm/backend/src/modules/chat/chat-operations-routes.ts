@@ -2,6 +2,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend } from '../chatbot/store.js';
+import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
 /**
  * chat-operations-routes.ts — Extended chat operations: reactions, typing, delete/undo/edit,
  * forward, pin/unpin, sticker, link, card. All ported from openzca CLI capabilities.
@@ -730,22 +731,21 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
       const stickerPayload = { id: stickerId, cateId: cateId || 0, type: type || 0 };
-      const managed=await beforeManualSend(user.orgId,id,user.id);
-      const result = await withSendPolicy(managed,()=>zaloOps.sendSticker(
+      const threadId = conv.externalThreadId || '';
+      const effect = await request.mcpApprovalBeforeEffect?.({ accountId: conv.zaloAccountId, threadId, threadType });
+      const managed = await beforeManualSend(user.orgId, id, user.id, request.mcpProvenance?.approvalId, effect?.assertCurrent);
+      const result = await withSendPolicy(managed || Boolean(effect),()=>zaloOps.sendSticker(
         conv.zaloAccountId,
         stickerPayload,
-        conv.externalThreadId || '',
+        threadId,
         threadType,
+        effect?.assertCurrent,
       ));
 
       // Extract zaloMsgId từ sendSticker result để dedup với selfListen echo
       // (cũ: zaloMsgId undefined → selfListen tạo row 2 → double sticker UI)
-      const sr = result as unknown as {
-        message?: { msgId?: number | string } | null;
-        msgId?: number | string;
-      };
-      const rawId = sr?.message?.msgId ?? sr?.msgId ?? '';
-      const zaloMsgId = String(rawId || '');
+      const zaloMsgId = extractZaloMsgId(result);
+      await effect?.complete(zaloMsgId ? 'success' : 'unknown');
 
       const created = await prisma.message.create({
         data: {
@@ -783,7 +783,10 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       }
 
       return { success: true, result };
-    } catch (err) { return handleError(err, reply); }
+    } catch (err) {
+      if (request.mcpApprovalBeforeEffect) return approvalEffectFailure(reply, err);
+      return handleError(err, reply);
+    }
   });
 
   // ── POST /link ───────────────────────────────────────────────────────────────
@@ -799,8 +802,12 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
 
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
-      const managed=await beforeManualSend(user.orgId,id,user.id);
-      const result = await withSendPolicy(managed,()=>zaloOps.sendLink(conv.zaloAccountId, conv.externalThreadId || '', threadType, { link: url }));
+      const threadId = conv.externalThreadId || '';
+      const effect = await request.mcpApprovalBeforeEffect?.({ accountId: conv.zaloAccountId, threadId, threadType });
+      const managed = await beforeManualSend(user.orgId, id, user.id, request.mcpProvenance?.approvalId, effect?.assertCurrent);
+      const result = await withSendPolicy(managed || Boolean(effect), () =>
+        zaloOps.sendLink(conv.zaloAccountId, threadId, threadType, { link: url }, effect?.assertCurrent));
+      await effect?.complete(extractZaloMsgId(result) ? 'success' : 'unknown');
 
       const created = await prisma.message.create({
         data: {
@@ -834,7 +841,10 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       }
 
       return { success: true, result };
-    } catch (err) { return handleError(err, reply); }
+    } catch (err) {
+      if (request.mcpApprovalBeforeEffect) return approvalEffectFailure(reply, err);
+      return handleError(err, reply);
+    }
   });
 
   // ── POST /card ───────────────────────────────────────────────────────────────
@@ -850,8 +860,12 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
 
     try {
       const threadType = conv.threadType === 'group' ? 1 : 0;
-      const managed=await beforeManualSend(user.orgId,id,user.id);
-      const result = await withSendPolicy(managed,()=>zaloOps.sendCard(conv.zaloAccountId, conv.externalThreadId || '', threadType, contactId));
+      const threadId = conv.externalThreadId || '';
+      const effect = await request.mcpApprovalBeforeEffect?.({ accountId: conv.zaloAccountId, threadId, threadType });
+      const managed = await beforeManualSend(user.orgId, id, user.id, request.mcpProvenance?.approvalId, effect?.assertCurrent);
+      const result = await withSendPolicy(managed || Boolean(effect), () =>
+        zaloOps.sendCard(conv.zaloAccountId, threadId, threadType, contactId, effect?.assertCurrent));
+      await effect?.complete(extractZaloMsgId(result) ? 'success' : 'unknown');
 
       const created = await prisma.message.create({
         data: {
@@ -885,7 +899,10 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       }
 
       return { success: true, result };
-    } catch (err) { return handleError(err, reply); }
+    } catch (err) {
+      if (request.mcpApprovalBeforeEffect) return approvalEffectFailure(reply, err);
+      return handleError(err, reply);
+    }
   });
 }
 

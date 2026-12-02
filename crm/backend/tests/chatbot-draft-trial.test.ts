@@ -3,8 +3,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import jwt from '@fastify/jwt';
 import { createChatbotDb } from './chatbot-db-fixture.js';
-import { signFixtureAccess } from './auth-session-fixture.js';
+import { injectFixtureStdio, signFixtureAccess } from './auth-session-fixture.js';
 
+const nonces = new Set<string>();
+vi.mock('../src/shared/redis-client.js', () => ({
+  getRedis: async () => ({ set: async (key: string) => nonces.has(key) ? null : (nonces.add(key), 'OK') }),
+}));
 const provider = vi.hoisted(() => ({
   messages: [] as Array<{ messages: unknown[]; tools: unknown[] }>,
   onTurn: async () => {},
@@ -107,6 +111,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
     ({ processReplayOperation } = await import('../src/modules/chatbot/engine/replay-operations.js'));
     app = Fastify();
     await app.register(jwt, { secret: randomUUID() });
+    const { mountMcpStdioAuthorization } = await import('../src/modules/mcp-auth/routes.js');
+    mountMcpStdioAuthorization(app);
     await app.register((await import('../src/modules/chatbot/engine/routes.js')).registerEngineRoutes);
     await app.register((await import('../src/modules/chatbot/routes.js')).registerBotRoutes);
   }, 180000);
@@ -207,12 +213,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
 
   it('round-trips duty policy settings with server-side confirmations and private nick filtering', async () => {
     const token = await signFixtureAccess(app, db.pool, 'manager', org);
-    const configure = (expectedRevision: number, config: object, confirmRisk?: true) => app.inject({
-      method: 'PATCH', url: '/api/v1/chatbot/bots/duty',
-      headers: { authorization: 'Bearer ' + token,
-        'x-zalocrm-mcp-client': 'stdio' },
-      payload: { expectedRevision, config, confirmRisk },
-    });
+    const configure = (expectedRevision: number, config: object, confirmRisk?: true) =>
+      injectFixtureStdio(app, token, 'PATCH', '/api/v1/chatbot/bots/duty', { expectedRevision, config, confirmRisk });
     expect((await configure(1, { acceptFriends: true })).statusCode).toBe(422);
     const replyScope = [
       { audience: 'all', automateGroups: false },
@@ -242,13 +244,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
     }
     await db.pool.query("UPDATE zalo_accounts SET privacy_mode='main' WHERE id='nick'");
     try {
-      const headers = {
-        authorization: 'Bearer ' + token,
-        'x-zalocrm-mcp-client': 'stdio',
-      };
-      const listing = await app.inject({ method: 'GET', url: '/api/v1/chatbot/bots', headers });
+      const listing = await injectFixtureStdio(app, token, 'GET', '/api/v1/chatbot/bots');
       expect(listing.json().bots.map((bot: { id: string }) => bot.id)).toEqual(['duty-2']);
-      expect((await app.inject({ method: 'GET', url: '/api/v1/chatbot/bots/duty', headers })).statusCode).toBe(404);
+      expect((await injectFixtureStdio(app, token, 'GET', '/api/v1/chatbot/bots/duty')).statusCode).toBe(404);
       expect((await configure(revision, { typing: true }, true)).statusCode).toBe(404);
     } finally {
       await db.pool.query("UPDATE zalo_accounts SET privacy_mode='sub' WHERE id='nick'");

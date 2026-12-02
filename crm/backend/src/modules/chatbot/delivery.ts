@@ -4,6 +4,8 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
 import { getIo } from '../../shared/event-buffer.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
+import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
+import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
 import { staffReplyAvailable } from './assistance.js';
 import { runEvidenceAvailable } from './engine/history.js';
@@ -26,6 +28,7 @@ export type Delivery = {
   approved_by: string | null;
   approval_session_id: string | null;
   approval_token_version: number | null;
+  mcp_provenance?: McpProvenance | null;
   status: string;
   attempt_id: string | null;
   kind: string;
@@ -136,14 +139,16 @@ export async function dispatchNext(
       if (allowed && d.approved_by)
         allowed = await approverCanDispatch(tx, org, d.approved_by, account, d);
     }
-    if (!allowed || !ctx || !bot) {
+    const denial = allowed && d.mcp_provenance ? await authorizeMcpDispatch(d.mcp_provenance) : null;
+    if (!allowed || !ctx || !bot || denial) {
       await tx.$executeRaw`UPDATE chatbot_deliveries SET status='cancelled',reason='eligibility_changed',updated_at=now() WHERE id=${d.id} AND org_id=${org}`;
-      return;
+      return { cancelled: true as const, d, reason: denial ?? 'resource_denied' };
     }
     if (adapter.session(account) !== session) return;
     const attempt = randomUUID();
     await tx.$executeRaw`UPDATE chatbot_deliveries SET status='dispatching',attempt_id=${attempt},updated_at=now() WHERE org_id=${org} AND id=${d.id}`;
     return {
+      cancelled: false as const,
       d,
       attempt,
       ctx,
@@ -152,6 +157,10 @@ export async function dispatchNext(
     };
   });
   if (!job) return false;
+  if (job.cancelled) {
+    await recordMcpJobOutcome(job.d.mcp_provenance, job.d.id, 'chatbot_delivery_job', 'denied', job.reason);
+    return false;
+  }
   const { d, attempt, ctx } = job;
   let remote: string | null = null;
   const stillEligible = await sourcesAvailable() && await transaction(org, async (tx) => {
@@ -164,11 +173,13 @@ export async function dispatchNext(
     const mode = thread.override ?? bot.mode;
     return (mode === 'auto' || !!d.approved_by) &&
       await workerCanAct(tx, org, bot.principalId, account, mode) &&
-      (!d.approved_by || await approverCanDispatch(tx, org, d.approved_by, account, d));
+      (!d.approved_by || await approverCanDispatch(tx, org, d.approved_by, account, d)) &&
+      (!d.mcp_provenance || !await authorizeMcpDispatch(d.mcp_provenance));
   });
   if (!stillEligible) {
     await scopedSql.$executeRaw`UPDATE chatbot_deliveries SET status='cancelled',reason='eligibility_changed',updated_at=now()
       WHERE org_id=${org} AND id=${d.id} AND attempt_id=${attempt} AND status='dispatching'`;
+    await recordMcpJobOutcome(d.mcp_provenance, d.id, 'chatbot_delivery_job', 'denied', 'resource_denied');
     return false;
   }
   if (adapter.session(account) !== session || !sendsOn()) {
@@ -182,6 +193,7 @@ export async function dispatchNext(
   }
   if (!remote) {
     await scopedSql.$executeRaw`UPDATE chatbot_deliveries SET status='unknown',reason='sdk_unconfirmed',updated_at=now() WHERE org_id=${org} AND id=${d.id} AND attempt_id=${attempt}`;
+    await recordMcpJobOutcome(d.mcp_provenance, d.id, 'chatbot_delivery_job', 'unknown', 'completion_unconfirmed');
     return false;
   }
   adapter.sent(account);
@@ -202,6 +214,7 @@ export async function dispatchNext(
     await settleSelfEchoes(tx, org, d.thread_id);
     return rows;
   });
+  await recordMcpJobOutcome(d.mcp_provenance, d.id, 'chatbot_delivery_job', 'success');
   const stored = await prisma.message.findUnique({ where: { id: message.id } });
   if (stored)
     await emitChatMessage({

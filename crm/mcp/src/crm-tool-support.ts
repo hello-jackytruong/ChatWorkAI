@@ -83,7 +83,8 @@ export function bindCrmTools(server: McpServer, crm: CrmClient) {
       if (!writesEnabled && scope !== 'crm:read') return;
       tool(server, name, description, shape, async args => {
         const payload = body ? body(args) : undefined;
-        return crm(path(route, args), { method, ...(payload !== undefined && { body: payload }) });
+        const idempotencyKey = 'idempotencyKey' in args && typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined;
+        return crm(path(route, args), { method, ...(payload !== undefined && { body: payload }), ...(idempotencyKey && { idempotencyKey }) });
       }, scope === 'crm:read', destructive, scope);
     },
   };

@@ -15,6 +15,8 @@ try {
   Object.assign(process.env, {
     NODE_ENV: 'test',
     DOTENV_CONFIG_PATH: '/dev/null',
+    // This journey also verifies the migration-only legacy adapter.
+    MCP_LEGACY_STDIO_ENABLED: 'true',
     DATABASE_URL: db.url,
     JWT_SECRET: randomUUID(),
   });

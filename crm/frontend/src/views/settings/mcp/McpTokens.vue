@@ -1,0 +1,235 @@
+<template>
+  <div class="mcp-inline">
+    <button v-if="canCreate && !creating && !secret" ref="createButton" type="button" :disabled="!!pending" @click="creating = true">Tạo token</button>
+    <p v-if="!capabilities.workspaceEnabled" class="mcp-muted">MCP đang tạm dừng. Bạn vẫn có thể xem và thu hồi token.</p>
+    <p v-else-if="!capabilities.patEnabled || !capabilities.patIssuanceEnabled" class="mcp-muted">Hiện không thể cấp hoặc xoay token.</p>
+  </div>
+
+  <McpTokenCreate
+    v-if="creating && canCreate" :can-manage="capabilities.canManage" :busy="pending === 'create'"
+    @create="create" @close="closeCreate"
+  />
+  <section v-if="secret" ref="secretPanel" class="mcp-detail" tabindex="-1" aria-labelledby="mcp-token-secret-title">
+    <h3 id="mcp-token-secret-title">Token mới</h3>
+    <p>Sao chép token để lưu vào kho bí mật. Sau khi đóng, bạn sẽ chỉ thấy mã nhận diện.</p>
+    <code id="mcp-token-secret" class="mcp-secret" translate="no">{{ secret }}</code>
+    <div class="mcp-inline">
+      <button type="button" @click="copySecret">Sao chép token</button>
+      <button type="button" @click="closeReveal">Đóng</button>
+    </div>
+    <p v-if="copyError" role="alert">Không thể sao chép tự động. Hãy chọn và sao chép mã token.</p>
+    <p v-else-if="copied" role="status">Đã sao chép token.</p>
+  </section>
+
+  <details class="mcp-detail mcp-config">
+    <summary>Cấu hình Codex và ứng dụng MCP</summary>
+    <p>Chọn Streamable HTTP, sử dụng địa chỉ MCP bên dưới và lấy Bearer token từ kho bí mật hoặc biến môi trường <code>ZALOCRM_MCP_TOKEN</code>.</p>
+    <pre><code>{{ config }}</code></pre>
+  </details>
+
+  <p v-if="actionError" class="mcp-message" role="alert">{{ actionError }}</p>
+  <p v-if="actionSuccess" class="mcp-message" role="status">{{ actionSuccess }}</p>
+
+  <form v-if="scope === 'workspace'" class="mcp-filters" @submit.prevent="apply({ userId: filterUser })">
+    <label for="mcp-token-filter-user">ID người dùng
+      <input id="mcp-token-filter-user" v-model="filterUser" type="search" />
+    </label>
+    <button type="submit">Lọc token</button>
+  </form>
+  <p v-if="loading" class="mcp-message" role="status">Đang tải token…</p>
+  <div v-else-if="error" class="mcp-message mcp-inline">
+    <p role="alert">Không thể tải token MCP.</p>
+    <button type="button" @click="reload">Thử lại</button>
+  </div>
+  <ul v-else-if="data?.items.length" class="mcp-list" aria-label="Danh sách token MCP">
+    <li v-for="token in data.items" :key="token.id" class="mcp-row">
+      <div class="mcp-inline mcp-spread">
+        <div>
+          <h3>{{ token.label }}</h3>
+          <p class="mcp-muted"><code>{{ token.fingerprint }}</code></p>
+        </div>
+        <span class="mcp-badge" :data-state="token.status">{{ statuses[token.status] || 'Chưa xác định' }}</span>
+      </div>
+      <dl class="mcp-metadata">
+        <div v-if="scope === 'workspace'"><dt>Chủ token</dt><dd>{{ token.userId }}</dd></div>
+        <div><dt>Danh tính</dt><dd>{{ token.principalType === 'service' ? 'Dịch vụ' : 'Cá nhân' }}</dd></div>
+        <div><dt>Nhóm công cụ</dt><dd>{{ token.toolGroups.map(group => tokenGroupNames[group] || group).join(', ') }}</dd></div>
+        <div><dt>Phạm vi</dt><dd><code>{{ token.scopes.join(', ') }}</code></dd></div>
+        <div v-if="token.zaloAccountIds.length"><dt>Tài khoản Zalo được giới hạn</dt><dd><code>{{ token.zaloAccountIds.join(', ') }}</code></dd></div>
+        <div><dt>Hết hạn</dt><dd>{{ token.expiresAt ? formatMcpTime(token.expiresAt) : 'Không hết hạn' }}</dd></div>
+        <div><dt>Dùng gần nhất</dt><dd>{{ formatMcpTime(token.lastUsedAt) }}</dd></div>
+        <div v-if="token.revokedReason"><dt>Lý do thu hồi</dt><dd>{{ revokeReasons[token.revokedReason] || token.revokedReason }}</dd></div>
+      </dl>
+      <details v-if="token.tools.length" class="mcp-advanced">
+        <summary>Công cụ được cấp</summary>
+        <ul class="mcp-item-results"><li v-for="tool in token.tools" :key="tool"><code>{{ tool }}</code></li></ul>
+      </details>
+      <div v-if="mayRotate(token) || mayRevoke(token)" class="mcp-inline">
+        <button v-if="mayRotate(token)" type="button" :disabled="!!pending || !!secret" :aria-label="`Xoay token ${token.label}`" @click="manage(token, 'rotate')">Xoay token</button>
+        <button v-if="mayRevoke(token)" type="button" class="mcp-danger" :disabled="!!pending || !!secret" :aria-label="`Thu hồi token ${token.label}`" @click="manage(token, 'revoke')">Thu hồi token</button>
+      </div>
+    </li>
+  </ul>
+  <p v-else class="mcp-message" role="status">Chưa có token MCP trong phạm vi này.</p>
+  <McpPagination :page="page" :has-next="Boolean(data?.nextCursor)" :loading="loading" @previous="previous" @next="next" />
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onScopeDispose, ref } from 'vue';
+import { mcpSettingsApi, type McpAccessToken, type McpCapabilities, type McpScope, type McpTokenCreate as TokenInput } from '@/api/mcp-settings';
+import { useConfirm } from '@/composables/use-confirm';
+import { mcpErrorStatus, useMcpPage } from '@/composables/use-mcp-settings';
+import { useAuthStore } from '@/stores/auth';
+import { connectionStatuses, formatMcpTime, tokenGroupNames } from './mcp-labels';
+import McpPagination from './McpPagination.vue';
+import McpTokenCreate from './McpTokenCreate.vue';
+
+const props = defineProps<{ scope: McpScope; capabilities: McpCapabilities }>();
+const auth = useAuthStore();
+const { confirm } = useConfirm();
+const { data, error, loading, reload, page, apply, next, previous } = useMcpPage(props.scope, mcpSettingsApi.tokens);
+const filterUser = ref('');
+const creating = ref(false);
+const createButton = ref<HTMLButtonElement>();
+const secretPanel = ref<HTMLElement>();
+const secret = ref('');
+const copyError = ref(false);
+const copied = ref(false);
+const actionError = ref('');
+const actionSuccess = ref('');
+const pending = ref('');
+const statuses: Record<string, string> = { ...connectionStatuses, disabled: 'Đang tắt' };
+const revokeReasons: Record<string, string> = { token_expiry_policy: 'Chính sách thời hạn của workspace', token_revoked: 'Người dùng thu hồi' };
+let mounted = true;
+let lastAction: HTMLElement | null = null;
+let revealVersion = 0;
+
+const rolloutReady = computed(() => props.capabilities.workspaceEnabled && props.capabilities.patEnabled && props.capabilities.patIssuanceEnabled);
+const canCreate = computed(() => Boolean(rolloutReady.value && props.capabilities.canCreateToken));
+const config = computed(() => {
+  const url = props.capabilities.mcpUrl || new URL('/mcp', window.location.origin).href;
+  return `[mcp_servers.zalocrm]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "ZALOCRM_MCP_TOKEN"`;
+});
+
+function clearReveal() {
+  revealVersion++;
+  secret.value = '';
+  copied.value = false;
+  copyError.value = false;
+}
+
+window.addEventListener('pagehide', clearReveal);
+onScopeDispose(() => {
+  mounted = false;
+  clearReveal();
+  window.removeEventListener('pagehide', clearReveal);
+});
+
+function closeCreate() {
+  creating.value = false;
+  void nextTick(() => createButton.value?.focus());
+}
+
+function closeReveal() {
+  clearReveal();
+  void nextTick(() => (lastAction?.isConnected ? lastAction : createButton.value)?.focus());
+}
+
+async function copySecret() {
+  const current = secret.value;
+  try {
+    await navigator.clipboard.writeText(current);
+    if (secret.value === current) {
+      copied.value = true;
+      copyError.value = false;
+    }
+  } catch {
+    if (secret.value === current) copyError.value = true;
+  }
+}
+
+function mayRevoke(token: McpAccessToken) {
+  return token.status !== 'revoked' && (props.capabilities.canManage || token.userId === auth.user?.id);
+}
+
+function mayRotate(token: McpAccessToken) {
+  return ['active', 'expired'].includes(token.status) && rolloutReady.value && props.capabilities.canRotateToken && mayRevoke(token);
+}
+
+function beginAction() {
+  actionError.value = '';
+  actionSuccess.value = '';
+  lastAction = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+}
+
+function reveal(value: string) {
+  secret.value = value;
+  void nextTick(() => secretPanel.value?.focus());
+}
+
+function mutationFailure(error: unknown) {
+  const status = mcpErrorStatus(error);
+  actionError.value = status === 403 ? 'Bạn không có quyền thực hiện thao tác này.'
+    : status === 409 ? 'Token hoặc chính sách vừa thay đổi. Hãy kiểm tra trạng thái mới.'
+      : status === 400 || status === 422 ? 'Thông tin cấp token không hợp lệ. Kiểm tra nhóm công cụ, tài khoản và thời hạn.'
+        : 'Không thể xác nhận kết quả. Hãy kiểm tra danh sách token.';
+}
+
+async function create(input: TokenInput) {
+  if (!canCreate.value || pending.value || secret.value) return;
+  pending.value = 'create';
+  beginAction();
+  const version = revealVersion;
+  try {
+    const issued = await mcpSettingsApi.createToken(input);
+    if (!mounted) return;
+    creating.value = false;
+    if (version === revealVersion) reveal(issued.secret);
+    reload();
+  } catch (error) {
+    if (mounted) {
+      mutationFailure(error);
+      reload();
+    }
+  } finally {
+    pending.value = '';
+  }
+}
+
+async function manage(token: McpAccessToken, action: 'rotate' | 'revoke') {
+  const mayAct = () => action === 'rotate' ? mayRotate(token) : mayRevoke(token);
+  if (!mayAct() || pending.value || secret.value) return;
+  beginAction();
+  pending.value = action;
+  try {
+    const rotate = action === 'rotate';
+    const label = rotate ? 'Xoay token' : 'Thu hồi token';
+    const approved = await confirm({
+      title: `${label} MCP?`,
+      message: rotate
+        ? `Mã hiện tại của ${token.label} sẽ hết hiệu lực ngay. Hãy cập nhật lại ứng dụng bằng mã mới.`
+        : `Ứng dụng dùng ${token.label} sẽ mất quyền truy cập qua token này.`,
+      confirmText: label,
+      tone: 'danger',
+    });
+    if (!approved || !mounted || !mayAct()) return;
+    const scope = props.scope === 'workspace' && props.capabilities.canManage ? 'workspace' : 'mine';
+    if (rotate) {
+      const version = revealVersion;
+      const issued = await mcpSettingsApi.rotateToken(token.id, scope, token.generation);
+      if (mounted && version === revealVersion) reveal(issued.secret);
+    } else {
+      await mcpSettingsApi.revokeToken(token.id, scope);
+      actionSuccess.value = 'Đã thu hồi token.';
+    }
+    if (mounted) reload();
+  } catch (error) {
+    if (mounted) {
+      mutationFailure(error);
+      reload();
+    }
+  } finally {
+    pending.value = '';
+  }
+}
+</script>

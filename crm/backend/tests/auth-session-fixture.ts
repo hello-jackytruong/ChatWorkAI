@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, HTTPMethods } from 'fastify';
 import type { Pool } from 'pg';
 
 export async function signFixtureAccess(
@@ -24,4 +24,19 @@ export async function signFixtureAccess(
     { id, orgId, role: user.role, email: user.email ?? id, tv: user.version, sid: familyId, typ: 'access' },
     { expiresIn: '15m' },
   );
+}
+
+export async function injectFixtureStdio(
+  app: FastifyInstance,
+  browserToken: string,
+  method: HTTPMethods,
+  url: string,
+  payload?: object,
+) {
+  const issued = await app.inject({
+    method: 'POST', url: '/api/v1/mcp/stdio/authorize', payload: { method, url },
+    headers: { authorization: 'Bearer ' + browserToken },
+  });
+  if (issued.statusCode !== 200) return issued;
+  return app.inject({ method, url, payload, headers: { authorization: 'McpStdio ' + issued.json().credential } });
 }

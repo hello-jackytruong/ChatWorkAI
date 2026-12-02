@@ -144,7 +144,7 @@ export class ZaloSyncOperations {
       } catch {
         outcome = { status: 'failed', code: 'ZALO_SYNC_FAILED' };
       }
-      if (!lost) await this.update(account, operationId, outcome);
+      return !lost && await this.update(account, operationId, outcome) ? outcome : null;
     } finally {
       clearInterval(heartbeat);
       await pulse?.catch(() => {});

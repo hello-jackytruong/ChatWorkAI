@@ -18,6 +18,7 @@ import { criteria, type Expectation } from './regression.js';
 import { compareRuns, runSummary, runTrace } from './history-projection.js';
 import { recordCaseResult, regressionCase, replay, replayWritable, type RegressionCase } from './replay.js';
 import { authorizeDraftTrial } from './draft-trial.js';
+import { openWorkspaceMcp } from '../../mcp-auth/workspace-internal.js';
 import { recordedDraftTrial } from './draft-trial-snapshot.js';
 import { enqueueDraftTrial, enqueueReplayOperation, readReplayOperation } from './replay-operations.js';
 
@@ -288,6 +289,8 @@ export async function registerEngineRoutes(app: FastifyInstance) {
       await session(await viewer(r, ['chatbot_agent', 'access'], ['ai', 'access']), s.id);
       return true;
     };
+    const { tv, sid } = r.user;
+    const actor = { id: v.userId, orgId: v.orgId, tv, sid };
     const result = await runAssistant({
       orgId: v.orgId,
       kind: 'owner',
@@ -297,6 +300,9 @@ export async function registerEngineRoutes(app: FastifyInstance) {
       permission: 'read_docs',
       text: field(body(r).text, 8000, true),
       recheck,
+      ...(tv !== undefined && sid && { workspaceMcp: {
+        tv, sid, open: (runId, toolIds, allowWrites) => openWorkspaceMcp(app, actor, runId, toolIds, allowWrites),
+      } }),
     });
     return runDetail(await assistantView(r), result.id);
   });

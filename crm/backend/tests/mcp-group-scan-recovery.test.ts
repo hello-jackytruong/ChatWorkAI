@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import type { GroupScanJobData } from '../src/modules/zalo/group-scan-queue.js';
 import { createChatbotDb } from './chatbot-db-fixture.js';
-import { signFixtureAccess } from './auth-session-fixture.js';
+import { injectFixtureStdio, signFixtureAccess } from './auth-session-fixture.js';
 
 const { addJob, getJob, roster, worker } = vi.hoisted(() => ({
   addJob: vi.fn<(name: string, data: GroupScanJobData, opts: { jobId: string }) => Promise<void>>(),
@@ -36,6 +36,10 @@ vi.mock('ioredis', () => {
   }
   return { Redis, default: Redis };
 });
+const nonces = new Set<string>();
+vi.mock('../src/shared/redis-client.js', () => ({
+  getRedis: async () => ({ set: async (key: string) => nonces.has(key) ? null : (nonces.add(key), 'OK') }),
+}));
 vi.mock('../src/modules/zalo/group-roster.js', () => ({ scanGroupRoster: roster }));
 vi.mock('../src/shared/zalo-operations.js', () => ({
   zaloOps: { getAllGroups: vi.fn(async () => { throw new Error('Selected scans need no online group lookup.'); }) },
@@ -52,7 +56,12 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('durable MCP Group Scan reco
     const { startGroupScanWorker, stopGroupScanWorker } = await import('../src/modules/zalo/group-scan-queue.js');
     try {
       const { groupScanRoutes } = await import('../src/modules/zalo/group-scan-routes.js');
+      const { mountMcpStdioAuthorization } = await import('../src/modules/mcp-auth/routes.js');
+      const { mountStdioMcpAudit } = await import('../src/modules/mcp-auth/workspace-stdio-audit.js');
+      const { updateMcpWorkspacePolicy } = await import('../src/modules/mcp-auth/workspace-policy.js');
       await app.register(fastifyJwt, { secret: 'local-group-scan-recovery-test-secret' });
+      mountMcpStdioAuthorization(app);
+      mountStdioMcpAudit(app);
       await app.register(groupScanRoutes);
 
       const orgId = randomUUID();
@@ -71,15 +80,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('durable MCP Group Scan reco
       await prisma.zaloAccount.create({ data: { id: accountId, orgId, ownerUserId: ownerId } });
       const grant = await prisma.zaloAccountAccess.create({ data: { zaloAccountId: accountId, userId: requesterId, permission: 'read' } });
 
-      const headers = {
-        authorization: 'Bearer ' + await signFixtureAccess(app, fixture.pool, requesterId, orgId),
-        'x-zalocrm-mcp-client': 'stdio',
-      };
+      const token = await signFixtureAccess(app, fixture.pool, requesterId, orgId);
       const url = '/api/v1/zalo-accounts/' + accountId + '/group-scans';
       addJob.mockRejectedValueOnce(new Error('fixture queue unavailable')).mockResolvedValue(undefined);
-      const response = await app.inject({
-        method: 'POST', url, headers, payload: { groupIds: ['fixture-group'], requestedById: ownerId },
-      });
+      const response = await injectFixtureStdio(app, token, 'POST', url, { groupIds: ['fixture-group'], requestedById: ownerId });
       expect(response.statusCode).toBe(202);
       const { scan } = response.json();
       expect(response.json()).toMatchObject({ scan: { state: 'queued' }, queuePending: true });
@@ -108,6 +112,18 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('durable MCP Group Scan reco
       const finished = await prisma.groupScan.findUniqueOrThrow({ where: { id: scan.id } });
       expect(finished).toMatchObject({ state: 'failed', error: 'access_revoked', requestedById: requesterId });
       expect(roster).not.toHaveBeenCalled();
+
+      await prisma.zaloAccountAccess.create({ data: { zaloAccountId: accountId, userId: requesterId, permission: 'read' } });
+      const beforePause = await injectFixtureStdio(app, token, 'POST', url, { groupIds: ['fixture-group'] });
+      expect(beforePause.statusCode).toBe(201);
+      const { scan: queued } = beforePause.json();
+      await updateMcpWorkspacePolicy({ orgId, id: ownerId }, false, 0);
+      await worker.process!({ data: { scanId: queued.id } });
+      expect(await prisma.groupScan.findUniqueOrThrow({ where: { id: queued.id } }))
+        .toMatchObject({ state: 'failed', error: 'MCP_WORKSPACE_PAUSED' });
+      expect(roster).not.toHaveBeenCalled();
+      const audit = await fixture.pool.query('SELECT outcome, details FROM mcp_audit_events WHERE org_id=$1 AND trace_id=$2', [orgId, queued.id]);
+      expect(audit.rows).toMatchObject([{ outcome: 'denied', details: { parentTraceId: beforePause.headers['x-zalocrm-trace-id'] } }]);
     } finally {
       await stopGroupScanWorker();
       await app.close();

@@ -6,6 +6,7 @@ import { getAssistant } from '../catalog/service.js';
 import { readHistoricalDocument } from '../catalog/knowledge.js';
 import { evidenceAvailable, runSourcePolicy, messages } from './context.js';
 import { columns, getRun, steps, type RunRow, type SourceRef } from './store.js';
+import { mcpTraceId } from '../../mcp-auth/credential.js';
 
 export async function runEvidenceAvailable(orgId: string, runId: string) {
   const row = await getRun(orgId, runId);
@@ -27,7 +28,7 @@ export async function authorizedRun(v: Viewer, id: string, draft = false) {
       AND (r.kind='draft_trial')=${draft}`))[0],
   );
 }
-const credentials = /(?:\b(?:bearer|basic)\s+[\w./+\-=]+|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:api[_ -]?key|session[_ -]?token|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|authorization|cookie)\s*["']?\s*[:=]\s*(?:["'][^"']*["']|[^\s,"';}]+)|https?:\/\/[^/\s:@]+:[^/\s@]+@)/gi;
+const credentials = /(?:\b(?:bearer|basic)\s+[\w./+\-=]+|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|zcrm_mcp_)[\w-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:api[_ -]?key|session[_ -]?token|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|authorization|cookie)\s*["']?\s*[:=]\s*(?:["'][^"']*["']|[^\s,"';}]+)|https?:\/\/[^/\s:@]+:[^/\s@]+@)/gi;
 export const traceText = (value: unknown, limit = 1800) => typeof value === 'string'
   ? value.replace(credentials, '[redacted]').slice(0, limit)
   : undefined;
@@ -332,6 +333,11 @@ export async function runDetail(v: Viewer, id: string) {
     text: available ? r.text : null,
     evidenceAvailable: available,
     steps: enriched,
+    ...(r.kind === 'owner' && r.principalId === v.userId && {
+      mcpApprovals: events.flatMap(event => event.kind === 'tool' && event.status === 'accepted' &&
+        event.detail.workspaceMcp === true && typeof event.detail.approvalId === 'string' && mcpTraceId.test(event.detail.approvalId)
+        ? [{ approvalId: event.detail.approvalId }] : []),
+    }),
     draft: draft
       ? {
           ...draft,

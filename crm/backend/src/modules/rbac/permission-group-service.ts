@@ -8,7 +8,7 @@
  * phải invalidate (xem D8 RBAC middleware).
  */
 import { randomUUID } from 'node:crypto';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, type TxClient } from '../../shared/database/prisma-client.js';
 import { AdministrationError, type AdministrationTx } from './administration-policy.js';
 import { sanitizeGrants, hasGrant, type GrantsJson, type Resource, type Action } from './permission-types.js';
 
@@ -255,16 +255,17 @@ export async function userHasGrant(
   userId: string,
   resource: Resource,
   action: Action,
+  scope?: { orgId: string; tx?: TxClient },
 ): Promise<boolean> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      orgId: true,
-      permissionGroup: { select: { orgId: true, grants: true, archivedAt: true } },
-      role: true, // legacy fallback
-      isActive: true,
-    },
-  });
+  const select = {
+    orgId: true,
+    permissionGroup: { select: { orgId: true, grants: true, archivedAt: true } },
+    role: true,
+    isActive: true,
+  } as const;
+  const user = scope
+    ? await (scope.tx ?? prisma).user.findFirst({ where: { id: userId, orgId: scope.orgId }, select })
+    : await prisma.user.findUnique({ where: { id: userId }, select });
   if (!user?.isActive) return false;
 
   // Permission group active

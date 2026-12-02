@@ -29,6 +29,7 @@ import { auditSecurityAsync } from './security-audit.js';
 import { seedScoringDefaults } from '../scoring/seed-defaults.js';
 import { logger } from '../../shared/utils/logger.js';
 import { config } from '../../config/index.js';
+import { clearMcpWebProof, setMcpWebProof } from '../mcp-auth/mcp-web-proof.js';
 
 function autoSeedScoringIfNeeded(orgId: string): void {
   seedScoringDefaults(orgId).catch((err) => {
@@ -67,6 +68,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const refresh = await issueRefreshToken(payload.id, deviceMeta(request), payload.tv);
     const token = signAccess(app, payload, refresh.familyId);
     autoSeedScoringIfNeeded(payload.orgId);
+    setMcpWebProof(reply, { ...payload, sid: refresh.familyId }, refresh.expiresAt);
     return { token, refreshToken: refresh.token, user: payload };
   });
 
@@ -92,6 +94,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     // Fix 2026-06-07: login response kèm passwordChangedAt + onboarding fields để router guard
     // force /setup-password lần đầu. + Phase 2: kèm refreshToken (rotation).
     const profile = await getProfile(payload.id);
+    setMcpWebProof(reply, { ...payload, sid: refresh.familyId }, refresh.expiresAt);
     return { token, refreshToken: refresh.token, user: { ...payload, ...profile } };
   });
 
@@ -114,6 +117,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           userId: rotated.userId,
           details: { ip: request.ip },
         });
+        setMcpWebProof(reply, { ...payload, sid: rotated.familyId }, rotated.expiresAt);
         return { token, refreshToken: rotated.token, user: payload };
       } catch (err) {
         if (err instanceof RefreshReuseError) {
@@ -130,12 +134,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   // POST /api/v1/auth/logout — revoke family refresh token (idempotent)
   app.post<{ Body: { refreshToken?: string } }>(
     '/api/v1/auth/logout',
-    async (request) => {
+    async (request, reply) => {
       const raw = (request.body?.refreshToken ?? '').trim();
       if (raw) {
         const res = await logoutByToken(raw);
         if (res) auditSecurityAsync({ action: 'logout', userId: res.userId, details: { ip: request.ip } });
       }
+      clearMcpWebProof(reply);
       return { ok: true };
     },
   );

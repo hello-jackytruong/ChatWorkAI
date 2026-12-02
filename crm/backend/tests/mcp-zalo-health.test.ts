@@ -3,8 +3,12 @@ import Fastify from 'fastify';
 import jwt from '@fastify/jwt';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
-import { signFixtureAccess } from './auth-session-fixture.js';
+import { injectFixtureStdio, signFixtureAccess } from './auth-session-fixture.js';
 
+const nonces = new Set<string>();
+vi.mock('../src/shared/redis-client.js', () => ({
+  getRedis: async () => ({ set: async (key: string) => nonces.has(key) ? null : (nonces.add(key), 'OK') }),
+}));
 const pool = vi.hoisted(() => ({ getObservedStatus: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: pool }));
 
@@ -22,10 +26,6 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
   const archivedNoLogin = 'fixture-archived-unlinked';
   const archivedGrant = 'fixture-archived-grant';
   const foreign = 'fixture-foreign';
-  const realToken = async (id: string, orgId: string) => ({
-    authorization: 'Bearer ' + await signFixtureAccess(app, db.pool, id, orgId),
-    'x-zalocrm-mcp-client': 'stdio',
-  });
   let db: Awaited<ReturnType<typeof createChatbotDb>>;
   let app: ReturnType<typeof Fastify>;
 
@@ -70,6 +70,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
       id === observed || id === foreign ? 'connected' : undefined);
     app = Fastify();
     await app.register(jwt, { secret: 'mcp-zalo-health-test' });
+    const { mountMcpStdioAuthorization } = await import('../src/modules/mcp-auth/routes.js');
+    mountMcpStdioAuthorization(app);
     const { zaloHealthRoutes } = await import('../src/modules/zalo/zalo-health-routes.js');
     await app.register(zaloHealthRoutes);
     await app.ready();
@@ -82,7 +84,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
   });
 
   const get = async (suffix: string, id = sale, orgId = org) =>
-    app.inject({ url: '/api/v1/zalo-accounts/' + suffix, headers: await realToken(id, orgId) });
+    injectFixtureStdio(app, await signFixtureAccess(app, db.pool, id, orgId), 'GET', '/api/v1/zalo-accounts/' + suffix);
 
   it('uses pool presence, preserves stored provenance and paginates before enrichment', async () => {
     const first = await get('health?limit=1&status=connected');

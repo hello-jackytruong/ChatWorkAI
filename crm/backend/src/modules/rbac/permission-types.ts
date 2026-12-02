@@ -41,6 +41,10 @@ export const RESOURCES = [
   'chatbot_history',    // Lịch sử và phiên riêng
   'chatbot_approval',   // Duyệt thao tác có tác động
   'mcp',                // Kết nối và chạy công cụ MCP
+  'mcp_workspace',
+  'mcp_audit',
+  'mcp_token',
+  'mcp_approval',
   // ── Marketing / Tự động hoá (menu Marketing) ──
   'trigger',            // Mục tiêu / Trigger  → /marketing/triggers
   'sequence',           // Sequence            → /marketing/sequences
@@ -78,6 +82,10 @@ export const RESOURCE_ACTIONS: Record<Resource, readonly Action[]> = {
   chatbot_history: ['access'],
   chatbot_approval: ['access'],
   mcp: ['access', 'edit'],
+  mcp_workspace: ['access', 'edit'],
+  mcp_audit: ['access', 'view_all'],
+  mcp_token: ['create', 'edit'],
+  mcp_approval: ['access'],
   broadcast: ['access', 'create', 'edit', 'delete', 'view_all'],
   sequence: ['access', 'create', 'edit', 'delete', 'view_all'],
   trigger: ['access', 'create', 'edit', 'delete', 'view_all'],

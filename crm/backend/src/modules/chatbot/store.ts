@@ -1,6 +1,6 @@
 import { chatbotSchemaReady } from './schema-readiness.js';
 import { Prisma } from '@prisma/client';
-import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction, type TxClient } from '../../shared/database/prisma-client.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
 import { isChatbotEnabled as runtimeOn } from '../../config/features.js';
 import { assistantPolicy, BotError, parseConfig, type AssistantResources, type BotConfig, type Mode } from './policy.js';
@@ -145,11 +145,13 @@ export async function beforeManualSend(
   conversationId: string,
   userId: string | null,
   clientKey?: string | null,
+  beforePersist?: (tx: TxClient) => Promise<void>,
 ) {
   if (!runtimeOn()) return false;
-  return transaction(org, async (tx) => {
+  return withTenant(org, () => tenantTransaction(async (tx) => {
     if (!(await chatbotSchemaReady(tx))) return false;
     let thread = await readThread(tx, org, conversationId, true);
+    let initializedThread = false;
     if (!thread) {
       const [c] = await tx.$queryRaw<
         { account: string; external: string }[]
@@ -160,10 +162,13 @@ export async function beforeManualSend(
       if (!c) return false;
       await threadFor(tx, org, c.account, conversationId, c.external);
       thread = await readThread(tx, org, conversationId, true);
+      initializedThread = true;
+      await beforePersist?.(tx);
     }
     if (!thread) return false;
     const bot = await loadBot(tx, org, thread.botId);
     if (!bot?.enabled) return false;
+    if (!initializedThread) await beforePersist?.(tx);
     if (clientKey) {
       const count =
         await tx.$executeRaw`INSERT INTO chatbot_manual_sends(org_id,thread_id,client_key) VALUES(${org},${thread.id},${clientKey}) ON CONFLICT DO NOTHING`;
@@ -171,7 +176,7 @@ export async function beforeManualSend(
     }
     await humanAction(tx, thread, 'manual', bot.config.holdMinutes ?? 10, userId);
     return true;
-  });
+  }));
 }
 
 export async function beforeExternalSend(
@@ -179,11 +184,12 @@ export async function beforeExternalSend(
   account: string,
   external: string,
   user: string | null,
+  beforePersist?: (tx: TxClient) => Promise<void>,
 ) {
   if (!runtimeOn()) return;
   const row = await prisma.conversation.findFirst({
     where: { orgId: org, zaloAccountId: account, externalThreadId: external },
     select: { id: true },
   });
-  if (row) await beforeManualSend(org, row.id, user);
+  if (row) await beforeManualSend(org, row.id, user, undefined, beforePersist);
 }

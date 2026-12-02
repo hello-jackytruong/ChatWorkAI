@@ -298,14 +298,21 @@ async function sendSticker(
   sticker: { id: number; cateId: number; type: number },
   threadId: string,
   threadType: 0 | 1,
+  beforeSdk?: () => Promise<void>,
 ) {
   return exec({ accountId, category: 'message', operation: 'sendSticker' },
-    (api) => api.sendSticker(sticker, threadId, threadType));
+    async (api) => {
+      if (beforeSdk) await beforeSdk();
+      return api.sendSticker(sticker, threadId, threadType);
+    });
 }
 
-async function sendLink(accountId: string, threadId: string, threadType: 0 | 1, link: any) {
+async function sendLink(accountId: string, threadId: string, threadType: 0 | 1, link: any, beforeSdk?: () => Promise<void>) {
   return exec({ accountId, category: 'message', operation: 'sendLink' },
-    (api) => api.sendLink(link, threadId, threadType));
+    async (api) => {
+      if (beforeSdk) await beforeSdk();
+      return api.sendLink(link, threadId, threadType);
+    });
 }
 
 // ─── Reminders / Nhắc hẹn (2026-06-16) ──────────────────────────────────────
@@ -332,9 +339,12 @@ async function removeReminder(
     (api) => api.removeReminder(reminderId, threadId, threadType));
 }
 
-async function sendCard(accountId: string, threadId: string, threadType: 0 | 1, userId: string) {
+async function sendCard(accountId: string, threadId: string, threadType: 0 | 1, userId: string, beforeSdk?: () => Promise<void>) {
   return exec({ accountId, category: 'message', operation: 'sendCard' },
-    (api) => api.sendCard({ userId }, threadId, threadType));
+    async (api) => {
+      if (beforeSdk) await beforeSdk();
+      return api.sendCard({ userId }, threadId, threadType);
+    });
 }
 
 async function sendVoice(accountId: string, threadId: string, threadType: 0 | 1, voicePath: string, duration?: number) {
@@ -347,9 +357,13 @@ async function sendVideo(accountId: string, threadId: string, threadType: 0 | 1,
     (api) => api.sendVideo(videoPayload, threadId, threadType));
 }
 
-async function sendFile(accountId: string, threadId: string, threadType: 0 | 1, filePaths: string[], io?: Server | null, caption: string = '') {
+async function sendFile(accountId: string, threadId: string, threadType: 0 | 1, filePaths: string[], io?: Server | null,
+  caption: string = '', beforeSdk?: () => Promise<void>) {
   return exec({ accountId, category: 'message', operation: 'sendFile', io },
-    (api) => api.sendMessage({ msg: caption, attachments: filePaths }, threadId, threadType));
+    async (api) => {
+      if (beforeSdk) await beforeSdk();
+      return api.sendMessage({ msg: caption, attachments: filePaths }, threadId, threadType);
+    });
 }
 
 async function uploadAttachment(accountId: string, threadId: string, threadType: 0 | 1, paths: string[]) {

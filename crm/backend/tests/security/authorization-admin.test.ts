@@ -1,7 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance, type HTTPMethods } from 'fastify';
 import jwt from '@fastify/jwt';
 import { createChatbotDb } from '../chatbot-db-fixture.js';
+import { injectFixtureStdio } from '../auth-session-fixture.js';
+
+const nonces = new Set<string>();
+vi.mock('../../src/shared/redis-client.js', () => ({
+  getRedis: async () => ({ set: async (key: string) => nonces.has(key) ? null : (nonces.add(key), 'OK') }),
+}));
 
 const ORG = 'authorization-admin-org';
 const OTHER_ORG = 'authorization-admin-other';
@@ -70,6 +76,8 @@ beforeAll(async () => {
   const { userCreateWithZaloRoutes } = await import('../../src/modules/system-notifications/user-create-with-zalo-routes.js');
   app = Fastify();
   await app.register(jwt, { secret: 'authorization-admin-isolated-test-key' });
+  const { mountMcpStdioAuthorization } = await import('../../src/modules/mcp-auth/routes.js');
+  mountMcpStdioAuthorization(app);
   await app.register(userRoutes);
   await registerUserAssignmentRoutes(app);
   await registerPermissionGroupRoutes(app);
@@ -99,12 +107,8 @@ function request(actor: string, method: HTTPMethods, url: string, payload?: obje
     tv: 0,
     sid: families.get(actor),
   });
-  return app.inject({
-    method, url, payload, headers: {
-      authorization: `Bearer ${token}`,
-      ...(mcp && { 'x-zalocrm-mcp-client': 'stdio' }),
-    },
-  });
+  if (mcp) return injectFixtureStdio(app, token, method, url, payload);
+  return app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
 }
 
 function assignedGroup(userId: string) {
@@ -288,7 +292,7 @@ describe('employee and permission administration', () => {
       password: 'Test-only-onboarding-password',
     };
     const direct = await request(HR, 'POST', '/api/v1/users', employee, 'member', true);
-    expect(direct.statusCode).toBe(403);
+    expect(direct.statusCode).toBe(400);
     expect(direct.json().code).toBe('MCP_OPERATION_NOT_ALLOWED');
     expect(await prisma.user.findUnique({ where: { email: employee.email } })).toBeNull();
     const created = await request(HR, 'POST', '/api/v1/users', employee, 'member');

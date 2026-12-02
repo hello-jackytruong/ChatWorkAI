@@ -164,6 +164,7 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
     ['create_group_poll', { accountId: 'a', groupId: 'g', question: 'When?', options: ['Mon', 'Tue'] }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls'],
     ['list_group_polls', { accountId: 'a', groupId: 'g' }, 'GET', '/api/v1/zalo-accounts/a/groups/g/polls?page=1&limit=20'],
     ['get_group_poll', { accountId: 'a', groupId: 'g', pollId: 51 }, 'GET', '/api/v1/zalo-accounts/a/groups/g/polls/51'],
+    ['get_mcp_approval_status', { operationId: 'ef46da9f-af2c-4949-b24c-a3875a619606' }, 'GET', '/api/v1/mcp/approvals/ef46da9f-af2c-4949-b24c-a3875a619606'],
     ['vote_group_poll', { accountId: 'a', groupId: 'g', pollId: 51, optionIds: [1] }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls/51/vote'],
     ['lock_group_poll', { accountId: 'a', groupId: 'g', pollId: 51 }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls/51/lock'],
     ['search_stickers', { keyword: 'vui vẻ' }, 'GET', '/api/v1/zalo-sticker-list?keyword=vui+v%E1%BA%BB'],
@@ -204,6 +205,7 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
     ['open_group_conversation', { accountId: 'a', groupId: 'g' }, 'POST', '/api/v1/zalo-accounts/a/groups/g/ensure-conversation'],
   ];
   assert.deepEqual(names.sort(), [...new Set(cases.map(([name]) => name))].sort());
+  let previousAttempt;
   for (const [name, args, method, url] of cases) {
     const result = await call(name, args);
     assert.equal(result.isError, undefined, JSON.stringify(result));
@@ -211,7 +213,13 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
     assert.equal(request.method, method);
     assert.equal(request.url, url);
     assert.equal(request.token, 'McpStdio fixture-credential');
-    assert.deepEqual(authorizations.at(-1), { method: request.method, url: request.url });
+    assert.deepEqual(authorizations.at(-1), {
+      method: request.method, url: request.url,
+      toolAttemptId: authorizations.at(-1).toolAttemptId,
+    });
+    assert.match(authorizations.at(-1).toolAttemptId, /^[\da-f-]{36}$/i);
+    assert.notEqual(authorizations.at(-1).toolAttemptId, previousAttempt);
+    previousAttempt = authorizations.at(-1).toolAttemptId;
     if (name === 'update_contact_status') assert.deepEqual(JSON.parse(request.body), { statusId: 's' });
     if (name === 'update_appointment') assert.deepEqual(JSON.parse(request.body), { appointmentTime: '09:30' });
     if (name === 'forward_message') assert.deepEqual(JSON.parse(request.body), { msgId: 'm', targetConversationIds: ['d'] });
@@ -309,6 +317,7 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   assert.equal(requests.at(-1).method, 'POST');
   assert.equal((await call('list_conversation_messages', { conversationId: 'denied' })).isError, true);
   const count = requests.length;
+  const authCount = authorizations.length;
   assert.equal((await call('list_conversation_messages', { conversationId: '..' })).isError, true);
   assert.equal((await call('send_attachments', { conversationId: 'c', files: ['external.pdf'] })).isError, true);
   assert.equal((await call('open_direct_conversation', { accountId: 'a' })).isError, true);
@@ -326,13 +335,16 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   }
   assert.equal((await call('remove_group_members', { accountId: 'a', groupId: 'g', userIds: ['-1'] })).isError, true);
   assert.equal(requests.length, count);
+  assert.equal(authorizations.length, authCount);
   const denied = await call('list_contact_notes', { contactId: 'no-mcp-grant' });
   assert.equal(denied.isError, true);
   assert.equal(requests.length, count);
+  assert.equal(authorizations.length, authCount + 1);
 });
 
 test('expanded reports, health, internal AI and replay are available via stdio', async (t) => {
   const calls = [];
+  const authorizations = [];
   const routes = {
     'GET /api/v1/saved-reports': { reports: [{ id: 'report-1' }] },
     'GET /api/v1/zalo-accounts/health/nick-1': { id: 'nick-1', status: 'unknown', statusSource: 'unobserved' },
@@ -340,6 +352,8 @@ test('expanded reports, health, internal AI and replay are available via stdio',
     'GET /api/v1/chatbot/runs/fixture-run/summary': { id: 'fixture-run', decision: 'reply' },
     'POST /api/v1/chatbot/runs/fixture-run/replay-operations': { operationId: 'fixture-operation', status: 'accepted' },
     'GET /api/v1/chatbot/replay-operations/fixture-operation': { operationId: 'fixture-operation', status: 'completed', runId: 'fixture-replay' },
+    'POST /api/v1/zalo-accounts/nick-a/sync-operations': { requestStatus: 'accepted', operation: { operationId: 'operation-a' } },
+    'POST /api/v1/zalo-accounts/nick-b/sync-operations': { requestStatus: 'accepted', operation: { operationId: 'operation-b' } },
   };
   const server = createServer(async (req, res) => {
     const method = req.method + ' ' + req.url.split('?')[0];
@@ -347,6 +361,7 @@ test('expanded reports, health, internal AI and replay are available via stdio',
     for await (const chunk of req) chunks.push(chunk);
     if (method === 'POST /api/v1/mcp/stdio/authorize') {
       assert.equal(req.headers.authorization, 'Bearer fixture-token');
+      authorizations.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ credential: 'fixture-credential' }));
       return;
@@ -374,6 +389,7 @@ test('expanded reports, health, internal AI and replay are available via stdio',
       MCP_INTERNAL_AI_ENABLED: 'true',
       MCP_CHATBOT_HISTORY_ENABLED: 'true',
       MCP_CHATBOT_REPLAY_ENABLED: 'true',
+      MCP_ZALO_OPERATIONS_ENABLED: 'true',
     },
   }));
   const call = async (name, args = {}) => {
@@ -387,7 +403,13 @@ test('expanded reports, health, internal AI and replay are available via stdio',
   assert.equal((await call('get_chatbot_run', { runId: 'fixture-run' })).decision, 'reply');
   const replay = await call('start_chatbot_replay', { runId: 'fixture-run', revision: 'original', idempotencyKey: 'operation-key' });
   assert.equal((await call('get_chatbot_replay_operation', { operationId: replay.operationId })).runId, 'fixture-replay');
-  assert.deepEqual(calls.map(entry => entry.method), Object.keys(routes));
+  const sync = await call('sync_zalo_nicks', { accountIds: ['nick-a', 'nick-b'], target: 'contacts', confirm: true,
+    idempotencyKey: 'local-retry-key' });
+  assert.deepEqual(sync.results.map(entry => entry.requestStatus), ['accepted', 'accepted']);
+  assert.deepEqual(calls.map(entry => entry.method).sort(), Object.keys(routes).sort());
   assert.deepEqual(calls[4].args, { revision: 'original', idempotencyKey: 'operation-key' });
   assert(calls.every(entry => entry.authorization === 'McpStdio fixture-credential'));
+  assert.equal(authorizations.at(-1).toolAttemptId, authorizations.at(-2).toolAttemptId);
+  assert.notEqual(authorizations.at(-1).toolAttemptId, authorizations.at(-3).toolAttemptId);
+  assert.doesNotMatch(JSON.stringify(authorizations), /local-retry-key|fixture-token/);
 });

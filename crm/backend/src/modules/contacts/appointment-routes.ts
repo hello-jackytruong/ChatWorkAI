@@ -309,6 +309,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
           title: body.title ?? null,
           durationMin: typeof body.durationMin === 'number' ? body.durationMin : 15,
           location: body.location ?? null,
+          zaloRemindersAllowed: !request.mcpProvenance,
         },
         include: await appointmentInclude(request),
       });
@@ -347,9 +348,11 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
       // 2026-06-16 — đẩy Nhắc hẹn Zalo (nick hệ thống) cho sale: tin báo + createReminder.
       // Fire-and-forget, lỗi Zalo KHÔNG ảnh hưởng tạo lịch (service tự nuốt lỗi).
-      void import('./appointment-zalo-service.js')
-        .then((m) => m.pushAppointmentOnCreate(appointment.id))
-        .catch(() => {});
+      if (appointment.zaloRemindersAllowed) {
+        void import('./appointment-zalo-service.js')
+          .then((m) => m.pushAppointmentOnCreate(appointment.id))
+          .catch(() => {});
+      }
 
       return reply.status(201).send(appointment);
     } catch (err) {
@@ -371,11 +374,14 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         where: { id, orgId: user.orgId, contact: writableContact(user) },
         select: {
           id: true, status: true, contactId: true,
-          appointmentDate: true, appointmentTime: true, type: true, notes: true,
+          appointmentDate: true, appointmentTime: true, type: true, notes: true, zaloRemindersAllowed: true,
         },
       });
       if (!existing) {
         return reply.status(404).send({ error: 'Appointment not found' });
+      }
+      if (request.mcpProvenance && existing.zaloRemindersAllowed) {
+        return reply.code(403).send({ code: 'MCP_APPOINTMENT_REQUIRES_WEB' });
       }
       if (body.contactId && body.contactId !== existing.contactId) {
         const contact = await prisma.contact.findFirst({
@@ -489,9 +495,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       }
 
       // 2026-06-16 — sync Nhắc hẹn Zalo: đóng lịch → xoá nhắc; đổi giờ → sửa nhắc.
-      if (statusChanging && ['completed', 'cancelled', 'no_show'].includes(body.status)) {
+      if (existing.zaloRemindersAllowed && statusChanging && ['completed', 'cancelled', 'no_show'].includes(body.status)) {
         void import('./appointment-zalo-service.js').then((m) => m.removeAppointmentReminder(id)).catch(() => {});
-      } else if (dateChanging) {
+      } else if (existing.zaloRemindersAllowed && dateChanging) {
         void import('./appointment-zalo-service.js').then((m) => m.syncReminderOnReschedule(id)).catch(() => {});
       }
 
@@ -514,10 +520,13 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
       const existing = await prisma.appointment.findFirst({
         where: { id, orgId: user.orgId, contact: writableContact(user) },
-        select: { id: true, status: true, contactId: true },
+        select: { id: true, status: true, contactId: true, zaloRemindersAllowed: true },
       });
       if (!existing) {
         return reply.status(404).send({ error: 'Appointment not found' });
+      }
+      if (request.mcpProvenance && existing.zaloRemindersAllowed) {
+        return reply.code(403).send({ code: 'MCP_APPOINTMENT_REQUIRES_WEB' });
       }
 
       const updated = await prisma.appointment.update({
@@ -547,7 +556,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       });
 
       // 2026-06-16 — đóng lịch (hoàn thành/huỷ/vắng) → xoá Nhắc hẹn Zalo (khỏi báo thừa).
-      if (status === 'completed' || status === 'cancelled' || status === 'no_show') {
+      if (existing.zaloRemindersAllowed && ['completed', 'cancelled', 'no_show'].includes(status)) {
         void import('./appointment-zalo-service.js').then((m) => m.removeAppointmentReminder(id)).catch(() => {});
       }
 

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -12,39 +14,182 @@ type Request = {
   query?: Query;
   method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: Record<string, unknown> | FormData;
+  idempotencyKey?: string;
 };
 
-type CrmAuthorization = string | ((operation: { method: string; url: string }) => Promise<Record<string, string>>);
+export type CrmOperation = { method: string; url: string; traceId?: string; tool?: string };
+type CrmAuthorization = string | ((operation: CrmOperation, recordOperation: (name?: string) => void) => Promise<Record<string, string>>);
 
-export function createClient(base: string, authorization: CrmAuthorization) {
+type Outcome = 'denied' | 'accepted' | 'success' | 'failed' | 'unknown' | 'partial';
+type AuditItem = { outcome: Outcome; operationId?: string; operation?: string; httpStatus?: number };
+type Result = AuditItem & { reason?: string; items?: AuditItem[] };
+type RestResult = Result & { mutating: boolean };
+export type McpToolAttempt = {
+  traceId: string;
+  tool?: string;
+  rest: RestResult[];
+  executed?: boolean;
+  result?: Result;
+};
+export class CrmAuthorizationDenied extends Error {}
+export class CrmApprovalResult extends Error {
+  readonly result: Record<string, unknown>;
+  constructor(result: Record<string, unknown>) {
+    super('CRM approval status');
+    this.result = result;
+  }
+}
+export const mcpToolAttempt = new AsyncLocalStorage<McpToolAttempt>();
+
+export function createToolAttempt(tool?: string): McpToolAttempt {
+  return { traceId: randomUUID(), tool, rest: [] };
+}
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object'
+  ? value as Record<string, unknown> : {};
+const domainStates: Record<string, Outcome> = {
+  accepted: 'accepted', pending: 'accepted', queued: 'accepted', running: 'accepted', dispatching: 'accepted',
+  proposed: 'accepted', in_progress: 'accepted', approval_required: 'accepted', unknown: 'unknown', unconfirmed: 'unknown', busy: 'unknown',
+  interrupted: 'unknown', denied: 'denied', blocked: 'denied', not_found: 'denied', partial: 'partial', failed: 'failed',
+  error: 'failed', rejected: 'failed', conflict: 'failed', requires_web: 'failed', unconfigured: 'failed',
+  success: 'success', ok: 'success', complete: 'success', completed: 'success', delivered: 'success',
+};
+
+function domainItem(value: unknown): AuditItem | undefined {
+  const payload = object(value);
+  const operation = object(payload.operation);
+  const scan = object(payload.scan);
+  const rawId = payload.operationId ?? operation.operationId ?? scan.id;
+  const operationId = typeof rawId === 'string' && uuid.test(rawId) ? rawId : undefined;
+  const requestState = payload.requestStatus === 'existing' ? operation.status ?? 'unknown' : payload.requestStatus;
+  const status = object(payload.metadata).sendStatus ?? object(object(payload.message).metadata).sendStatus ??
+    requestState ?? operation.status ?? scan.state ?? payload.status;
+  if (operationId && payload.approvalId === operationId && (status === 'expired' || status === 'rejected')) {
+    return { outcome: 'denied', operationId };
+  }
+  if (status === 'approved' && operationId) return { outcome: 'accepted', operationId };
+  if (typeof status === 'string' && Object.hasOwn(domainStates, status)) return { outcome: domainStates[status], operationId };
+  if (payload.ok === false) return { outcome: 'failed', operationId };
+  if (payload.ok === true) return { outcome: 'success', operationId };
+  return operationId ? { outcome: 'unknown', operationId } : undefined;
+}
+
+function domainOutcome(value: unknown): Result | undefined {
+  const payload = object(value);
+  if (Array.isArray(payload.results) && payload.results.length) {
+    const items = payload.results.slice(0, 50).map(item => domainItem(item) ?? { outcome: 'unknown' as const });
+    const outcomes = new Set(items.map(item => item.outcome));
+    return { outcome: outcomes.size > 1 ? 'partial' : items[0].outcome, items };
+  }
+  if (Array.isArray(object(payload.group).errorMembers) && (object(payload.group).errorMembers as unknown[]).length) {
+    return { outcome: 'partial' };
+  }
+  if (typeof payload.failed === 'number' && payload.failed > 0 && typeof payload.forwarded === 'number') {
+    return { outcome: payload.forwarded > 0 ? 'partial' : 'failed' };
+  }
+  return domainItem(payload);
+}
+
+export function toolAuditResult(attempt: McpToolAttempt, isError: boolean) {
+  const writes = attempt.rest.filter(result => result.mutating);
+  const observations = writes.length ? writes : attempt.rest;
+  const single = observations[0];
+  const outcomes = new Set(observations.map(result => result.outcome));
+  const outcome = outcomes.size > 1 ? 'partial' : single?.outcome;
+  const final = attempt.result ?? (isError && !attempt.executed ? { outcome: 'failed' as const, reason: 'validation_failed' } : undefined);
+  const selected = (final?.outcome === 'success' && outcome && outcome !== 'success') ||
+    (observations.length > 1 && final?.items) ? undefined : final;
+  const operationId = selected?.operationId ?? (observations.length === 1 ? single?.operationId : undefined);
+  return {
+    outcome: selected?.outcome ?? outcome ?? 'success',
+    reason: selected?.reason ?? (observations.length === 1 ? single?.reason : undefined),
+    operation: observations.length === 1 ? single?.operation : undefined,
+    details: {
+      operationId,
+      httpStatus: observations.length === 1 ? single?.httpStatus : undefined,
+      items: observations.length > 1 ? observations.slice(0, 50).map(({ outcome, operationId, operation, httpStatus }) => ({
+        outcome, operationId, operation, httpStatus,
+      })) : selected?.items ?? single?.items,
+    },
+  };
+}
+
+export async function executeMcpTool<T>(name: string, execute: () => Promise<T>, mutating: boolean) {
+  const current = mcpToolAttempt.getStore();
+  const attempt = current ?? createToolAttempt(name);
+  attempt.executed = true;
+  return mcpToolAttempt.run(attempt, async () => {
+    try {
+      const result = await execute();
+      if (current && mutating) attempt.result = domainOutcome(result);
+      return result;
+    } catch (error) {
+      if (error instanceof CrmApprovalResult) {
+        if (current) attempt.result = domainOutcome(error.result);
+        throw error;
+      }
+      if (current) {
+        const observations = attempt.rest;
+        if (observations.length === 0) {
+          const reason = error instanceof Error && ['grant_denied', 'scope_revoked', 'writes_disabled'].includes(error.message)
+            ? 'run_grant_denied' : 'tool_failed';
+          attempt.result = { outcome: reason === 'run_grant_denied' ? 'denied' : 'failed', reason };
+        } else if (observations.every(observation => observation.outcome === 'success')) {
+          attempt.result = { outcome: mutating ? 'unknown' : 'failed', reason: 'tool_failed' };
+        }
+      }
+      throw error;
+    }
+  });
+}
+
+export function createClient(base: string, authorization: CrmAuthorization, fetcher = fetch) {
   const origin = new URL(base);
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash) {
     throw new Error('Set ZALOCRM_URL to the CRM base URL.');
   }
   if (typeof authorization === 'string' && !authorization.trim()) throw new Error('Set ZALOCRM_TOKEN to a CRM access token.');
 
-  return async (path: string, { query, method, body }: Request = {}) => {
+  return async (path: string, { query, method, body, idempotencyKey }: Request = {}) => {
     const url = new URL(origin);
     url.pathname = origin.pathname.replace(/\/$/, '') + '/api/v1' + path;
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
     const headers: Record<string, string> = { Accept: 'application/json' };
+    if (method && idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    const attempt = mcpToolAttempt.getStore();
+    const observation: RestResult = { mutating: method !== undefined, outcome: 'unknown' };
+    attempt?.rest.push(observation);
     if (typeof authorization === 'string') {
       headers.Authorization = 'Bearer ' + authorization;
       headers['X-ZaloCRM-MCP-Client'] = 'stdio';
+    } else {
+      try {
+        Object.assign(headers, await authorization({ method: method ?? 'GET', url: url.pathname + url.search,
+          ...(attempt && { traceId: attempt.traceId, tool: attempt.tool }) }, name => { observation.operation = name; }));
+      } catch (error) {
+        if (error instanceof CrmAuthorizationDenied) Object.assign(observation, { outcome: 'denied', reason: 'authorization_changed' });
+        else Object.assign(observation, { outcome: 'failed', reason: 'authorization_unavailable' });
+        throw error;
+      }
     }
-    else Object.assign(headers, await authorization({ method: method ?? 'GET', url: url.pathname + url.search }));
     const multipart = body instanceof FormData;
     if (body && !multipart) headers['Content-Type'] = 'application/json';
-    const response = await fetch(url, {
+    const response = await fetcher(url, {
       method, headers, body: multipart ? body : JSON.stringify(body),
       redirect: 'error',
       signal: AbortSignal.timeout(multipart ? 120_000 : 30_000),
     }).catch(() => {
+      Object.assign(observation, { outcome: method ? 'unknown' : 'failed', reason: 'rest_unavailable' });
       throw new Error(method ? 'CRM request failed. Check its outcome before retrying.' : 'CRM is unreachable or the request timed out.');
     });
+    observation.httpStatus = response.status;
     if (!response.ok) {
+      const denied = [401, 403, 404].includes(response.status);
+      Object.assign(observation, { outcome: denied ? 'denied' : method && response.status >= 500 ? 'unknown' : 'failed',
+        reason: denied ? 'resource_denied' : 'rest_failed' });
       const payload = await response.json().catch(() => null);
       const code = typeof payload?.code === 'string' && /^[\w-]+$/.test(payload.code) ? ' (' + payload.code + ')' : '';
       const hint = response.status === 401 ? (typeof authorization === 'string'
@@ -52,8 +197,20 @@ export function createClient(base: string, authorization: CrmAuthorization) {
         method && response.status >= 500 ? ' Check its outcome before retrying.' : '';
       throw new Error('CRM returned HTTP ' + response.status + code + '.' + hint);
     }
-    if (response.status === 204) return { ok: true };
-    return response.json();
+    if (response.status === 204) {
+      observation.outcome = 'success';
+      return { ok: true };
+    }
+    const result = await response.json().catch(error => {
+      Object.assign(observation, { outcome: method ? 'unknown' : 'failed', reason: 'rest_failed' });
+      throw error;
+    });
+    const effect = (method && domainOutcome(result)) || { outcome: 'success' as const };
+    Object.assign(observation, effect, response.status === 202 && effect.outcome === 'success' ? { outcome: 'accepted' } : undefined);
+    const approval = object(result);
+    if (method && typeof approval.approvalId === 'string' && uuid.test(approval.approvalId) &&
+        approval.approvalId === approval.operationId) throw new CrmApprovalResult(approval);
+    return result;
   };
 }
 
@@ -66,7 +223,8 @@ export type ToolAuthorization = {
   toolScopes: Map<string, McpScope>;
   resourceMetadata: string;
   uploadDirectory?: string;
-  audit?: (tool: string, outcome: 'ok' | 'denied' | 'error') => void;
+  allowedTools?: ReadonlySet<string>;
+  oauth?: boolean;
 };
 const toolAuthorization = new WeakMap<McpServer, ToolAuthorization>();
 export function setToolAuthorization(server: McpServer, authorization: ToolAuthorization) {
@@ -92,16 +250,16 @@ export function tool<S extends z.ZodRawShape>(
 ) {
   const authorization = toolAuthorization.get(server);
   const scope = requiredScope ?? (groupAdminTools.has(name) ? 'group:admin' : readOnly ? 'crm:read' : 'crm:write');
+  if (authorization?.allowedTools && !authorization.allowedTools.has(name)) return;
   if (authorization && name === 'send_attachments' && !authorization.uploadDirectory) return;
   authorization?.toolScopes.set(name, scope);
   const schema = z.object(inputSchema);
   server.registerTool<z.ZodObject<{}>, typeof schema>(name, {
     description, inputSchema: schema,
     annotations: { readOnlyHint: readOnly, destructiveHint: destructive },
-    ...(authorization ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] } } : {}),
+    ...(authorization && authorization.oauth !== false ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] } } : {}),
   }, async (input) => {
     if (authorization && !authorization.scopes.has(scope)) {
-      authorization.audit?.(name, 'denied');
       return {
         isError: true,
         content: [{ type: 'text', text: 'This tool requires the ' + scope + ' scope.' }],
@@ -111,12 +269,13 @@ export function tool<S extends z.ZodRawShape>(
       };
     }
     try {
-      const output = await execute(input as z.output<z.ZodObject<S>>);
-      authorization?.audit?.(name, 'ok');
+      const output = await executeMcpTool(name, () => execute(input as z.output<z.ZodObject<S>>), !readOnly);
       const result = output && typeof output === 'object' && !Array.isArray(output) ? output : { data: output };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result as Record<string, unknown> };
     } catch (error) {
-      authorization?.audit?.(name, 'error');
+      if (error instanceof CrmApprovalResult) return {
+        content: [{ type: 'text', text: JSON.stringify(error.result) }], structuredContent: error.result,
+      };
       const message = error instanceof Error ? error.message : 'CRM request failed.';
       return { isError: true, content: [{ type: 'text', text: message }] };
     }

@@ -45,6 +45,11 @@ model Organization {
   dailyStats                  DailyMessageStat[]
   settings                    AppSetting[]
   publicApiCredentials        PublicApiCredential[]
+  mcpWorkspacePolicy          McpWorkspacePolicy?
+  mcpOAuthConnections         McpOAuthConnection[]
+  mcpAuditEvents              McpAuditEvent[]
+  mcpAccessTokens             McpAccessToken[]
+  mcpWorkspaceApprovals       McpWorkspaceApproval[]
   duplicateGroups             DuplicateGroup[]
   savedReports                SavedReport[]
   integrations                Integration[]
@@ -1122,6 +1127,7 @@ model Appointment {
   status          String   @default("scheduled") // scheduled, completed, cancelled, no_show
   notes           String?
   reminderSent    Boolean  @default(false) @map("reminder_sent")
+  zaloRemindersAllowed Boolean @default(true) @map("zalo_reminders_allowed")
   // 2026-06-16: đã gửi tin "link đánh dấu hoàn thành/huỷ" (sau giờ hẹn) chưa — LEGACY (cron cũ set true 1 lần).
   // 2026-06-18 đổi sang đếm: giữ cột này để migration cũ không vỡ, logic mới đọc actionPromptCount.
   actionPromptSent Boolean @default(false) @map("action_prompt_sent")
@@ -1562,6 +1568,142 @@ model AppSetting {
   @@map("app_settings")
 }
 
+model McpWorkspacePolicy {
+  orgId     String   @id @map("org_id")
+  enabled   Boolean  @default(true)
+  version   Int      @default(0)
+  updatedBy String   @map("updated_by")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  maxTokenAgeDays        Int     @default(30) @map("max_token_age_days")
+  allowNonExpiringTokens Boolean @default(false) @map("allow_non_expiring_tokens")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("mcp_workspace_policies")
+}
+
+model McpAccessToken {
+  id             String    @id @default(uuid())
+  orgId          String    @map("org_id")
+  userId         String    @map("user_id")
+  createdBy      String    @map("created_by")
+  label          String
+  keyHash        String    @unique @map("key_hash")
+  fingerprint    String
+  scopes         String[]
+  toolGroups     String[]  @map("tool_groups")
+  tools          String[]
+  operations     String[]
+  zaloAccountIds String[]  @map("zalo_account_ids")
+  principalType  String    @map("principal_type")
+  principalVersion Int     @map("principal_version")
+  principalScopeHash String @map("principal_scope_hash")
+  generation     Int       @default(0)
+  issuedAt       DateTime  @map("issued_at")
+  expiresAt      DateTime? @map("expires_at")
+  lastUsedAt     DateTime? @map("last_used_at")
+  revokedAt      DateTime? @map("revoked_at")
+  revokedReason  String?   @map("revoked_reason")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([orgId, userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([orgId, revokedAt, expiresAt])
+  @@map("mcp_access_tokens")
+}
+
+model McpWorkspaceApproval {
+  id              String    @id @default(uuid())
+  orgId           String    @map("org_id")
+  actorId         String    @map("actor_id")
+  source          String
+  bindingKey      String    @map("binding_key")
+  correlationKey  String    @map("correlation_key")
+  inputHash       String    @map("input_hash")
+  provenance      Json
+  method          String
+  url             String
+  operation       String
+  tool            String?
+  scope           String
+  resourceVersion String    @map("resource_version")
+  targetId        String    @map("target_id")
+  preview         Json?
+  payload         Json?
+  status          String
+  reason          String?
+  approvedBy      String?   @map("approved_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  expiresAt       DateTime  @map("expires_at")
+  claimedAt       DateTime? @map("claimed_at")
+  effectStartedAt DateTime? @map("effect_started_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, actorId, bindingKey, correlationKey], map: "mcp_approval_binding_key")
+  @@index([orgId, status, expiresAt], map: "mcp_approval_org_status_expiration")
+  @@index([expiresAt], map: "mcp_approval_expiration")
+  @@map("mcp_workspace_approvals")
+}
+
+model McpOAuthConnection {
+  id          String    @id @default(uuid())
+  orgId       String    @map("org_id")
+  userId      String    @map("user_id")
+  issuer      String
+  grantId     String    @map("grant_id")
+  clientId    String    @map("client_id")
+  scopes      String[]
+  status      String
+  generation  Int       @default(0)
+  consentedAt DateTime? @map("consented_at")
+  connectedAt DateTime? @map("connected_at")
+  lastUsedAt  DateTime? @map("last_used_at")
+  expiresAt   DateTime? @map("expires_at")
+  revokedAt   DateTime? @map("revoked_at")
+  cleanedAt   DateTime? @map("cleaned_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, grantId])
+  @@index([orgId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([orgId, userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([issuer, cleanedAt, revokedAt])
+  @@map("mcp_oauth_connections")
+}
+
+model McpAuditEvent {
+  id           String   @id @default(uuid())
+  orgId        String   @map("org_id")
+  actorId      String?  @map("actor_id")
+  source       String
+  clientId     String?  @map("client_id")
+  connectionId String? @map("connection_id")
+  tool         String?
+  operation    String?
+  outcome      String
+  traceId      String   @map("trace_id")
+  reason       String?
+  durationMs   Int?     @map("duration_ms")
+  details      Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, traceId])
+  @@index([createdAt])
+  @@index([orgId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([orgId, actorId, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("mcp_audit_events")
+}
+
 model PublicApiCredential {
   id               String    @id @default(uuid())
   orgId            String    @map("org_id")
@@ -1915,6 +2057,7 @@ model GroupScan {
   orgId         String    @map("org_id")
   zaloAccountId String    @map("zalo_account_id")
   requestedById String?   @map("requested_by_id")
+  mcpProvenance Json?     @map("mcp_provenance")
   scope         String    @default("selected") // 'selected' | 'all'
   groupIds      Json      @map("group_ids") // ["gid1", ...] (snapshot lúc tạo)
   state         String    @default("queued") // queued|running|completed|failed|partial
@@ -4194,6 +4337,7 @@ model ChatbotAssistance {
   approvedBy String? @map("approved_by")
   approvalSessionId String? @map("approval_session_id")
   approvalTokenVersion Int? @map("approval_token_version")
+  mcpProvenance Json? @map("mcp_provenance")
   assistantRevisionId String? @map("assistant_revision_id")
   answer String?
   replyRemoteId String? @map("reply_remote_id")
@@ -4338,6 +4482,7 @@ model ChatbotDelivery {
   approvedBy String? @map("approved_by")
   approvalSessionId String? @map("approval_session_id")
   approvalTokenVersion Int? @map("approval_token_version")
+  mcpProvenance Json? @map("mcp_provenance")
   reconciledBy String? @map("reconciled_by")
   reconciledAt DateTime? @db.Timestamptz(6) @map("reconciled_at")
   reconciliationNote String? @map("reconciliation_note")
@@ -4593,6 +4738,7 @@ model ChatbotReplayOperation {
   kind String
   revision String
   draftSnapshot Json? @map("draft_snapshot")
+  mcpProvenance Json? @map("mcp_provenance")
   status String @default("accepted")
   claim String?
   leaseUntil DateTime? @db.Timestamptz(3) @map("lease_until")

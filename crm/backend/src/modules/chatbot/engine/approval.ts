@@ -8,7 +8,8 @@ import { assertContactEditable } from '../../contacts/contact-scope.js';
 import { userHasGrant } from '../../rbac/permission-group-service.js';
 import { check, found, sql } from '../catalog/db.js';
 import { viewer } from '../catalog/scope.js';
-import { mcpRequest } from '../mcp-confirmation.js';
+import { authorizeMcpDispatch } from '../../mcp-auth/workspace-policy.js';
+import { issueCredential, restSecrets } from '../../mcp-auth/credential.js';
 import { getAssistantRevision } from '../catalog/service.js';
 import { workerCanAct } from '../channel-context.js';
 import { loadBot, readThread, scopedSql } from '../store.js';
@@ -135,6 +136,9 @@ export async function approveOperation(
     if (op.tool === 'create_appointment') {
       check(await userHasGrant(v.userId, 'appointment', 'create'), 'Không có quyền tạo lịch hẹn.', 403);
     }
+    const denial = await authorizeMcpDispatch(req.mcpProvenance ??
+      { orgId: v.orgId, actorId: bot.principalId, source: 'worker' });
+    check(!denial, 'MCP không còn khả dụng cho thao tác này.', 403);
     await tx.$executeRaw`UPDATE chatbot_operations SET status='dispatching',approved_by=${v.userId} WHERE org_id=${v.orgId} AND id=${opId}`;
     return op;
   });
@@ -171,18 +175,26 @@ export async function approveOperation(
       status = 'denied';
     else {
       const note = action.tool === 'add_contact_note';
-      // The delegated credential was scoped to this approval. The internal CRM route
-      // checks its own grants using a short-lived identity derived from the verified actor.
-      const authorization = mcpRequest(req) ? 'Bearer ' + app.jwt.sign(
-        { id: v.userId, orgId: v.orgId, role: actor.role, email: actor.email ?? '', typ: 'access' }, { expiresIn: '10s' },
-      ) : req.headers.authorization;
+      const url = note ? '/api/v1/contacts/' + encodeURIComponent(contact) + '/notes' : '/api/v1/appointments';
+      const provenance = req.mcpProvenance;
+      const headers: Record<string, string> = {};
+      if (req.headers.cookie) headers.cookie = req.headers.cookie;
+      if (provenance) {
+        const source = provenance.source === 'stdio' ? 'stdio' : provenance.source === 'worker' ? 'worker' : 'human';
+        const token = issueCredential(restSecrets.key, {
+          id: v.userId, orgId: v.orgId, role: actor.role, email: actor.email ?? '',
+          tv: req.user.tv!, sid: req.user.sid,
+        }, { method: 'POST', url }, source, 'chatbot-approval', {
+          connectionId: provenance.connectionId, generation: provenance.generation,
+        });
+        if (source === 'stdio') headers.authorization = 'McpStdio ' + token;
+        else {
+          headers['x-zalocrm-mcp-credential'] = token;
+          headers['x-zalocrm-mcp-bridge'] = restSecrets.peer;
+        }
+      } else if (req.headers.authorization) headers.authorization = req.headers.authorization;
       const result = await app.inject({
-        method: 'POST',
-        url: note ? '/api/v1/contacts/' + encodeURIComponent(contact) + '/notes' : '/api/v1/appointments',
-        headers: {
-          ...(authorization ? { authorization } : {}),
-          ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
-        },
+        method: 'POST', url, headers,
         payload: note ? { body: action.detail.body } : { ...action.detail, contactId: contact },
       });
       if (result.statusCode >= 200 && result.statusCode < 300) status = 'ok';

@@ -220,6 +220,7 @@ export interface Run {
     approvedBy?: string | null;
   }[];
   operations?: { id: string; tool: string; status: string; detail: unknown }[];
+  mcpApprovals?: { approvalId: string }[];
 }
 export function details(value: unknown): string {
   if (value == null) return '';

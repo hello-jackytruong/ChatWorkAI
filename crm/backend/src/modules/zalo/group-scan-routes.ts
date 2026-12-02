@@ -15,6 +15,8 @@ import { prisma, tenantTransaction } from '../../shared/database/prisma-client.j
 import { resolveAccount, checkAccess, handleError } from './zalo-route-helpers.js';
 import { enqueueGroupScan } from './group-scan-queue.js';
 
+const privateFields = { mcpProvenance: true } as const;
+
 const MAX_GROUPS_PER_SCAN = 5000;
 
 export async function groupScanRoutes(app: FastifyInstance) {
@@ -59,7 +61,7 @@ export async function groupScanRoutes(app: FastifyInstance) {
         if (account.archivedAt) return reply.status(404).send({ error: 'Account archived' });
         if (!(await checkAccess(request, reply, accountId, 'read'))) return;
         const where = { zaloAccountId: accountId, orgId: account.orgId, state: { in: ['queued', 'running'] } };
-        const existing = await prisma.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' } });
+        const existing = await prisma.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' }, omit: privateFields });
         if (existing) return alreadyRunning(existing);
 
         const ids = all
@@ -71,12 +73,13 @@ export async function groupScanRoutes(app: FastifyInstance) {
         if (viaMcp && !(await checkAccess(request, reply, accountId, 'read'))) return;
         const { scan, created } = await tenantTransaction(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'group-scan:' + accountId}))`;
-          const current = await tx.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' } });
+          const current = await tx.groupScan.findFirst({ where, orderBy: { createdAt: 'desc' }, omit: privateFields });
           if (current) return { scan: current, created: false };
           const scan = await tx.groupScan.create({ data: {
             orgId: account.orgId, zaloAccountId: accountId, scope: all ? 'all' : 'selected', groupIds: ids,
             state: 'queued', totalGroups: ids.length, ...(viaMcp && { requestedById: user.id }),
-          } });
+            ...(request.mcpProvenance && { mcpProvenance: { ...request.mcpProvenance } }),
+          }, omit: privateFields });
           return { scan, created: true };
         });
         if (!created) return alreadyRunning(scan);
@@ -101,7 +104,7 @@ export async function groupScanRoutes(app: FastifyInstance) {
         if (!(await checkAccess(request, reply, accountId, 'read'))) return;
 
         const scan = await prisma.groupScan.findFirst({
-          where: { id: scanId, zaloAccountId: accountId, orgId: request.user!.orgId },
+          where: { id: scanId, zaloAccountId: accountId, orgId: request.user!.orgId }, omit: privateFields,
         });
         if (!scan) return reply.status(404).send({ error: 'Scan not found' });
         return { scan };

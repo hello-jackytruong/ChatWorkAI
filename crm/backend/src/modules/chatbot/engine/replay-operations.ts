@@ -5,6 +5,8 @@ import { tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { runSystemQuery, withTenant } from '../../../shared/tenant/tenant-context.js';
 import { logger } from '../../../shared/utils/logger.js';
 import { IDLE_TIMEOUT_MS } from '../../privacy/session-service.js';
+import { authorizeMcpDispatch, type McpProvenance } from '../../mcp-auth/workspace-policy.js';
+import { recordMcpJobOutcome } from '../../mcp-auth/workspace-job-audit.js';
 import { actorViewer, type Viewer } from '../catalog/scope.js';
 import { CatalogError, check, field, found, rows, sql, type Tx } from '../catalog/db.js';
 import { runtimeOn } from '../store.js';
@@ -17,7 +19,7 @@ type Operation = {
   id: string; orgId: string; principalId: string; originId: string; caseId: string | null;
   privacySessionId: string | null; requestHash: string;
   kind: 'replay' | 'case' | 'draft'; revision: 'current' | 'original' | 'draft';
-  draftSnapshot: DraftTrialSnapshot | null;
+  draftSnapshot: DraftTrialSnapshot | null; mcpProvenance: McpProvenance | null;
   status: 'accepted' | 'running' | 'completed' | 'failed'; claim: string | null;
   runId: string | null; result: unknown; errorCode: string | null;
   createdAt: Date; finishedAt: Date | null;
@@ -25,7 +27,7 @@ type Operation = {
 
 const columns = sql`job.id,job.org_id "orgId",job.principal_id "principalId",job.origin_id "originId",job.case_id "caseId",
   job.privacy_session_id "privacySessionId",job.request_hash "requestHash",job.kind,job.revision,job.status,job.claim,
-  to_jsonb(job)->'draft_snapshot' "draftSnapshot",
+  to_jsonb(job)->'draft_snapshot' "draftSnapshot",to_jsonb(job)->'mcp_provenance' "mcpProvenance",
   job.run_id "runId",job.result,job.error_code "errorCode",job.created_at "createdAt",job.finished_at "finishedAt"`;
 const enabled = () => runtimeOn() && isEnabledByDefault(process.env.MCP_CHATBOT_REPLAY_ENABLED);
 const draftEnabled = () => runtimeOn() && isEnabledByDefault(process.env.MCP_CHATBOT_DRAFT_ENABLED) &&
@@ -97,6 +99,7 @@ async function enqueue(request: FastifyRequest, v: Viewer, originId: string, cas
   const requestHash = digest(JSON.stringify([originId, caseId, revision, ...(draft.coordinates ?? [])]));
   const idempotencyKey = digest(key);
   const privacySessionId = await sessionIdForRequest(request, v);
+  const provenance = request.mcpProvenance ? JSON.stringify(request.mcpProvenance) : null;
   const operation = await tenantTransaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${queueLock(v.orgId)},0))`;
     const [previous] = await rows<Operation>(sql`
@@ -114,13 +117,13 @@ async function enqueue(request: FastifyRequest, v: Viewer, originId: string, cas
     const snapshot = await draft.capture?.(tx);
     const [created] = await rows<Operation>(snapshot ? sql`
       INSERT INTO chatbot_replay_operations AS job(id,org_id,principal_id,origin_id,privacy_session_id,kind,
-        idempotency_key,request_hash,revision,draft_snapshot)
+        idempotency_key,request_hash,revision,draft_snapshot,mcp_provenance)
       VALUES(${randomUUID()},${v.orgId},${v.userId},${originId},${privacySessionId},'draft',
-        ${idempotencyKey},${requestHash},'draft',${JSON.stringify(snapshot)}::jsonb) RETURNING ${columns}` : sql`
+        ${idempotencyKey},${requestHash},'draft',${JSON.stringify(snapshot)}::jsonb,${provenance}::jsonb) RETURNING ${columns}` : sql`
       INSERT INTO chatbot_replay_operations AS job(id,org_id,principal_id,origin_id,case_id,privacy_session_id,kind,
-        idempotency_key,request_hash,revision)
+        idempotency_key,request_hash,revision,mcp_provenance)
       VALUES(${randomUUID()},${v.orgId},${v.userId},${originId},${caseId},${privacySessionId},${kind},
-        ${idempotencyKey},${requestHash},${revision}) RETURNING ${columns}`, tx);
+        ${idempotencyKey},${requestHash},${revision},${provenance}::jsonb) RETURNING ${columns}`, tx);
     return created;
   });
   if (operation.runId) await authorizedRun(v, operation.runId, operation.kind === 'draft');
@@ -152,7 +155,15 @@ function claim(orgId: string) {
       )
       UPDATE chatbot_replay_operations job SET status='running',claim=${randomUUID()},lease_until=now()+interval '8 minutes'
         FROM eligible WHERE job.id=eligible.id RETURNING ${columns}`, tx);
-    return job;
+    if (job?.mcpProvenance) {
+      const denied = await authorizeMcpDispatch(job.mcpProvenance);
+      if (denied) {
+        await tx.$executeRaw`UPDATE chatbot_replay_operations SET status='failed',error_code=${denied},
+          finished_at=now(),claim=NULL,lease_until=NULL WHERE org_id=${orgId} AND id=${job.id} AND claim=${job.claim}`;
+        return { job, denial: denied };
+      }
+    }
+    return job ? { job, denial: null } : null;
   });
 }
 
@@ -180,8 +191,13 @@ function errorCode(error: unknown) {
 export function processReplayOperation(orgId: string) {
   return withTenant(orgId, async () => {
     if (!await hasReplaySchema()) return false;
-    const job = await claim(orgId);
-    if (!job) return false;
+    const claimed = await claim(orgId);
+    if (!claimed) return false;
+    const { job, denial } = claimed;
+    if (denial) {
+      await recordMcpJobOutcome(job.mcpProvenance, job.id, 'chatbot_replay_job', 'denied', denial);
+      return true;
+    }
     const resolveViewer = async () => {
       const [session] = job.privacySessionId ? await rows<{ id: string }>(sql`
         SELECT id FROM user_privacy_sessions WHERE id=${job.privacySessionId} AND user_id=${job.principalId}
@@ -227,10 +243,12 @@ export function processReplayOperation(orgId: string) {
       failure = errorCode(error);
     }
     if (failure && job.caseId) result = { status: 'unverified', reason: failure };
-    await rows(sql`UPDATE chatbot_replay_operations SET status=${failure ? 'failed' : 'completed'},
+    const finalized = await rows(sql`UPDATE chatbot_replay_operations SET status=${failure ? 'failed' : 'completed'},
       run_id=${runId},result=${result === null ? null : JSON.stringify(result)}::jsonb,error_code=${failure},
       finished_at=now(),claim=NULL,lease_until=NULL
       WHERE org_id=${orgId} AND id=${job.id} AND claim=${job.claim} RETURNING id`);
+    if (finalized.length) await recordMcpJobOutcome(job.mcpProvenance, job.id, 'chatbot_replay_job',
+      failure ? 'failed' : 'success');
     return true;
   });
 }

@@ -2,32 +2,130 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createClient, mcpScopes, type McpScope } from './client.ts';
+import { createClient, createToolAttempt, CrmAuthorizationDenied, mcpScopes, mcpToolAttempt, toolAuditResult,
+  type CrmOperation, type McpScope, type McpToolAttempt } from './client.ts';
 import {chatbotServer,type ChatbotGrant} from './chatbot.ts';
 import { createMcpServer } from './server.ts';
 
-export type Operation = { method: string; url: string };
+export type Operation = CrmOperation;
 export type ExchangeResult = {
   scopes: string[];
   userId?: string;
   orgId?: string;
-  actor?: 'human' | 'worker';
+  actor?: 'human' | 'worker' | 'pat';
   clientId?: string;
+  connectionId?: string;
   crmToken?: string;
+  operation?: string;
+  denied?: string;
   chatbot?:boolean;
+  allowedTools?: string[];
+};
+type AuditResult = ReturnType<typeof toolAuditResult>;
+type WorkspaceAudit = Partial<Pick<AuditResult, 'operation' | 'reason'>> & {
+  orgId: string;
+  actorId?: string;
+  clientId?: string;
+  connectionId?: string;
+  tool?: string;
+  source: 'oauth' | 'worker' | 'pat';
+  traceId: string;
+  phase?: 'finish';
+  outcome: AuditResult['outcome'] | 'running';
+  durationMs?: number;
+  details?: Partial<AuditResult['details']> & { assistantRunId?: string };
 };
 type Options = {
   resource: string;
-  issuer: string;
+  issuer?: string;
   crmUrl: string;
   exchange: (token: string, operation?: Operation) => Promise<ExchangeResult | null>;
   uploadRoot?: string;
   bridgeSecret: string;
   chatbotGrant?:(secret:string,auth:ExchangeResult)=>Promise<ChatbotGrant|null>;
-  audit?: (event: Omit<ExchangeResult, 'scopes' | 'crmToken'> & { tool: string; outcome: string }) => void;
+  audit?: (event: Pick<ExchangeResult, 'actor' | 'userId' | 'orgId' | 'clientId' | 'connectionId'> & {
+    tool: string; outcome: string; traceId: string;
+  }) => void;
+  workspaceAudit?: (event: WorkspaceAudit) => Promise<unknown>;
   allowedHosts?: string[];
   allowedOrigins?: string[];
+  approvalStatus?: boolean;
 };
+
+function toolCall(message: unknown): { id: string | number; name?: string } | undefined {
+  if (!message || typeof message !== 'object') return;
+  const rpc = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: { name?: unknown } };
+  if (rpc.jsonrpc !== '2.0' || rpc.method !== 'tools/call' || (typeof rpc.id !== 'string' && typeof rpc.id !== 'number')) return;
+  return { id: rpc.id, name: typeof rpc.params?.name === 'string' ? rpc.params.name : undefined };
+}
+
+function auditWriter(options: Options, auth: ExchangeResult, assistantRunId?: string) {
+  async function write(attempt: McpToolAttempt, event: Pick<WorkspaceAudit, 'outcome' | 'reason' | 'operation' | 'phase' | 'details' | 'durationMs'>) {
+    if (!auth.orgId || !options.workspaceAudit) return;
+    const source = auth.actor === 'pat' ? 'pat' : auth.actor === 'worker' ? 'worker' : 'oauth';
+    await options.workspaceAudit({ orgId: auth.orgId, actorId: auth.userId, source,
+      clientId: auth.clientId, connectionId: auth.connectionId, tool: attempt.tool, traceId: attempt.traceId,
+      ...event, details: { ...event.details, assistantRunId } });
+  }
+
+  function infrastructure(attempt: McpToolAttempt, outcome: string) {
+    options.audit?.({ tool: attempt.tool ?? 'unknown_tool', outcome, actor: auth.actor,
+      userId: auth.userId, orgId: auth.orgId, clientId: auth.clientId, connectionId: auth.connectionId, traceId: attempt.traceId });
+  }
+
+  return { write, infrastructure };
+}
+
+function instrumentToolCalls(transport: StreamableHTTPServerTransport, audit: ReturnType<typeof auditWriter>,
+  knownTool: (name: string) => boolean, requestOpen: () => boolean, restricted: boolean) {
+  const receive = transport.onmessage;
+  const send = transport.send.bind(transport);
+  const pending = new Map<string | number, { attempt: McpToolAttempt; startedAt: number }>();
+  transport.onmessage = (message, extra) => {
+    const call = toolCall(message);
+    if (!call) return receive?.(message, extra);
+    const attempt = createToolAttempt(call.name && knownTool(call.name) ? call.name : undefined);
+    const startedAt = performance.now();
+    void audit.write(attempt, { outcome: 'running' }).then(async () => {
+      if (!requestOpen()) {
+        await audit.write(attempt, { outcome: 'failed', phase: 'finish', reason: 'client_disconnected',
+          durationMs: Math.round(performance.now() - startedAt) });
+        return;
+      }
+      if (restricted && call.name && !attempt.tool) attempt.result = { outcome: 'denied', reason: 'run_grant_denied' };
+      pending.set(call.id, { attempt, startedAt });
+      mcpToolAttempt.run(attempt, () => receive?.(message, extra));
+    }, async () => {
+      audit.infrastructure(attempt, 'audit_start_unavailable');
+      await send({ jsonrpc: '2.0', id: call.id, error: {
+        code: -32603, message: 'MCP audit is unavailable.', data: { traceId: attempt.traceId },
+      } });
+    }).catch(() => audit.infrastructure(attempt, 'unknown'));
+  };
+  transport.send = async (message, options) => {
+    if (('result' in message || 'error' in message) && 'id' in message && message.id != null) {
+      const entry = pending.get(message.id);
+      if (entry) {
+        pending.delete(message.id);
+        const { attempt, startedAt } = entry;
+        const isError = 'error' in message || ('result' in message && message.result.isError === true);
+        const result = toolAuditResult(attempt, isError);
+        try {
+          await audit.write(attempt, { ...result, phase: 'finish', durationMs: Math.round(performance.now() - startedAt) });
+        } catch {
+          audit.infrastructure(attempt, 'audit_finish_unavailable');
+        }
+        audit.infrastructure(attempt, result.outcome === 'success' ? 'ok' : result.outcome === 'failed' ? 'error' : result.outcome);
+        if ('result' in message) {
+          message.result._meta = { ...message.result._meta, 'zalocrm/traceId': attempt.traceId };
+        } else if ('error' in message && message.error.data === undefined) {
+          message.error.data = { traceId: attempt.traceId };
+        }
+      }
+    }
+    await send(message, options);
+  };
+}
 
 function respond(res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
@@ -81,7 +179,7 @@ export function createMcpHttpHandler(options: Options) {
     if (path !== resource.pathname && !isMetadata) return respond(res, 404, { error: 'not_found' });
     if (req.headers.origin) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
-      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate');
+      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate, X-ZaloCRM-Trace-Id');
       res.setHeader('Vary', 'Origin');
       if (req.method === 'OPTIONS') {
         res.writeHead(204, {
@@ -94,7 +192,7 @@ export function createMcpHttpHandler(options: Options) {
     if (req.method === 'GET' && isMetadata) {
       return respond(res, 200, {
         resource: resource.href,
-        authorization_servers: [options.issuer],
+        ...(options.issuer && { authorization_servers: [options.issuer] }),
         scopes_supported: mcpScopes,
         bearer_methods_supported: ['header'],
       });
@@ -107,41 +205,77 @@ export function createMcpHttpHandler(options: Options) {
     if (!auth) return respond(res, 401, { error: 'invalid_token' }, { 'WWW-Authenticate': readChallenge + ', error="invalid_token"' });
     const header=req.headers['x-zalocrm-run-grant'];
     const restricted=auth.chatbot || header!==undefined;
-    const grant=restricted && auth.chatbot && typeof header==='string' ? await options.chatbotGrant?.(header,auth) : null;
-    if(restricted && !grant) return respond(res,403,{error:'run_grant_denied'});
-    const crm = createClient(options.crmUrl, async (operation) => {
+    const grant=!auth.denied && restricted && auth.chatbot && typeof header==='string' ? await options.chatbotGrant?.(header,auth) : null;
+    const audit = auditWriter(options, auth, grant?.assistantRunId);
+    const crm = createClient(options.crmUrl, async (operation, recordOperation) => {
       const delegated = await options.exchange(token, operation);
-      if (!delegated?.crmToken || delegated.userId !== auth.userId || delegated.orgId !== auth.orgId ||
+      recordOperation(delegated?.operation);
+      if (delegated?.denied || !delegated?.crmToken || delegated.userId !== auth.userId || delegated.orgId !== auth.orgId ||
         auth.scopes.some((scope) => !delegated.scopes.includes(scope))) {
-        throw new Error('CRM authorization changed. Reconnect your ZaloCRM account.');
+        throw new CrmAuthorizationDenied('CRM authorization changed. Reconnect your ZaloCRM account.');
       }
       return { 'X-ZaloCRM-MCP-Credential': delegated.crmToken, 'X-ZaloCRM-MCP-Bridge': options.bridgeSecret };
     });
     const toolScopes = new Map<string, McpScope>();
     const scopes = new Set(auth.scopes);
-    const audit = options.audit && ((tool: string, outcome: string) => options.audit?.({
-      tool, outcome, actor: auth.actor, userId: auth.userId, orgId: auth.orgId, clientId: auth.clientId,
-    }));
     const server = grant ? chatbotServer(grant,crm) : createMcpServer(crm, {
-      scopes, toolScopes, audit, resourceMetadata,
-      uploadDirectory: await privateUploadDirectory(options.uploadRoot, auth.userId),
-    });
+      scopes, toolScopes, resourceMetadata,
+      allowedTools: auth.allowedTools && new Set(auth.allowedTools), oauth: auth.actor !== 'pat',
+      uploadDirectory: auth.denied ? undefined : await privateUploadDirectory(options.uploadRoot, auth.userId),
+    }, options.approvalStatus);
     res.once('close', () => { void server.close().catch(() => {}); });
+    const knownTool = (name: string) => grant ? grant.tools.includes(name) : toolScopes.has(name);
+    const recordDenied = async (call: { name?: string }, reason: string) => {
+      const attempt = createToolAttempt(call.name && knownTool(call.name) ? call.name : undefined);
+      try {
+        await audit.write(attempt, { outcome: 'denied', reason });
+      } catch {
+        audit.infrastructure(attempt, 'audit_denied_unavailable');
+      }
+      audit.infrastructure(attempt, 'denied');
+      return attempt.traceId;
+    };
     let body: unknown;
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() === 'application/json') {
       const parsed = await readJson(req, res);
       if (!parsed) return;
       body = parsed.value;
+    }
+    const messages = Array.isArray(body) ? body : [body];
+    const calls = messages.map(toolCall).filter(call => call !== undefined);
+    const denyCalls = async (reason: string) => {
+      for (const call of calls) {
+        const traceId = await recordDenied(call, reason);
+        if (calls.length === 1) res.setHeader('X-ZaloCRM-Trace-Id', traceId);
+      }
+    };
+    if (auth.denied || (restricted && !grant)) {
+      await denyCalls(auth.denied ?? 'run_grant_denied');
+      if (auth.denied) {
+        const code = auth.denied === 'workspace_paused' ? 'MCP_WORKSPACE_PAUSED'
+          : auth.denied === 'connection_revoked' ? 'MCP_CONNECTION_REVOKED' : 'MCP_ACCESS_DENIED';
+        return respond(res, 403, { error: auth.denied, code });
+      }
+      return respond(res, 403, { error: 'run_grant_denied' });
+    }
+    if (calls.length) {
+      const requestIds = new Set<unknown>();
+      for (const message of messages) {
+        if (!message || typeof message !== 'object' || !('id' in message)) continue;
+        if (requestIds.has(message.id)) return respond(res, 400, { error: 'duplicate_request_id' });
+        requestIds.add(message.id);
+      }
+      if (auth.allowedTools && calls.some(call => !call.name || !auth.allowedTools!.includes(call.name))) {
+        await denyCalls('tool_not_allowed');
+        return respond(res, 403, { error: 'tool_not_allowed', code: 'MCP_TOOL_NOT_ALLOWED' });
+      }
       const missing = new Set<McpScope>();
-      for (const rpc of Array.isArray(body) ? body : [body]) {
-        const name = rpc?.method === 'tools/call' ? rpc.params?.name : undefined;
-        const scope = typeof name === 'string' ? toolScopes.get(name) : undefined;
-        if (scope && !scopes.has(scope)) {
-          audit?.(name, 'denied');
-          missing.add(scope);
-        }
+      for (const call of calls) {
+        const scope = call.name && toolScopes.get(call.name);
+        if (scope && !scopes.has(scope)) missing.add(scope);
       }
       if (missing.size) {
+        await denyCalls('insufficient_scope');
         const needed = mcpScopes.filter((scope) => scopes.has(scope) || missing.has(scope)).join(' ');
         const authError = challenge + `, error="insufficient_scope", scope="${needed}"`;
         return respond(res, 403, { error: 'insufficient_scope', scope: needed }, { 'WWW-Authenticate': authError });
@@ -149,6 +283,7 @@ export function createMcpHttpHandler(options: Options) {
     }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
+    instrumentToolCalls(transport, audit, knownTool, () => !res.destroyed && !res.writableEnded, !!grant);
     await transport.handleRequest(req, res, body);
   }
   return (req: IncomingMessage, res: ServerResponse) => {

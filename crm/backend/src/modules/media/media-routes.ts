@@ -14,6 +14,7 @@ import type { Server } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { trashEmptyBatch } from '../mcp-auth/approval-operation-policy.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { buildPrivacyContext, canSeeConversationContent, type PrivacyContext } from '../privacy/redact.js';
@@ -53,9 +54,8 @@ const FILE_MAX = 1024 * 1024 * 1024;
 const INLINE_DOWNLOAD_MAX = 512 * 1024;
 
 // GĐ13a Thùng rác Media (2026-06-12): giữ trong thùng rác 30 ngày rồi cron tự dọn (xóa hàng DB,
-// KHÔNG đụng byte MinIO). TRASH_EMPTY_BATCH: dọn-sạch-thủ-công xóa tối đa N/lần tránh khóa DB lâu.
+// KHÔNG đụng byte MinIO).
 export const TRASH_RETENTION_DAYS = 30;
-const TRASH_EMPTY_BATCH = 500;
 
 function classify(mime: string): MediaKind | null {
   if (ALLOWED_IMAGE.includes(mime)) return 'image';
@@ -1235,6 +1235,15 @@ export async function mediaRoutes(app: FastifyInstance) {
     async (request: FastifyRequest) => {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
+      if (request.mcpApprovalBeforeEffect) {
+        let deleted = 0;
+        await request.mcpApprovalBeforeEffect(undefined, async (tx, targetIds) => {
+          const result = await tx.mediaAsset.deleteMany({ where: { orgId: user.orgId, id: { in: targetIds }, archivedAt: { not: null } } });
+          deleted = result.count;
+          if (deleted !== targetIds.length) throw new Error('Media trash changed during approved deletion');
+        });
+        return { ok: true, deleted, hasMore: deleted === trashEmptyBatch };
+      }
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       const where: any = {
         orgId: user.orgId, archivedAt: { not: null },
@@ -1242,12 +1251,12 @@ export async function mediaRoutes(app: FastifyInstance) {
       };
       // Lấy id theo cap (deterministic) rồi xóa — tránh deleteMany ôm nghìn hàng 1 phát.
       const victims = await prisma.mediaAsset.findMany({
-        where, select: { id: true }, orderBy: [{ archivedAt: 'asc' }, { id: 'asc' }], take: TRASH_EMPTY_BATCH,
+        where, select: { id: true }, orderBy: [{ archivedAt: 'asc' }, { id: 'asc' }], take: trashEmptyBatch,
       });
       if (victims.length === 0) return { ok: true, deleted: 0, hasMore: false };
       await prisma.mediaAsset.deleteMany({ where: { id: { in: victims.map((v) => v.id) } } });
       logger.info(`[media][audit] empty_trash user=${userId} deleted=${victims.length} (DB only)`);
-      return { ok: true, deleted: victims.length, hasMore: victims.length === TRASH_EMPTY_BATCH };
+      return { ok: true, deleted: victims.length, hasMore: victims.length === trashEmptyBatch };
     },
   );
 

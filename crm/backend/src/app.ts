@@ -25,7 +25,9 @@ import { fileURLToPath } from 'node:url';
 
 import { Prisma } from '@prisma/client';
 import { config } from './config/index.js';
-import { isEnabledByDefault, isMcpOAuthEnabled } from './config/features.js';
+import { isEnabledByDefault } from './config/features.js';
+import { mountStdioMcpAudit } from './modules/mcp-auth/workspace-stdio-audit.js';
+import { mountWorkspaceMcpAuditRetention } from './modules/mcp-auth/workspace-audit.js';
 import { checkDatabaseConnection, prisma } from './shared/database/prisma-client.js';
 import { runSystemQuery, withTenant } from './shared/tenant/tenant-context.js';
 import { logger } from './shared/utils/logger.js';
@@ -143,6 +145,8 @@ async function bootstrap() {
   // cùng lúc chạm trần ngay → 429 hàng loạt + chat lag. Bật để đọc X-Forwarded-For
   // (IP thật) làm fallback khi request không có token.
   const app = Fastify({ logger: false, trustProxy: true });
+  mountStdioMcpAudit(app);
+  mountWorkspaceMcpAuditRetention(app);
 
   // ── Plugins ──────────────────────────────────────────────────────────────
 
@@ -386,11 +390,9 @@ async function bootstrap() {
   // ── Start ─────────────────────────────────────────────────────────────────
 
   try {
-    const { mountMcpStdioAuthorization, registerMcpAuth } = await import('./modules/mcp-auth/routes.js');
+    const { mountMcpStdioAuthorization, registerMcpWorkspaceRuntime } = await import('./modules/mcp-auth/routes.js');
     if (isEnabledByDefault(process.env.MCP_STDIO_ENABLED)) mountMcpStdioAuthorization(app);
-    if (isMcpOAuthEnabled()) {
-      await registerMcpAuth(app);
-    }
+    await registerMcpWorkspaceRuntime(app);
     await app.listen({ port: config.port, host: config.host });
     logger.info(`Zalo CRM running on http://${config.host}:${config.port}`);
     logger.info(`Environment: ${config.nodeEnv}`);

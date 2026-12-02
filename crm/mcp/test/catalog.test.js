@@ -19,7 +19,7 @@ async function connect(t, server) {
   return client;
 }
 
-test('preserves the 65 established HTTP tool descriptors', async (t) => {
+test('preserves the 65 established HTTP tool contracts with optional approval keys on sends', async (t) => {
   const client = await connect(t, createMcpServer(async () => ({}), {
     scopes: new Set(['crm:read', 'crm:write', 'group:admin']),
     toolScopes: new Map(),
@@ -29,6 +29,23 @@ test('preserves the 65 established HTTP tool descriptors', async (t) => {
   const { tools } = await client.listTools();
   const baseline = tools.filter(tool => existingTools.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name));
   assert.equal(baseline.length, 65);
+  const previousSendDescriptions = {
+    send_attachments: 'Send local images, video or documents. Group caption mentions require one JPEG, PNG or WebP image.',
+    send_contact_card: 'Send a contact card using the contact’s Zalo UID.',
+    send_link: 'Send an HTTP(S) link as a Zalo message.',
+    send_message: 'Send text or reply to a message. Use a unique echoId per intended message and reuse it when checking a retry.',
+    send_sticker: 'Send a Zalo sticker using its sticker ID.',
+  };
+  for (const tool of baseline) {
+    if (!Object.hasOwn(previousSendDescriptions, tool.name)) continue;
+    assert.match(tool.description, /^Request CRM approval/);
+    if (tool.name !== 'send_message') {
+      assert.equal(tool.inputSchema.properties.idempotencyKey?.type, 'string');
+      assert.ok(!tool.inputSchema.required?.includes('idempotencyKey'));
+      delete tool.inputSchema.properties.idempotencyKey;
+    }
+    tool.description = previousSendDescriptions[tool.name];
+  }
   assert.equal(createHash('sha256').update(JSON.stringify(baseline)).digest('hex'),
     '75e49c878119b655d4b351accc6b5a1840cd26d1fe2b62ec5b882bbbe3328836');
 });

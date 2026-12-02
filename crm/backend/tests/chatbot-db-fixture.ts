@@ -6,13 +6,19 @@ import pg from 'pg';
 const run = promisify(execFile);
 
 /** A private Unix socket isolates each suite, including concurrent processes using the same port. */
-export async function createChatbotDb() {
+export async function createChatbotDb(initialMigrationConfig?: string) {
   const dir = await mkdtemp('/tmp/zcrm-chatbot-test-');
   const data = join(dir, 'data');
   const url = `postgresql://postgres@localhost:55684/postgres?host=${encodeURIComponent(dir)}`;
   const options = `-k ${dir} -p 55684 -c listen_addresses='' -c unix_socket_permissions=0700 -c timezone=UTC`;
   let started = false;
   let pool: pg.Pool | undefined;
+  async function migrate(config?: string) {
+    await run('npm', ['exec', '--offline', '--', 'prisma', 'migrate', 'deploy', ...(config ? ['--config', config] : [])], {
+      env: { ...process.env, DATABASE_URL: url, MIGRATION_DATABASE_URL: url, DOTENV_CONFIG_PATH: '/dev/null' },
+      timeout: 180_000,
+    });
+  }
   async function close() {
     try {
       await pool?.end();
@@ -25,10 +31,7 @@ export async function createChatbotDb() {
     await run('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8']);
     await run('pg_ctl', ['-D', data, '-l', join(dir, 'pg.log'), '-o', options, '-w', 'start']);
     started = true;
-    await run('npm', ['exec', '--offline', '--', 'prisma', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, MIGRATION_DATABASE_URL: url, DOTENV_CONFIG_PATH: '/dev/null' },
-      timeout: 180_000,
-    });
+    await migrate(initialMigrationConfig);
     pool = new pg.Pool({ connectionString: url });
     async function restart() {
       await pool!.end();
@@ -53,6 +56,7 @@ export async function createChatbotDb() {
         return pool!;
       },
       restart,
+      migrate,
       close,
     };
   } catch (err) {

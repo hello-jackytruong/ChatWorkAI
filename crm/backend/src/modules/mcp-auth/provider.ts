@@ -6,8 +6,9 @@ import { matchesSecret } from './credential.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { escapeHtml, html, interactionForm } from './interaction-page.js';
 import { logger } from '../../shared/utils/logger.js';
-import { redisAdapter } from './redis-adapter.js';
+import { redisAdapter, redisOAuthInventory } from './redis-adapter.js';
 import type { JwtPayload } from '../auth/auth-service.js';
+import type { OAuthConnectionLifecycle, OAuthConnectionSource, OAuthGrantObservation } from './workspace-connections.js';
 
 export const scopes = ['crm:read', 'crm:write', 'group:admin', 'crm:admin'] as const;
 export type McpScope = typeof scopes[number];
@@ -29,6 +30,7 @@ type Options = IdentityServices & {
   cookieKey: string;
   jwks: NonNullable<Configuration['jwks']>;
   prefix?: string;
+  connections?: OAuthConnectionLifecycle;
 };
 
 async function formBody(req: IncomingMessage) {
@@ -43,8 +45,12 @@ async function formBody(req: IncomingMessage) {
   return new URLSearchParams(Buffer.concat(chunks).toString());
 }
 
+function tokenExpiry(grant: { exp?: number }, token: { exp?: number }) {
+  return grant.exp && token.exp ? new Date(Math.min(grant.exp, token.exp) * 1000) : null;
+}
+
 export function createOAuthProvider(options: Options) {
-  const { issuer, resource, redis } = options;
+  const { issuer, resource, redis, connections } = options;
   const issuerUrl = new URL(issuer);
   const secure = issuerUrl.protocol === 'https:';
   const prefix = options.prefix ?? 'mcp-oauth:' + createHash('sha256').update(issuer).digest('hex') + ':';
@@ -55,16 +61,42 @@ export function createOAuthProvider(options: Options) {
   const registered = new Map(clients.map((client) => [client.client_id, client]));
   const cimd = new Map(options.cimdClients?.map((client) => [client.clientId, client]));
   const fetchDocument = options.fetch ?? globalThis.fetch;
+  const inventory = redisOAuthInventory(redis, prefix);
 
-  async function currentHuman(accountId: string) {
-    const [id, orgId, version] = accountId.split(':');
-    if (!id || !orgId || !/^\d+$/.test(version ?? '')) return null;
-    const identity = await options.findIdentity(id);
-    return identity && identity.orgId === orgId && identity.tv === Number(version) ? identity : null;
+  async function currentHuman(accountId: string, findIdentity = options.findIdentity) {
+    const [id, orgId, version, extra] = accountId.split(':');
+    if (!id || !orgId || extra !== undefined || !/^\d+$/.test(version ?? '')) return null;
+    const identity = await findIdentity(id);
+    return identity?.id === id && identity.orgId === orgId && identity.tv === Number(version) ? identity : null;
   }
 
-  const provider = new Provider(issuer, {
-    adapter: redisAdapter(redis, prefix),
+  function interactiveClient(clientId: string) {
+    return !workers.has(clientId) && (registered.get(clientId)?.grant_types?.includes('authorization_code') || cimd.has(clientId));
+  }
+
+  const provider: Provider = new Provider(issuer, {
+    adapter: redisAdapter(redis, prefix, connections && {
+      isRevoked: (grantId) => connections.isRevoked(issuer, grantId),
+      async revokeGrant(grantId) {
+        // The provider reaches this boundary for native full-grant revocation,
+        // including session-bound logout. Access-only revocation retains the grant.
+        const grant = await provider.Grant.find(grantId);
+        const observation = grant && await grantObservation(grantId, grant, 'backfill', null);
+        await connections.revokeGrant(issuer, grantId, observation ?? undefined);
+      },
+      async savedToken(model, payload) {
+        const { grantId, aud, accountId, clientId } = payload;
+        if (!grantId || !accountId || !clientId) return false;
+        if (model === 'AccessToken' && aud !== resource) return !await connections.isRevoked(issuer, grantId);
+        const grant = await provider.Grant.find(grantId);
+        if (!grant || grant.accountId !== accountId || grant.clientId !== clientId) return false;
+        const observation = await grantObservation(grantId, grant, 'issued', tokenExpiry(grant, payload));
+        if (!observation) return false;
+        const tokenScopes = new Set(payload.scope?.split(' '));
+        if (!observation.scopes.some((scope) => tokenScopes.has(scope))) return !await connections.isRevoked(issuer, grantId);
+        return !!await connections.observe(observation);
+      },
+    }),
     clients,
     jwks: options.jwks,
     // Limit provider egress to the exact metadata and signing key URLs of approved clients.
@@ -150,6 +182,61 @@ export function createOAuthProvider(options: Options) {
       },
     },
   });
+
+  async function grantObservation(
+    grantId: string,
+    grant: InstanceType<typeof provider.Grant>,
+    stage: OAuthGrantObservation['stage'],
+    expiresAt: Date | null,
+    findIdentity?: IdentityServices['findIdentity'],
+  ): Promise<OAuthGrantObservation | null> {
+    const { clientId, accountId } = grant;
+    if (!accountId || !clientId || !interactiveClient(clientId)) return null;
+    const identity = await currentHuman(accountId, findIdentity);
+    if (!identity) return null;
+    const authorizedScopes = new Set(grant.getResourceScope(resource).split(' '));
+    return {
+      issuer, grantId, orgId: identity.orgId, userId: identity.id, clientId,
+      scopes: scopes.filter((scope) => authorizedScopes.has(scope)),
+      stage, status: stage === 'issued' || stage === 'used' ? 'active' : 'consented',
+      expiresAt,
+    };
+  }
+
+  const oauthStore: OAuthConnectionSource = {
+    async inspectGrant(grantId, findIdentity) {
+      const grant = await provider.Grant.find(grantId);
+      if (!grant) return { status: 'unknown' };
+      const observation = await grantObservation(grantId, grant, 'backfill', grant.exp ? new Date(grant.exp * 1000) : null, findIdentity);
+      if (!observation) return { status: 'access_lost' };
+      const inventoryPage = await inventory.tokenIds(grantId);
+      let expiry = 0;
+      for (const { type, id } of inventoryPage.tokens) {
+        const token = type === 'access' ? await provider.AccessToken.find(id) : await provider.RefreshToken.find(id);
+        if (!token?.isValid || token.isSenderConstrained() || token.grantId !== grantId ||
+          token.accountId !== grant.accountId || token.clientId !== grant.clientId) continue;
+        if (type === 'access' && (!('aud' in token) || token.aud !== resource)) continue;
+        if ('resource' in token && token.resource && ![token.resource].flat().includes(resource)) continue;
+        if (!observation.scopes.some((scope) => token.scopes.has(scope))) continue;
+        expiry = Math.max(expiry, tokenExpiry(grant, token)?.getTime() ?? 0);
+        if (grant.exp && expiry === grant.exp * 1000) break;
+      }
+      if (!expiry && !inventoryPage.complete) return { status: 'unknown' };
+      if (!expiry) return { status: 'consented', observation };
+      return { status: 'active', observation: { ...observation, status: 'active', expiresAt: new Date(expiry) } };
+    },
+    revokeGrant: inventory.revokeGrant,
+  };
+
+  async function reconcileConnections(cursor = '0') {
+    if (!connections) return '0';
+    const { nextCursor, ids } = await inventory.scanGrants(cursor);
+    for (const grantId of ids) {
+      const { observation } = await oauthStore.inspectGrant(grantId);
+      if (observation) await connections.observe(observation);
+    }
+    return nextCursor;
+  }
   provider.proxy = secure;
   provider.use(async (ctx, next) => {
     if (ctx.method === 'GET' && ctx.path === provider.pathFor('authorization')) {
@@ -216,10 +303,16 @@ export function createOAuthProvider(options: Options) {
       return finish({ login: { accountId: [active.id, active.orgId, active.tv].join(':') } }, false);
     }
     const accountId = detail.session?.accountId;
-    if (prompt !== 'consent' || action !== 'allow' || !accountId || !await currentHuman(accountId)) {
+    const identity = accountId ? await currentHuman(accountId) : null;
+    if (prompt !== 'consent' || action !== 'allow' || !accountId || !identity ||
+      (connections && !await connections.allowConsent(identity))) {
       return html(res, 403, '<h1>Yêu cầu cấp quyền không hợp lệ</h1>');
     }
-    const grant = detail.grantId ? await provider.Grant.find(detail.grantId) : new provider.Grant({ accountId, clientId });
+    const previous = detail.grantId ? await provider.Grant.find(detail.grantId) : undefined;
+    if (detail.grantId && !previous && (!connections || !await connections.isRevoked(issuer, detail.grantId))) {
+      return html(res, 403, '<h1>Quyền không hợp lệ</h1>');
+    }
+    const grant = previous ?? new provider.Grant({ accountId, clientId });
     if (!grant || grant.accountId !== accountId || grant.clientId !== clientId) return html(res, 403, '<h1>Quyền không hợp lệ</h1>');
     const extra = detail.prompt.details as { missingOIDCScope?: string[]; missingOIDCClaims?: string[]; missingResourceScopes?: Record<string, string[]> };
     if (extra.missingOIDCScope?.length) grant.addOIDCScope(extra.missingOIDCScope.join(' '));
@@ -227,6 +320,12 @@ export function createOAuthProvider(options: Options) {
     const missing = extra.missingResourceScopes?.[resource];
     if (missing?.length) grant.addResourceScope(resource, missing.join(' '));
     const grantId = await grant.save();
+    if (connections) {
+      const observation = await grantObservation(grantId, grant, 'consent', grant.exp ? new Date(grant.exp * 1000) : null);
+      if (!observation || !await connections.observe(observation)) {
+        return html(res, 403, '<h1>Yêu cầu cấp quyền không hợp lệ</h1>');
+      }
+    }
     return finish({ consent: { grantId } }, true);
   }
 
@@ -262,11 +361,17 @@ export function createOAuthProvider(options: Options) {
     if (!token || token.isExpired || token.tokenType !== 'Bearer' || token.aud !== resource || !token.clientId || (!registered.has(token.clientId) && !cimd.has(token.clientId))) return null;
     const worker = workers.get(token.clientId);
     let identity;
+    let lineage: Awaited<ReturnType<OAuthConnectionLifecycle['observe']>> = null;
     if (access) {
       if (!access.accountId || !access.grantId || worker) return null;
       const grant = await provider.Grant.find(access.grantId);
       if (!grant || grant.accountId !== access.accountId || grant.clientId !== access.clientId) return null;
       identity = await currentHuman(access.accountId);
+      if (identity && connections && scopes.some((scope) => access.scopes.has(scope))) {
+        const observation = await grantObservation(access.grantId, grant, 'used', tokenExpiry(grant, access));
+        lineage = observation && await connections.observe(observation);
+        if (!lineage) return null;
+      }
     } else {
       if (!worker) return null;
       identity = await options.findIdentity(worker.userId);
@@ -275,8 +380,9 @@ export function createOAuthProvider(options: Options) {
     if (!identity) return null;
     const authorizedScopes = (worker?.scopes ?? scopes).filter((scope) => token.scopes.has(scope));
     if (!authorizedScopes.length) return null;
-    return { identity, scopes: authorizedScopes, clientId: token.clientId, ...(worker?.chatbot ? {chatbot:true} : {}), actor: access ? 'human' as const : 'worker' as const };
+    return { identity, scopes: authorizedScopes, clientId: token.clientId, ...(worker?.chatbot ? {chatbot:true} : {}),
+      ...(lineage ?? {}), actor: access ? 'human' as const : 'worker' as const };
   }
 
-  return { provider, handle, exchange };
+  return { provider, handle, exchange, oauthStore, reconcileConnections };
 }

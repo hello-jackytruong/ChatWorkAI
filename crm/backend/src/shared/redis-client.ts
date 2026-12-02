@@ -8,38 +8,57 @@ import { logger } from './utils/logger.js';
 export type RedisClient = Redis;
 
 let redisInstance: Redis | null = null;
-let initialized = false;
+let pending: Promise<Redis | null> | undefined;
+let retryAt = 0;
+let loggedMissing = false;
 
 export async function getRedis(): Promise<Redis | null> {
-  if (initialized) return redisInstance;
-  initialized = true;
+  if (redisInstance?.status === 'ready') return redisInstance;
+  if (pending) return pending;
+  if (redisInstance?.status === 'end') redisInstance = null;
+  if (redisInstance || Date.now() < retryAt) return null;
 
   const url = process.env.REDIS_URL;
   if (!url) {
-    logger.info('[redis] REDIS_URL not set — using in-memory mode');
+    if (!loggedMissing) logger.info('[redis] REDIS_URL not set — using in-memory mode');
+    loggedMissing = true;
     return null;
   }
 
-  try {
-    redisInstance = new Redis(url, {
-      maxRetriesPerRequest: 3,
-      retryStrategy: (times: number) => Math.min(times * 200, 3000),
-      lazyConnect: true,
-    });
-    await redisInstance.connect();
-    logger.info('[redis] Connected to %s', url.replace(/\/\/.*@/, '//*:*@'));
-    return redisInstance;
-  } catch (err) {
-    logger.warn('[redis] Connection failed, falling back to in-memory: %s', (err as Error).message);
-    redisInstance = null;
-    return null;
-  }
+  const candidate = new Redis(url, {
+    maxRetriesPerRequest: 3,
+    retryStrategy: (times: number) => Math.min(times * 200, 3000),
+    connectTimeout: 1500,
+    lazyConnect: true,
+  });
+  // The startup catch and connection status report availability without exposing a DSN or socket path.
+  candidate.on('error', () => {});
+  pending = (async () => {
+    try {
+      await candidate.connect();
+      redisInstance = candidate;
+      logger.info('[redis] Connected');
+      return candidate;
+    } catch {
+      candidate.disconnect();
+      retryAt = Date.now() + 3000;
+      logger.warn('[redis] Connection unavailable; will attempt to reconnect');
+      return null;
+    } finally {
+      pending = undefined;
+    }
+  })();
+  return pending;
 }
 
 export async function closeRedis(): Promise<void> {
+  await pending;
   if (redisInstance) {
-    await redisInstance.quit();
+    const client = redisInstance;
     redisInstance = null;
+    if (client.status === 'ready') await client.quit();
+    else client.disconnect();
   }
-  initialized = false;
+  retryAt = 0;
+  loggedMissing = false;
 }

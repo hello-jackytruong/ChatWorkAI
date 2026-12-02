@@ -87,6 +87,7 @@ async function digestForOrg(orgId: string, tz: string, stopDays: number): Promis
     const candidates = await prisma.appointment.findMany({
       where: {
         status: { in: ['scheduled', 'overdue'] },
+        zaloRemindersAllowed: true,
         actionPromptCount: { gte: 3 },
         assignedUserId: { not: null },
         OR: [{ managerDigestedAt: null }, { managerDigestedAt: { lt: todayStart } }],

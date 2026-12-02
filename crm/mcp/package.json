@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/index.ts",
     "test": "node --test",
-    "check": "tsc --noEmit --types node --strict --skipLibCheck --module nodenext --allowImportingTsExtensions src/index.ts src/http.ts"
+    "check": "tsc --noEmit --types node --strict --skipLibCheck --module nodenext --allowImportingTsExtensions src/index.ts src/http.ts src/internal.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

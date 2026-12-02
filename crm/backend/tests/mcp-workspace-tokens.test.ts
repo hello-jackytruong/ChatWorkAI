@@ -1,0 +1,289 @@
+import { createHash, randomUUID } from 'node:crypto';
+import jwt from '@fastify/jwt';
+import Fastify, { type InjectOptions } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { signFixtureAccess } from './auth-session-fixture.js';
+import { createChatbotDb } from './chatbot-db-fixture.js';
+
+const base = '/api/v1/settings/mcp';
+const report = { tool: 'get_crm_report', operation: 'GET /api/v1/reports/messages', url: '/api/v1/reports/messages' };
+const input = { label: 'Reports for Codex', scopes: ['crm:read'], toolGroups: ['reports_read'] };
+const day = 86_400_000;
+
+describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token lifecycle on isolated PostgreSQL', () => {
+  let database: Awaited<ReturnType<typeof createChatbotDb>>;
+  let app: ReturnType<typeof Fastify>;
+  let service: typeof import('../src/modules/mcp-auth/workspace-tokens.js');
+  let policy: typeof import('../src/modules/mcp-auth/workspace-policy.js');
+  let prisma: typeof import('../src/shared/database/prisma-client.js').prisma;
+  let ownerJwt: string;
+  let memberJwt: string;
+  let outsiderJwt: string;
+  let enabled = true;
+  let issuanceEnabled = true;
+  const orgId = randomUUID();
+  const outsiderOrg = randomUUID();
+  const owner = randomUUID();
+  const member = randomUUID();
+  const outsider = randomUUID();
+  const memberGroup = randomUUID();
+  const firstNick = randomUUID();
+  const secondNick = randomUUID();
+  const outsiderNick = randomUUID();
+  const workspaceGrants = { mcp: { access: true }, engagement_score: { access: true, view_all: true } };
+
+  beforeAll(async () => {
+    database = await createChatbotDb();
+    vi.stubEnv('DATABASE_URL', database.url);
+    prisma = (await import('../src/shared/database/prisma-client.js')).prisma;
+    service = await import('../src/modules/mcp-auth/workspace-tokens.js');
+    policy = await import('../src/modules/mcp-auth/workspace-policy.js');
+    const routes = await import('../src/modules/mcp-auth/workspace-token-routes.js');
+    await database.pool.query('INSERT INTO organizations(id,name,updated_at) VALUES ($1,$1,now()),($2,$2,now())', [orgId, outsiderOrg]);
+    await database.pool.query('INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES ($1,$2,$1,$3,now())',
+      [memberGroup, orgId, JSON.stringify(workspaceGrants)]);
+    await database.pool.query(`INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,password_changed_at,updated_at)
+      VALUES ($1,$4,'test',$1,'owner',NULL,now(),now()),($2,$4,'test',$2,'member',$6,now(),now()),
+             ($3,$5,'test',$3,'owner',NULL,now(),now())`, [owner, member, outsider, orgId, outsiderOrg, memberGroup]);
+    await database.pool.query(`INSERT INTO zalo_accounts(id,org_id,owner_user_id)
+      VALUES ($1,$4,$6),($2,$4,$6),($3,$5,$7)`,
+      [firstNick, secondNick, outsiderNick, orgId, outsiderOrg, owner, outsider]);
+    app = Fastify();
+    await app.register(jwt, { secret: 'mcp-workspace-token-isolated-test-key' });
+    routes.mountMcpWorkspaceTokens(app, { patEnabled: () => enabled, issuanceEnabled: () => issuanceEnabled });
+    await app.ready();
+    [ownerJwt, memberJwt, outsiderJwt] = await Promise.all([
+      signFixtureAccess(app, database.pool, owner, orgId), signFixtureAccess(app, database.pool, member, orgId),
+      signFixtureAccess(app, database.pool, outsider, outsiderOrg),
+    ]);
+  }, 150000);
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma?.$disconnect();
+    await database?.close();
+    vi.unstubAllEnvs();
+  });
+
+  function request(token: string, path: string, method: InjectOptions['method'] = 'GET', payload?: object) {
+    return app.inject({ url: base + path, method, payload, headers: { authorization: 'Bearer ' + token } });
+  }
+
+  async function create(payload: object = input, token = ownerJwt) {
+    const response = await request(token, '/tokens', 'POST', payload);
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.headers['cache-control']).toBe('no-store');
+    return response.json();
+  }
+
+  it('stores only a verifier, lists with tenant and owner predicates, and rejects PAT management access', async () => {
+    expect((await request(memberJwt, '/tokens', 'POST', input)).json()).toMatchObject({ code: 'RBAC_FORBIDDEN' });
+    const before = Date.now();
+    const { token, secret } = await create();
+    expect(secret).toMatch(/^zcrm_mcp_[0-9a-f]{64}$/);
+    expect(token).toMatchObject({ userId: owner, createdBy: owner, principalType: 'personal', status: 'active', generation: 0 });
+    expect(Date.parse(token.expiresAt)).toBeGreaterThanOrEqual(before + 30 * day);
+    expect(Date.parse(token.expiresAt) - Date.parse(token.issuedAt)).toBe(30 * day);
+    const row = (await database.pool.query('SELECT * FROM mcp_access_tokens WHERE id=$1', [token.id])).rows[0];
+    const hash = createHash('sha256').update(secret).digest('hex');
+    expect(row.key_hash).toBe(hash);
+    expect(row.fingerprint).toBe(hash.slice(0, 16));
+    expect(JSON.stringify(row)).not.toContain(secret);
+    expect(JSON.stringify(token)).not.toContain(hash);
+    expect((await request(secret, '/tokens')).statusCode).toBe(401);
+    expect((await request(memberJwt, '/tokens/' + token.id)).statusCode).toBe(404);
+    expect((await request(memberJwt, '/tokens?scope=workspace')).statusCode).toBe(403);
+    expect((await request(outsiderJwt, '/tokens/' + token.id + '?scope=workspace')).statusCode).toBe(404);
+    expect((await request(outsiderJwt, '/tokens?scope=workspace&cursor=' + token.id)).json()).toEqual({ items: [], nextCursor: null });
+    const second = await create({ ...input, label: 'Second token' });
+    const firstPage = (await request(ownerJwt, '/tokens?limit=1')).json();
+    const followingPage = (await request(ownerJwt, '/tokens?limit=1&cursor=' + firstPage.nextCursor)).json();
+    expect(firstPage.items.map((item: { id: string }) => item.id)).toEqual([second.token.id]);
+    expect(followingPage.items.map((item: { id: string }) => item.id)).toEqual([token.id]);
+    const audits = (await database.pool.query('SELECT * FROM mcp_audit_events WHERE org_id=$1 AND connection_id=$2', [orgId, token.id])).rows;
+    expect(audits).toEqual([expect.objectContaining({ operation: 'token_issue', actor_id: owner, outcome: 'success' })]);
+    expect(JSON.stringify(audits)).not.toContain(secret);
+  });
+
+  it('binds a workflow to its delegate and forbids tool, scope, account and cross-workspace expansion', async () => {
+    for (const payload of [
+      { ...input, userId: outsider }, { ...input, principalType: 'service' },
+      { ...input, scopes: ['crm:read', 'crm:write'] }, { ...input, zaloAccountIds: [firstNick] },
+      { ...input, toolGroups: ['zalo_health'], zaloAccountIds: [outsiderNick] },
+    ]) expect((await request(ownerJwt, '/tokens', 'POST', payload)).statusCode).toBeGreaterThanOrEqual(400);
+
+    const issued = await create({ ...input, userId: member, principalType: 'service' });
+    const verified = await service.authenticateMcpPat(issued.secret);
+    expect(verified).toMatchObject({ identity: { id: member, orgId }, scopes: ['crm:read'], connectionId: issued.token.id, generation: 0 });
+    expect(verified?.tools).toContain(report.tool);
+    expect(verified?.tools).not.toContain('create_saved_report');
+    const dispatch = { orgId, actorId: member, connectionId: issued.token.id, generation: issued.token.generation };
+    expect(await service.validateMcpPatDispatch({ ...dispatch, ...report })).toBe(true);
+    expect(await service.validateMcpPatDispatch({ ...dispatch, operation: 'POST /api/v1/saved-reports', url: '/api/v1/saved-reports', tool: 'create_saved_report' })).toBe(false);
+    expect(await service.validateMcpPatDispatch({ ...dispatch, operation: 'GET /api/v1/contacts/:id', url: '/api/v1/contacts/fixture', tool: 'get_contact' })).toBe(false);
+    expect(await service.validateMcpPatDispatch({ ...dispatch, ...report, orgId: outsiderOrg })).toBe(false);
+    expect(await service.validateMcpPatDispatch({ ...dispatch, ...report, actorId: owner })).toBe(false);
+
+    const scoped = await create({ ...input, toolGroups: ['zalo_health'], zaloAccountIds: [firstNick] });
+    const nickPath = { orgId, actorId: owner, connectionId: scoped.token.id, generation: scoped.token.generation,
+      tool: 'get_zalo_account_health', operation: 'GET /api/v1/zalo-accounts/health/:id' };
+    expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + firstNick })).toBe(true);
+    expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + secondNick })).toBe(false);
+    expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + outsiderNick })).toBe(false);
+    expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + firstNick + '/sdk-limits' })).toBe(false);
+  });
+
+  it('rechecks passwords, account state, current grants and workspace policy at dispatch', async () => {
+    const { token, secret } = await create({ ...input, userId: member });
+    const dispatch = { orgId, actorId: member, connectionId: token.id, generation: token.generation, ...report };
+    const current = await policy.readMcpWorkspacePolicy(orgId);
+    const paused = await policy.updateMcpWorkspacePolicy({ orgId, id: owner }, false, current.version);
+    expect((await request(ownerJwt, '/tokens/' + token.id + '?scope=workspace')).json()).toMatchObject({ status: 'paused' });
+    expect((await request(ownerJwt, '/tokens', 'POST', input)).statusCode).toBe(403);
+    expect(await service.authenticateMcpPat(secret)).toMatchObject({ denied: 'workspace_paused' });
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+    await policy.updateMcpWorkspacePolicy({ orgId, id: owner }, true, paused!.version);
+    await database.pool.query('UPDATE users SET is_active=false WHERE id=$1', [member]);
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+    await database.pool.query('UPDATE users SET is_active=true WHERE id=$1', [member]);
+    await database.pool.query("UPDATE permission_groups SET grants='{}' WHERE id=$1", [memberGroup]);
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+    await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(workspaceGrants)]);
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(true);
+    await database.pool.query('UPDATE users SET jwt_token_version=jwt_token_version+1 WHERE id=$1', [member]);
+    expect(await service.authenticateMcpPat(secret)).toBeNull();
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+    memberJwt = await signFixtureAccess(app, database.pool, member, orgId);
+    expect((await request(memberJwt, '/tokens/' + token.id)).json()).toMatchObject({ status: 'access_lost' });
+    expect((await request(memberJwt, '/tokens/' + token.id + '/revoke', 'POST')).statusCode).toBe(200);
+  });
+
+  it('rotates using generation CAS and revokes idempotently even when issuance is off', async () => {
+    const issued = await create();
+    const path = '/tokens/' + issued.token.id;
+    const actions = await Promise.all([1, 2].map(() => request(ownerJwt, path + '/rotate', 'POST', { expectedGeneration: 0 })));
+    expect(actions.map(action => action.statusCode).sort()).toEqual([200, 409]);
+    const { token, secret } = actions.find(action => action.statusCode === 200)!.json();
+    const dispatch = { orgId, actorId: owner, connectionId: token.id, generation: 0, ...report };
+    expect(token.generation).toBe(1);
+    expect(await service.authenticateMcpPat(issued.secret)).toBeNull();
+    expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+    expect(await service.authenticateMcpPat(secret)).toMatchObject({ generation: 1 });
+    issuanceEnabled = false;
+    expect((await request(ownerJwt, path + '/rotate', 'POST', { expectedGeneration: 1 })).statusCode).toBe(403);
+    expect(await service.authenticateMcpPat(secret)).toMatchObject({ generation: 1 });
+    enabled = false;
+    const revocations = await Promise.all([1, 2].map(() => request(ownerJwt, path + '/revoke', 'POST')));
+    expect(revocations.map(action => action.json().status)).toEqual(['revoked', 'revoked']);
+    expect(new Set(revocations.map(action => action.json().generation))).toEqual(new Set([2]));
+    expect(await service.authenticateMcpPat(secret)).toBeNull();
+    enabled = issuanceEnabled = true;
+  });
+
+  it('previews policy impact and applies shortening and irrevocable invalidation atomically', async () => {
+    const initial = (await request(ownerJwt, '/token-policy')).json();
+    expect(initial).toMatchObject({ maxTokenAgeDays: 30, allowNonExpiringTokens: false });
+    expect((await request(ownerJwt, '/tokens', 'POST', { ...input, expiresAt: null })).statusCode).toBe(400);
+    const permit = (await request(ownerJwt, '/token-policy', 'PATCH', {
+      expectedVersion: initial.version, maxTokenAgeDays: 60, allowNonExpiringTokens: true,
+    })).json();
+    const unlimited = await create({ ...input, expiresAt: null });
+    const fixed = await create({ ...input, expiresAt: new Date(Date.now() + 50 * day).toISOString() });
+    const elapsed = await create();
+    await database.pool.query("UPDATE mcp_access_tokens SET issued_at=now()-interval '20 days' WHERE id=$1", [elapsed.token.id]);
+    const tighten = { expectedVersion: permit.version, maxTokenAgeDays: 10, allowNonExpiringTokens: false };
+    const preview = (await request(ownerJwt, '/token-policy/preview', 'POST', tighten)).json();
+    expect(preview).toMatchObject({ revokedCount: 2 });
+    expect(preview.shortenedCount).toBeGreaterThanOrEqual(1);
+    expect((await request(ownerJwt, '/tokens/' + unlimited.token.id)).json()).toMatchObject({ status: 'active', expiresAt: null });
+    const updated = await request(ownerJwt, '/token-policy', 'PATCH', tighten);
+    expect(updated.statusCode, updated.body).toBe(200);
+    expect(updated.json()).toMatchObject(preview);
+    expect((await request(ownerJwt, '/token-policy', 'PATCH', tighten)).statusCode).toBe(409);
+    for (const issued of [unlimited, elapsed]) {
+      expect(await service.authenticateMcpPat(issued.secret)).toBeNull();
+      expect((await request(ownerJwt, '/tokens/' + issued.token.id)).json()).toMatchObject({ status: 'revoked', revokedReason: 'token_expiry_policy' });
+    }
+    const shortened = (await request(ownerJwt, '/tokens/' + fixed.token.id)).json();
+    expect(Date.parse(shortened.expiresAt) - Date.parse(shortened.issuedAt)).toBe(10 * day);
+    expect((await request(ownerJwt, '/token-policy', 'PATCH', { ...tighten, expectedVersion: updated.json().version, allowNonExpiringTokens: true, maxTokenAgeDays: 60 })).statusCode).toBe(200);
+    expect(await service.authenticateMcpPat(unlimited.secret)).toBeNull();
+    expect((await request(ownerJwt, '/tokens/' + fixed.token.id)).json()).toMatchObject({ expiresAt: shortened.expiresAt });
+    await database.pool.query("UPDATE mcp_access_tokens SET expires_at=date_trunc('milliseconds', now()) WHERE id=$1", [fixed.token.id]);
+    expect(await service.authenticateMcpPat(fixed.secret)).toBeNull();
+    expect((await request(ownerJwt, '/tokens/' + fixed.token.id)).json()).toMatchObject({ status: 'expired' });
+  });
+
+  it('rechecks minting grants under the administration lock and keeps current role and nick authority within the snapshot', async () => {
+    const grantsWithIssuance = { ...workspaceGrants, mcp_token: { create: true, edit: true }, zalo_account: { access: true } };
+    await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(grantsWithIssuance)]);
+    const issued = await create(input, memberJwt);
+    const operation = { orgId, actorId: member, connectionId: issued.token.id, generation: issued.token.generation, ...report };
+    expect(await service.validateMcpPatDispatch(operation)).toBe(true);
+    await database.pool.query("UPDATE users SET role='admin' WHERE id=$1", [member]);
+    expect(await service.validateMcpPatDispatch(operation)).toBe(false);
+    expect(await service.authenticateMcpPat(issued.secret)).toMatchObject({ denied: 'mcp_access_denied' });
+    await database.pool.query("UPDATE users SET role='member' WHERE id=$1", [member]);
+
+    await database.pool.query("INSERT INTO zalo_account_access (id, zalo_account_id, user_id, permission) VALUES ($1,$2,$3,'read')",
+      [randomUUID(), firstNick, member]);
+    const scoped = await create({ ...input, toolGroups: ['zalo_health'], zaloAccountIds: [firstNick] }, memberJwt);
+    const health = { orgId, actorId: member, connectionId: scoped.token.id, generation: scoped.token.generation,
+      tool: 'get_zalo_account_health', operation: 'GET /api/v1/zalo-accounts/health/:id', url: '/api/v1/zalo-accounts/health/' + firstNick };
+    expect(await service.validateMcpPatDispatch(health)).toBe(true);
+    await database.pool.query('DELETE FROM zalo_account_access WHERE zalo_account_id=$1 AND user_id=$2', [firstNick, member]);
+    expect(await service.validateMcpPatDispatch(health)).toBe(false);
+    expect((await request(memberJwt, '/tokens/' + scoped.token.id)).json()).toMatchObject({ status: 'access_lost' });
+
+    const locked = await database.pool.connect();
+    try {
+      await locked.query('BEGIN');
+      await locked.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [orgId]);
+      await locked.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(workspaceGrants)]);
+      const { rows: [connection] } = await locked.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pending = request(memberJwt, '/tokens', 'POST', { ...input, label: 'Waiting on revoked grant' });
+      await vi.waitFor(async () => {
+        const blocked = await database.pool.query(
+          'SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', [connection!.pid]);
+        expect(blocked.rowCount).toBeGreaterThan(0);
+      }, { timeout: 3000 });
+      await locked.query('COMMIT');
+      expect((await pending).json()).toMatchObject({ code: 'RBAC_FORBIDDEN' });
+      expect((await database.pool.query('SELECT id FROM mcp_access_tokens WHERE org_id=$1 AND label=$2',
+        [orgId, 'Waiting on revoked grant'])).rowCount).toBe(0);
+    } finally {
+      await locked.query('ROLLBACK');
+      locked.release();
+    }
+  });
+
+  it('tightens across a multi-page workspace and serializes issuance while leaving another workspace intact', async () => {
+    const outside = await create(input, outsiderJwt);
+    const sample = await create({ ...input, expiresAt: null });
+    const count = 128;
+    await database.pool.query(`INSERT INTO mcp_access_tokens(id,org_id,user_id,created_by,label,key_hash,fingerprint,
+        scopes,tool_groups,tools,operations,zalo_account_ids,principal_type,principal_version,principal_scope_hash,issued_at,updated_at)
+      SELECT gen_random_uuid()::text, org_id,user_id,created_by,label,md5(sequence::text),fingerprint,
+        scopes,tool_groups,tools,operations,zalo_account_ids,principal_type,principal_version,principal_scope_hash,issued_at,now()
+      FROM mcp_access_tokens CROSS JOIN generate_series(1,$2::int) AS sequence WHERE id=$1`, [sample.token.id, count]);
+    const initial = (await request(ownerJwt, '/token-policy')).json();
+    const next = { expectedVersion: initial.version, maxTokenAgeDays: 1, allowNonExpiringTokens: false };
+    const [issue, tightened] = await Promise.all([
+      request(ownerJwt, '/tokens', 'POST', { ...input, expiresAt: new Date(Date.now() + 20 * day).toISOString() }),
+      request(ownerJwt, '/token-policy', 'PATCH', next),
+    ]);
+    expect(tightened.statusCode, tightened.body).toBe(200);
+    expect(tightened.json().revokedCount).toBe(count + 1);
+    expect([201, 400]).toContain(issue.statusCode);
+    if (issue.statusCode === 201) {
+      const result = (await request(ownerJwt, '/tokens/' + issue.json().token.id)).json();
+      expect(Date.parse(result.expiresAt) - Date.parse(result.issuedAt)).toBe(day);
+    }
+    const audits = await database.pool.query(`SELECT count(*)::int AS count FROM mcp_audit_events
+      WHERE org_id=$1 AND operation='token_revoke' AND reason='token_expiry_policy' AND created_at >= $2`,
+      [orgId, sample.token.issuedAt]);
+    expect(audits.rows).toEqual([{ count: count + 1 }]);
+    expect((await request(outsiderJwt, '/tokens/' + outside.token.id)).json()).toMatchObject({ expiresAt: outside.token.expiresAt, status: 'active' });
+    expect(await service.authenticateMcpPat(sample.secret)).toBeNull();
+  });
+});

@@ -31,6 +31,11 @@ export interface RunInput {
   recheck?: () => Promise<boolean>;
   onCompose?: () => void;
   sessionId?: string;
+  workspaceMcp?: {
+    tv: number;
+    sid: string;
+    open(runId: string, toolIds: string[], allowWrites: boolean): ReturnType<typeof import('../../mcp-auth/workspace-internal.js').openWorkspaceMcp>;
+  };
   originId?: string;
   originalThreadId?: string;
   policyContext?: PolicyContext;

@@ -1,9 +1,21 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import type { McpScope } from './provider.js';
 
-type Identity = { id: string; email: string; role: string; orgId: string; tv: number; sid?: string };
-export type Operation = { method: string; url: string };
-type Actor = 'human' | 'worker' | 'stdio';
+export type CredentialIdentity = { id: string; email: string; role: string; orgId: string; tv: number; sid?: string };
+export type Operation = { method: string; url: string; traceId?: string; tool?: string };
+type CredentialMetadata = {
+  connectionId?: string;
+  generation?: number;
+  traceId?: string;
+  toolAttemptId?: string;
+  scope?: McpScope;
+  tool?: string;
+  approvalId?: string;
+  serviceToken?: boolean;
+};
+export const mcpTraceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type CredentialActor = 'human' | 'worker' | 'stdio' | 'pat' | 'internal';
 
 // Credentials only travel from the MCP handler to this process over loopback.
 export const restSecrets = { key: randomBytes(32).toString('hex'), peer: randomBytes(32).toString('hex') };
@@ -17,9 +29,9 @@ export function matchesSecret(actual: unknown, expected: string) {
   return timingSafeEqual(digest(actual), digest(expected));
 }
 
-export function issueCredential(key: string, identity: Identity, operation: Operation, actor: Actor, clientId: string) {
+export function issueCredential(key: string, identity: CredentialIdentity, operation: Operation, actor: CredentialActor, clientId: string, metadata: CredentialMetadata = {}) {
   const { id, orgId, role, email, tv, sid } = identity;
-  return jwt.sign({ id, orgId, role, email, tv, sid, operation, actor, clientId }, key, {
+  return jwt.sign({ id, orgId, role, email, tv, sid, operation: { method: operation.method, url: operation.url }, actor, clientId, ...metadata }, key, {
     algorithm: 'HS256', issuer: purpose, audience: purpose, expiresIn: lifetime, jwtid: randomUUID(),
   });
 }
@@ -39,8 +51,10 @@ export async function verifyCredential(
   }
   if (typeof decoded === 'string' || !decoded.jti || decoded.operation?.method !== operation.method ||
     decoded.operation?.url !== operation.url ||
-    (transport === 'stdio' ? decoded.actor !== 'stdio' || !decoded.sid : !['human', 'worker'].includes(decoded.actor)) ||
+    (transport === 'stdio' ? decoded.actor !== 'stdio' || !decoded.sid : !['human', 'worker', 'pat', 'internal'].includes(decoded.actor)) ||
+    (decoded.actor === 'internal' && !decoded.sid) ||
     !(await consume(decoded.jti))) return null;
-  const { id, email, role, orgId, tv, sid, actor, clientId } = decoded as Identity & { actor: Actor; clientId: string };
-  return { id, email, role, orgId, tv, sid, actor, clientId };
+  const { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, approvalId, serviceToken } =
+    decoded as CredentialIdentity & CredentialMetadata & { actor: CredentialActor; clientId: string };
+  return { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, approvalId, serviceToken };
 }

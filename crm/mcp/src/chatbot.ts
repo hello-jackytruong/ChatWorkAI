@@ -1,9 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { CrmClient } from './client.ts';
+import { executeMcpTool, type CrmClient } from './client.ts';
 
 export type ChatbotGrant = {
   tools: string[];
+  assistantRunId?: string;
   execute: (name: string, args: Record<string, string>, client: CrmClient) => Promise<unknown>;
 };
 
@@ -14,7 +15,7 @@ export function chatbotServer(grant: ChatbotGrant, client: CrmClient) {
     if (!grant.tools.includes(name)) return;
     const input = z.strictObject(schema);
     server.registerTool(name, { inputSchema: input, description: name }, async (args) => {
-      const result = await grant.execute(name, args as Record<string, string>, client);
+      const result = await executeMcpTool(name, () => grant.execute(name, args as Record<string, string>, client), true);
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     });
   };

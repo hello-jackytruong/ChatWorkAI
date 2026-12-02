@@ -13,6 +13,11 @@ export function isEnabledByDefault(value: string | undefined): boolean {
   return !['0', 'false'].includes(value?.trim().toLowerCase() ?? '');
 }
 
+export const isMcpPatEnabled = () => isEnabledByDefault(process.env.MCP_PAT_ENABLED);
+export const isMcpPatIssuanceEnabled = () => isMcpPatEnabled() && isEnabledByDefault(process.env.MCP_PAT_ISSUE_ENABLED);
+export const isMcpInternalEnabled = () => isEnabledByDefault(process.env.MCP_INTERNAL_ENABLED);
+export const isMcpApprovalsEnabled = () => isEnabledByDefault(process.env.MCP_APPROVALS_ENABLED);
+
 export function isChatbotEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return isEnabledByDefault(env.CHATBOT_ENABLED);
 }

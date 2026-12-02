@@ -116,3 +116,149 @@ test('HTTP negotiates MCP and checks the identity and scope on every request', a
   assert.equal(blockedUpload.isError, true);
   assert.equal(calls.length, 3);
 });
+
+test('HTTP audits authenticated tool attempts before work and keeps authoritative outcomes', async (t) => {
+  const events = [];
+  const rest = [];
+  const startedBeforeRest = [];
+  let failStart = false;
+  let failFinish = false;
+  const operationId = '391f7bb7-b610-497b-b222-ab836790fd6e';
+  const privateInput = 'private-prompt-0901234567';
+  const crmUrl = await listen(createServer((req, res) => {
+    const trace = req.headers['x-zalocrm-mcp-credential'];
+    rest.push(trace);
+    startedBeforeRest.push(events.some(event => event.traceId === trace && event.outcome === 'running'));
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.includes('/resource-denied/')) {
+      res.writeHead(403);
+      return res.end(JSON.stringify({ error: privateInput, code: privateInput }));
+    }
+    if (req.url.endsWith('/bulk-action')) {
+      return res.end(JSON.stringify({ results: [{ status: 'in_progress' }, { status: 'denied', id: privateInput }] }));
+    }
+    res.writeHead(req.url.includes('sync-operations') ? 202 : 200);
+    return res.end(JSON.stringify({ operation: { operationId, status: 'pending' }, contacts: [] }));
+  }), t);
+  const gateway = await listen(createMcpHttpServer({
+    resource: 'https://mcp.example.test/mcp', issuer: 'https://mcp.example.test/', crmUrl, bridgeSecret: 'private-bridge',
+    async exchange(token, operation) {
+      if (token === 'invalid') return null;
+      return { orgId: 'org', userId: 'actor', actor: token === 'worker' ? 'worker' : 'human',
+        chatbot: token === 'worker', clientId: 'client', connectionId: 'connection',
+        scopes: token === 'read' ? ['crm:read'] : ['crm:read', 'crm:write', 'crm:admin'],
+        ...(token === 'paused' && { denied: 'workspace_paused' }),
+        ...(operation && { crmToken: operation.traceId ?? 'missing-trace',
+          operation: operation.url.includes('/sync-operations') ? 'POST /api/v1/zalo-accounts/:id/sync-operations' : undefined }) };
+    },
+    async chatbotGrant(secret) {
+      if (secret !== 'valid') return null;
+      return { assistantRunId: '8548a37e-675f-4a65-9078-cd14be5eac51', tools: ['add_contact_note'],
+        async execute() { return { operationId, status: 'proposed' }; } };
+    },
+    async workspaceAudit(event) {
+      await Promise.resolve();
+      if (event.outcome === 'running' ? failStart : failFinish) throw new Error(privateInput);
+      events.push(event);
+    },
+  }), t);
+  const call = (token, name, args, grant) => fetch(gateway + '/mcp', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      'X-ZaloCRM-MCP-Trace': 'client-supplied-trace', ...(grant && { 'X-ZaloCRM-Run-Grant': grant }) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const search = await call('read', 'search_contacts', { search: privateInput }).then(res => res.json());
+  assert.equal(search.result.isError, undefined);
+  const traceId = search.result._meta['zalocrm/traceId'];
+  assert.match(traceId, /^[\da-f-]{36}$/i);
+  assert.deepEqual(rest, [traceId]);
+  assert.deepEqual(startedBeforeRest, [true]);
+  assert.deepEqual(events.slice(0, 2).map(e => [e.traceId, e.outcome, e.source, e.actorId, e.connectionId]),
+    [[traceId, 'running', 'oauth', 'actor', 'connection'], [traceId, 'success', 'oauth', 'actor', 'connection']]);
+
+  assert.equal((await call('read', 'add_contact_note', { contactId: 'contact', body: privateInput })).status, 403);
+  assert.equal(events.at(-1).reason, 'insufficient_scope');
+  assert.equal(events.at(-1).outcome, 'denied');
+  const paused = await call('paused', 'search_contacts', {});
+  assert.equal(paused.status, 403);
+  assert.equal((await paused.json()).code, 'MCP_WORKSPACE_PAUSED');
+  assert.equal(events.at(-1).reason, 'workspace_paused');
+  assert.equal((await call('invalid', 'search_contacts', {})).status, 401);
+  assert.equal(events.at(-1).reason, 'workspace_paused');
+  const malformed = await call('read', 'search_contacts', { limit: privateInput }).then(res => res.json());
+  assert.ok(malformed.error || malformed.result.isError);
+  assert.equal(events.at(-1).outcome, 'failed');
+  assert.equal(events.at(-1).reason, 'validation_failed');
+  const denied = await call('write', 'add_contact_note', { contactId: 'resource-denied', body: privateInput }).then(res => res.json());
+  assert.equal(denied.result.isError, true);
+  assert.equal(events.at(-1).outcome, 'denied');
+  assert.equal(events.at(-1).reason, 'resource_denied');
+  await call('write', 'sync_zalo_nicks', { accountIds: ['a', 'b'], target: 'contacts', confirm: true, idempotencyKey: privateInput });
+  assert.equal(rest.at(-1), rest.at(-2));
+  assert.equal(events.at(-1).outcome, 'accepted');
+  assert.equal(events.at(-1).details.items.length, 2);
+  assert.deepEqual(events.at(-1).details.items.map(item => item.operationId), [operationId, operationId]);
+  assert.deepEqual(events.at(-1).details.items.map(item => item.operation), Array(2).fill('POST /api/v1/zalo-accounts/:id/sync-operations'));
+  await call('write', 'run_zalo_nick_bulk_action', { accountIds: ['a', 'b'], action: 'reconnect', confirm: true });
+  assert.equal(events.at(-1).outcome, 'partial');
+  assert.deepEqual(events.at(-1).details.items.map(item => item.outcome), ['accepted', 'denied']);
+
+  assert.equal((await call('worker', 'add_contact_note', { body: privateInput }, 'wrong')).status, 403);
+  assert.equal(events.at(-1).reason, 'run_grant_denied');
+  await call('worker', 'add_contact_note', { body: privateInput }, 'valid');
+  assert.equal(events.at(-1).source, 'worker');
+  assert.equal(events.at(-1).outcome, 'accepted');
+  assert.equal(events.at(-1).details.assistantRunId, '8548a37e-675f-4a65-9078-cd14be5eac51');
+  assert.equal(events.at(-1).details.operationId, operationId);
+  assert.doesNotMatch(JSON.stringify(events), /private-prompt|private-bridge|client-supplied-trace|resource-denied/);
+
+  const before = rest.length;
+  failStart = true;
+  const unavailable = await call('read', 'search_contacts', {}).then(res => res.json());
+  assert.ok(unavailable.result?.isError || unavailable.error);
+  assert.equal(rest.length, before);
+  failStart = false;
+  failFinish = true;
+  const finished = await call('write', 'add_contact_note', { contactId: 'contact', body: privateInput }).then(res => res.json());
+  assert.equal(finished.result.isError, undefined);
+  assert.equal(events.at(-1).outcome, 'running');
+  assert.equal(rest.length, before + 1);
+});
+
+test('HTTP does not dispatch an audited write after the caller disconnects during its start write', { timeout: 5000 }, async (t) => {
+  const start = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  let delegated = 0;
+  const server = createMcpHttpServer({
+    resource: 'https://mcp.example.test/mcp', issuer: 'https://mcp.example.test/', crmUrl: 'http://127.0.0.1', bridgeSecret: 'fixture',
+    async exchange(_token, operation) {
+      if (operation) delegated++;
+      return { scopes: ['crm:write'], userId: 'actor', orgId: 'org' };
+    },
+    async workspaceAudit(event) {
+      if (event.outcome === 'running') {
+        start.resolve();
+        await release.promise;
+      } else completion.resolve(event);
+    },
+  });
+  server.on('request', (_request, response) => response.once('close', closed.resolve));
+  const gateway = await listen(server, t);
+  const controller = new AbortController();
+  const request = fetch(gateway + '/mcp', {
+    method: 'POST', signal: controller.signal,
+    headers: { Authorization: 'Bearer write', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'add_contact_note', arguments: { contactId: 'contact', body: 'fixture' } } }),
+  });
+  await start.promise;
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  await closed.promise;
+  release.resolve();
+  assert.equal((await completion.promise).reason, 'client_disconnected');
+  assert.equal(delegated, 0);
+});

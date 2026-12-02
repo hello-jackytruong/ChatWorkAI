@@ -10,6 +10,7 @@ import { assertContactEditable } from '../../contacts/contact-scope.js';
 import { checkAssistantEvidence, getAssistantRevision, getAssistant } from '../catalog/service.js';
 import { getRun } from './store.js';
 import { actorHasGrants } from '../channel-context.js';
+import { authorizeMcpDispatch, mcpWorkspaceDenial } from '../../mcp-auth/workspace-policy.js';
 import { loadBot, scopedSql } from '../store.js';
 import { visibleTools, validArgs } from './tools.js';
 import type { RunInput } from './store.js';
@@ -141,8 +142,9 @@ export async function resolveRunGrant(key: string, auth: Auth) {
   )
     return null;
   const i = g.i;
-  if (!(await withTenant(i.orgId, () => contactFor(i, g.runId)))) return null;
+  if (await mcpWorkspaceDenial(i.orgId, i.principalId) || !(await withTenant(i.orgId, () => contactFor(i, g.runId)))) return null;
   return {
+    assistantRunId: g.runId,
     tools: (await Promise.all(g.allowed.map(async (tool) => await canUseCrmTool(i, tool) ? tool : null))).filter(tool => tool !== null),
     execute: (tool: string, args: Record<string, string>, client: Client) =>
       withTenant(i.orgId, async () => {
@@ -163,6 +165,9 @@ export async function resolveRunGrant(key: string, auth: Auth) {
         const id = randomUUID();
         const status = live ? 'dispatching' : 'proposed';
         const claimed = await tenantTransaction(async (tx) => {
+          if (await authorizeMcpDispatch({ orgId: i.orgId, actorId: i.principalId, source: 'worker' })) {
+            throw new Error('scope_revoked');
+          }
           const activeRun = await tx.$queryRaw<
             { id: string }[]
           >`SELECT id FROM chatbot_runs WHERE org_id=${i.orgId}
@@ -209,7 +214,7 @@ export async function openToolGrant(i: RunInput, runId: string, allowlist: strin
   )
     return null;
   const client = registration(i);
-  if (!client || !(await contactFor(i, runId))) return null;
+  if (!client || await mcpWorkspaceDenial(i.orgId, i.principalId) || !(await contactFor(i, runId))) return null;
   const run = await getRun(i.orgId, runId);
   const revision = await getAssistantRevision(i.orgId, i.assistantId, run.revisionId!);
   const candidates = visibleTools(

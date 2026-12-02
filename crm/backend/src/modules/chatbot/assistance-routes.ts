@@ -112,14 +112,15 @@ export function registerAssistanceRoutes(app: FastifyInstance) {
       );
       const n =
         await tx.$executeRaw`UPDATE chatbot_assistance d SET approved_by=${v.userId},approval_session_id=${approval.sessionId},
-          approval_token_version=${approval.tokenVersion},status='queued',updated_at=now()
+          approval_token_version=${approval.tokenVersion},status='queued',updated_at=now(),
+          mcp_provenance=${req.mcpProvenance ? JSON.stringify(req.mcpProvenance) : null}::jsonb
         FROM chatbot_bots b JOIN chatbot_assistants a ON a.org_id=b.org_id AND a.id=b.assistant_id AND NOT a.archived
         WHERE b.id=d.bot_id AND b.org_id=d.org_id AND b.enabled AND NOT b.archived AND b.revision=d.bot_revision
           AND a.published_revision_id=d.assistant_revision_id
           AND coalesce(${t.override}::text,b.mode)=d.mode AND d.org_id=${v.orgId} AND d.account_id=${account} AND d.id=${id}
           AND d.status='proposed' AND d.expires_at>now()`;
       check(n, 'Lượt này đã thay đổi.', 409);
-      return { id, status: 'queued' };
+      return { id, status: 'queued', ...(req.mcpProvenance && { operationId: id }) };
     });
   });
 }

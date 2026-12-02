@@ -165,7 +165,7 @@ interface ApptForZalo {
 
 async function loadAppt(apptId: string): Promise<ApptForZalo | null> {
   return prisma.appointment.findUnique({
-    where: { id: apptId },
+    where: { id: apptId, zaloRemindersAllowed: true },
     select: {
       id: true, orgId: true, assignedUserId: true, appointmentDate: true,
       appointmentTime: true, title: true, type: true, location: true, externalRef: true,

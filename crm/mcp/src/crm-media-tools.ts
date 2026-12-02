@@ -90,8 +90,10 @@ export function registerCrmMediaTools(server: McpServer, crm: CrmClient) {
   action('restore_crm_media', 'Restore a media asset from the trash.', media + '/restore', 'POST', asset);
   action('permanently_delete_crm_media', 'Permanently delete a media asset from trash after explicit confirmation.',
     media + '/permanent', 'DELETE', { ...asset, ...confirm }, write, true);
-  action('empty_crm_media_trash', 'Permanently delete the next batch of assets in authorized trash after explicit confirmation.',
-    '/media/trash/empty', 'DELETE', confirm, write, true);
+  action('empty_crm_media_trash', 'Request CRM approval to permanently delete the next batch of assets in authorized trash.',
+    '/media/trash/empty', 'DELETE', {
+      ...confirm, idempotencyKey: id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.'),
+    }, write, true);
   action('send_crm_media', 'Send an authorized media asset to a Zalo conversation after explicit confirmation.',
     media + '/send', 'POST', { ...asset, conversationId, caption: text(2000).optional(), addTags: nameList(20).optional(), ...confirm },
     write, true, ({ assetId, confirm, ...body }) => body);

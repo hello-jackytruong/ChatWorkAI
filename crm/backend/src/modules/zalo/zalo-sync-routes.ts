@@ -16,6 +16,8 @@ import { resolveOrCreateContact } from '../contacts/resolve-contact.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { getRedis } from '../../shared/redis-client.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
+import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
+import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
 import { ZaloSyncOperations, type SyncOutcome, type SyncTarget } from './zalo-sync-operations.js';
 
 const syncing = new Set<string>();
@@ -55,16 +57,22 @@ async function operationStore(reply: FastifyReply) {
   return new ZaloSyncOperations(redis);
 }
 
-async function executeSync(scope: Scope, target: SyncTarget, lease: () => Promise<void>): Promise<SyncOutcome> {
+async function executeSync(scope: Scope, target: SyncTarget, lease: () => Promise<void>, provenance?: McpProvenance): Promise<SyncOutcome> {
   const contacts = emptyContacts();
   const history = emptyHistory();
   const result = target === 'contacts' ? contacts : history;
   const progressed = () => !!(contacts.created || contacts.updated || contacts.linked ||
     history.friendsSynced || history.groupsSynced || history.messagesBackfilled);
   try {
+    const requireMcp = async () => {
+      const denied = provenance ? await authorizeMcpDispatch(provenance) : null;
+      if (denied) throw new SyncUnavailable(denied);
+    };
+    await requireMcp();
     const { api, epoch } = await currentApi(scope);
     const checkpoint = async () => {
       await lease();
+      await requireMcp();
       const current = await currentApi(scope);
       if (current.api !== api || current.epoch !== epoch) throw new SyncUnavailable('ZALO_SYNC_SESSION_CHANGED');
     };
@@ -163,13 +171,17 @@ export async function zaloSyncRoutes(app: FastifyInstance) {
       return reply.code(409).send({ code: 'ZALO_SYNC_KEY_CONFLICT', error: 'This idempotency key belongs to another sync target.' });
 
     if (admission.requestStatus === 'accepted') {
+      const provenance = request.mcpProvenance;
       // The SDK session lives in this process. Acknowledge the record before doing network work.
       const locallyBusy = syncing.has(accountId);
       if (!locallyBusy) syncing.add(accountId);
       setImmediate(() => {
         void withTenant(orgId, () => operations.run(scope, admission.operation.operationId, async checkpoint => locallyBusy
           ? { status: 'failed', code: 'ZALO_SYNC_RUNNING' }
-          : executeSync(scope, target, checkpoint)), { userId: actorId, role })
+          : executeSync(scope, target, checkpoint, provenance)), { userId: actorId, role })
+          .then(outcome => recordMcpJobOutcome(provenance, admission.operation.operationId, 'zalo_sync_job',
+            !outcome ? 'unknown' : outcome.status === 'completed' ? 'success' :
+              outcome.code?.startsWith('MCP_') && outcome.status === 'failed' ? 'denied' : outcome.status, outcome?.code))
           .catch(() => logger.warn('[sync] Could not persist operation outcome', { operationId: admission.operation.operationId }))
           .finally(() => { if (!locallyBusy) syncing.delete(accountId); });
       });

@@ -1,13 +1,23 @@
 import type { FastifyRequest, FastifyReply, HookHandlerDoneFunction } from 'fastify';
-import { isEnabledByDefault, isMcpOAuthEnabled } from '../../config/features.js';
+import { isEnabledByDefault, isMcpInternalEnabled, isMcpOAuthEnabled, isMcpPatEnabled } from '../../config/features.js';
 import { getRedis } from '../../shared/redis-client.js';
 import { matchesSecret, restSecrets, verifyCredential } from '../mcp-auth/credential.js';
 import { getMcpOperation } from '../mcp-auth/operation-policy.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { enterTenantContext, withTenant } from '../../shared/tenant/tenant-context.js';
 
-import { userHasGrant } from '../rbac/permission-group-service.js';
+import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
+import { recordStdioMcpExecution } from '../mcp-auth/workspace-stdio-audit.js';
 import { loadCurrentPrincipal } from './current-principal.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    mcpProvenance?: McpProvenance;
+  }
+  interface FastifyInstance {
+    workspaceMcpApprovalGuard?: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+  }
+}
 
 // Fastify's next hook must start in the frame that holds the verified tenant.
 export function authMiddleware(request: FastifyRequest, reply: FastifyReply, done?: HookHandlerDoneFunction) {
@@ -26,21 +36,28 @@ async function verifyRequest(
   const stdio = /^McpStdio (\S+)$/i.exec(request.headers.authorization ?? '')?.[1];
   const delegated = stdio ?? request.headers['x-zalocrm-mcp-credential'];
   const legacyMarkedStdio = request.headers['x-zalocrm-mcp-client'] === 'stdio';
+  let bridge: Awaited<ReturnType<typeof verifyCredential>> = null;
   try {
+    if (!stdio && delegated === undefined && legacyMarkedStdio && process.env.MCP_LEGACY_STDIO_ENABLED !== 'true') {
+      return reply.status(403).send({ code: 'MCP_STDIO_DELEGATION_REQUIRED' });
+    }
     if ((stdio || legacyMarkedStdio) && !isEnabledByDefault(process.env.MCP_STDIO_ENABLED)) {
       return reply.status(403).send({ code: 'MCP_STDIO_DISABLED' });
     }
     if (delegated !== undefined) {
-      if (typeof delegated !== 'string' || (!stdio && (!isMcpOAuthEnabled() || request.headers.authorization ||
+      if (typeof delegated !== 'string' || (!stdio && (request.headers.authorization ||
         !matchesSecret(request.headers['x-zalocrm-mcp-bridge'], restSecrets.peer)))) {
         return reply.status(401).send({ error: 'Unauthorized' });
       }
       const redis = await getRedis();
       if (!redis) return reply.status(503).send({ error: 'MCP authorization unavailable' });
-      const claim = await verifyCredential(restSecrets.key, delegated, { method: request.method, url: request.url },
+      bridge = await verifyCredential(restSecrets.key, delegated, { method: request.method, url: request.url },
         async (nonce) => await redis.set('mcp-oauth:rest:' + nonce, '1', 'EX', 35, 'NX') === 'OK', stdio ? 'stdio' : 'http');
-      if (!claim) return reply.status(401).send({ error: 'Unauthorized' });
-      request.user = claim;
+      if (!bridge) return reply.status(401).send({ error: 'Unauthorized' });
+      if (!stdio && !(bridge.actor === 'pat' ? isMcpPatEnabled() : bridge.actor === 'internal' ? isMcpInternalEnabled() : isMcpOAuthEnabled())) {
+        return reply.status(401).send({ error: 'Unauthorized' });
+      }
+      request.user = bridge;
     } else {
       await request.jwtVerify();
     }
@@ -53,7 +70,7 @@ async function verifyRequest(
     return reply.status(401).send({ error: 'Phiên đã hết hạn, vui lòng đăng nhập lại', code: 'token_revoked' });
   }
 
-  const principal = await loadCurrentPrincipal(claim, !!stdio || delegated === undefined);
+  const principal = await loadCurrentPrincipal(claim, !!stdio || bridge?.actor === 'internal' || delegated === undefined);
   const viaMcp = delegated !== undefined || legacyMarkedStdio;
   if (!principal || (viaMcp && principal.role !== claim.role)) {
     return reply.status(401).send({
@@ -62,17 +79,43 @@ async function verifyRequest(
     });
   }
 
-  if (viaMcp && !getMcpOperation({ method: request.method, url: request.url }, request.routeOptions.url)) {
-    return reply.status(403).send({ error: 'Unsupported MCP REST operation', code: 'MCP_OPERATION_NOT_ALLOWED' });
-  }
-  if (viaMcp && !await withTenant(principal.orgId, () => userHasGrant(principal.id, 'mcp', 'access'))) {
-    return reply.status(403).send({ error: 'MCP permission required', code: 'RBAC_FORBIDDEN' });
+  if (viaMcp) {
+    const operation = getMcpOperation({ method: request.method, url: request.url }, request.routeOptions.url);
+    if (!operation || (bridge?.scope && bridge.scope !== operation.scope)) {
+      return reply.status(403).send({ error: 'Unsupported MCP REST operation', code: 'MCP_OPERATION_NOT_ALLOWED' });
+    }
+    const source = stdio || legacyMarkedStdio ? 'stdio'
+      : bridge?.actor && bridge.actor !== 'human' ? bridge.actor : 'oauth';
+    const provenance: McpProvenance = {
+      orgId: principal.orgId, actorId: principal.id, source, tv: principal.tv, sid: claim.sid,
+      connectionId: bridge?.connectionId, generation: bridge?.generation,
+      traceId: bridge?.traceId, clientId: bridge?.clientId,
+      scope: operation.scope, tool: bridge?.tool, approvalId: bridge?.approvalId,
+      operation: operation.method + ' ' + operation.path,
+      ...(source === 'pat' && { url: request.url.split('?', 1)[0], serviceToken: bridge?.serviceToken === true }),
+    };
+    const mutating = operation.method !== 'GET' && operation.scope !== 'crm:read';
+    try {
+      const denial = await authorizeMcpDispatch(provenance, mutating);
+      if (source === 'stdio') {
+        await recordStdioMcpExecution(reply, provenance, operation.method + ' ' + operation.path, mutating,
+          bridge?.traceId, bridge?.toolAttemptId, denial);
+      }
+      if (denial) return reply.status(403).send({ error: 'MCP permission required', code: denial });
+    } catch {
+      return reply.status(503).send({ code: 'MCP_SERVICE_UNAVAILABLE' });
+    }
+    request.mcpProvenance = provenance;
   }
 
   if (stdio) request.headers['x-zalocrm-mcp-client'] = 'stdio';
   request.user = { ...claim, ...principal };
   request.authCtx = { userId: principal.id, orgId: principal.orgId, role: principal.role };
   enterTenantContext(request.authCtx);
+  if (bridge?.approvalId && !request.server.workspaceMcpApprovalGuard) {
+    return reply.status(503).send({ code: 'MCP_SERVICE_UNAVAILABLE' });
+  }
+  if (request.mcpProvenance) await request.server.workspaceMcpApprovalGuard?.(request, reply);
 }
 
 export async function requireActiveUser(

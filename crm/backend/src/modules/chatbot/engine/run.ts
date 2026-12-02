@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { isMcpInternalEnabled } from '../../../config/features.js';
+import { internalMcpTools } from '../../mcp-auth/internal-tool-policy.js';
 import { draftScope } from './draft-trial-snapshot.js';
-import { actorHasGrants } from '../channel-context.js';
+import { authorizeMcpDispatch, mcpWorkspaceDenial } from '../../mcp-auth/workspace-policy.js';
+import { writeWorkspaceMcpAudit } from '../../mcp-auth/workspace-audit.js';
 import { scopedSql } from '../store.js';
 import { openConnectedTools, botTools } from './connected-tools.js';
 import { generateText } from '../../ai/ai-service.js';
@@ -103,6 +107,7 @@ export async function runAssistant(i: RunInput) {
   const draftEvidence = draft ? draftScope({ orgId: i.orgId, assistantId: i.assistantId,
     accountId: i.accountId ?? null, threadId: i.threadId ?? null, originalThreadId: i.originalThreadId ?? null }, draft) : undefined;
   let requested: string | undefined;
+  let privateWrites = false;
   if (!draft) {
     const [current] = await rows<{ rid: string }>(
       sql`SELECT published_revision_id rid FROM chatbot_assistants WHERE org_id=${i.orgId} AND id=${i.assistantId} AND NOT archived`,
@@ -110,6 +115,7 @@ export async function runAssistant(i: RunInput) {
     requested = i.revisionId ?? current?.rid;
     if (requested && !i.blockedReason) {
       const revision = await getAssistantRevision(i.orgId, i.assistantId, requested);
+      privateWrites = revision.permission === 'write' || revision.permission === 'full';
       const active = i.historical && current?.rid && current.rid !== requested
         ? await getAssistantRevision(i.orgId, i.assistantId, current.rid)
         : revision;
@@ -135,6 +141,7 @@ export async function runAssistant(i: RunInput) {
   let revisionId = i.revisionId ?? null;
   let grant: Awaited<ReturnType<typeof openToolGrant>> = null;
   let connected: Awaited<ReturnType<typeof openConnectedTools>> = [];
+  let workspace: Awaited<ReturnType<NonNullable<RunInput['workspaceMcp']>['open']>> = null;
   const record = (kind: string, name: string, status: string, detail: Record<string, unknown> = {}) =>
     step(i.orgId, id, kind, name, status, detail);
   async function done(decision: Decision, reason: string, text = '') {
@@ -218,7 +225,7 @@ export async function runAssistant(i: RunInput) {
           chat,
           toolNames,
           i.kind === 'owner',
-          new Map(connected.map(t => [t.name, t.schema])),
+          new Map([...connected, ...(workspace?.tools ?? [])].map(t => [t.name, t.schema])),
         );
         await record('model', role, 'ok', {
           provider,
@@ -361,6 +368,14 @@ export async function runAssistant(i: RunInput) {
     ];
     if (!dryRun) grant = await openToolGrant(i, id, desiredTools);
     const supportsMcp = i.permission === 'write' || i.permission === 'full';
+    const browser = i.kind === 'owner' && isMcpInternalEnabled() ? i.workspaceMcp : undefined;
+    const localSelection = browser ? internalMcpTools.filter(tool => desiredTools.includes(tool)) : [];
+    if (browser && localSelection.length && !dryRun) {
+      workspace = await browser.open(id, localSelection, privateWrites).catch(() => null);
+      const available = workspace?.tools.map(tool => tool.name) ?? [];
+      await record('capability', 'workspace_mcp', available.length === localSelection.length ? 'ok' : 'unavailable',
+        { selected: localSelection, available });
+    }
     const crmTools = supportsMcp && i.permission
       ? visibleTools(i.permission, desiredTools, ['add_contact_note', 'create_appointment']).filter(tool => !documentTools.includes(tool))
       : [];
@@ -369,18 +384,19 @@ export async function runAssistant(i: RunInput) {
         reason: dryRun ? 'simulation_only' : 'worker_grant_unavailable',
         selected: crmTools,
       });
-    const remoteSelection = supportsMcp ? desiredTools.filter(name => name.startsWith('mcp:')) : [];
+    const remoteSelection = supportsMcp || (browser && privateWrites) ? desiredTools.filter(name => name.startsWith('mcp:')) : [];
     if (remoteSelection.length && dryRun)
       await record('capability', 'connected_mcp', 'unavailable', { reason:'replay_does_not_call_external_mcp', selected: remoteSelection });
     if (remoteSelection.length && !dryRun) {
       await permitted();
-      if (await actorHasGrants(scopedSql, i.orgId, i.principalId, [['mcp', 'access']])) {
+      if (!await mcpWorkspaceDenial(i.orgId, i.principalId)) {
         connected = await openConnectedTools(i.orgId, remoteSelection);
       }
       await record('capability','connected_mcp', connected.length === remoteSelection.length ? 'ok' : 'unavailable',
         {selected:remoteSelection, available:connected.map(tool => tool.id)});
     }
-    const names = [...visibleTools(i.permission ?? 'read_docs', desiredTools, grant?.tools ?? []), ...connected.map(t => t.name)];
+    const names = [...visibleTools(i.permission ?? 'read_docs', desiredTools, grant?.tools ?? []),
+      ...connected.map(t => t.name), ...(workspace?.tools.map(tool => tool.name) ?? [])];
     const factualSources = [...hits];
     let remoteCalls = 0;
     for (let round = 0; round < 4; round++) {
@@ -409,8 +425,9 @@ export async function runAssistant(i: RunInput) {
       for (const call of r.calls) {
         await permitted();
         const remote = connected.find(tool => tool.name === call.name);
-        if (remote && ++remoteCalls > 4) return await done('needs_staff', 'tool_budget_exhausted');
-        if (!names.includes(call.name) || (!remote && !validArgs(call.name, call.args))) {
+        const local = workspace?.tools.some(tool => tool.name === call.name);
+        if ((remote || local) && ++remoteCalls > 4) return await done('needs_staff', 'tool_budget_exhausted');
+        if (!names.includes(call.name) || (!remote && !local && !validArgs(call.name, call.args))) {
           await record(
             'tool',
             [
@@ -432,11 +449,33 @@ export async function runAssistant(i: RunInput) {
         let result: unknown,
           detail: Record<string, unknown> = {};
         try {
-          if (remote) {
-            if (!await actorHasGrants(scopedSql, i.orgId, i.principalId, [['mcp', 'access']])) {
-              return await done('needs_staff', 'scope_revoked');
+          if (local && workspace) {
+            const action = await workspace.call(call.name, call.args, call.id);
+            result = action.output;
+            detail = { workspaceMcp: true, traceId: action.traceId, ...(action.approvalId && { approvalId: action.approvalId }) };
+            if (action.approvalId) {
+              await record('tool', call.name, 'accepted', { ...detail, server: 'workspace', invocationId: call.id, durationMs: Date.now() - at });
+              return await done('reply', 'mcp_approval_required', 'Em đã chuẩn bị thao tác. Anh/chị xem lại và xác nhận trong ZaloCRM.');
             }
-            result = await remote.call(call.args);
+          } else if (remote) {
+            const event = {
+              orgId: i.orgId, actorId: i.principalId, source: 'internal' as const,
+              clientId: remote.server, tool: remote.tool, traceId: randomUUID(),
+              details: { assistantRunId: id },
+            };
+            const denial = await authorizeMcpDispatch({ orgId: i.orgId, actorId: i.principalId,
+              ...(browser ? { source: 'internal', tv: browser.tv, sid: browser.sid } : { source: 'worker' }) });
+            await writeWorkspaceMcpAudit({ ...event, outcome: denial ? 'denied' : 'running', reason: denial ?? undefined });
+            if (denial) return await done('needs_staff', 'scope_revoked');
+            let completed = false;
+            try {
+              result = await remote.call(call.args);
+              completed = true;
+            } finally {
+              await writeWorkspaceMcpAudit({
+                ...event, phase: 'finish', outcome: completed ? 'success' : 'unknown', durationMs: Date.now() - at,
+              }).catch(() => { /* The running entry is retained for reconciliation. */ });
+            }
             detail = { remoteMcp: true, connection: remote.server, fields: Object.keys(call.args) };
           } else if (call.name === 'search_documents' || call.name === 'read_document') {
             const read = call.name === 'read_document';
@@ -462,7 +501,7 @@ export async function runAssistant(i: RunInput) {
           }
           await record('tool', remote?.tool ?? call.name, 'ok', {
             ...detail,
-            server: remote?.server ?? (documentTools.includes(call.name) ? 'knowledge' : 'mcp_crm'),
+            server: remote?.server ?? (local ? 'workspace' : documentTools.includes(call.name) ? 'knowledge' : 'mcp_crm'),
             invocationId: call.id,
             durationMs: Date.now() - at,
           });
@@ -481,6 +520,7 @@ export async function runAssistant(i: RunInput) {
     return await done('error', safeFailure(e));
   } finally {
     grant?.close();
+    await workspace?.close();
     await Promise.all([...new Set(connected.map(tool => tool.close))].map(close => close()));
   }
 }

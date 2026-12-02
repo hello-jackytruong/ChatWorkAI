@@ -10,6 +10,7 @@ import type { CrmClient } from './client.ts';
 const conv = { conversationId: id.describe('CRM conversation ID') };
 const chatPath = (conversationId: string) => '/conversations/' + segment(conversationId);
 const text = z.string().min(1).max(10_000);
+const idempotencyKey = id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.');
 const mentions = z.array(z.object({
   uid: z.string().regex(/^(?:-1|\d{1,30})$/).describe('Group member UID, or -1 for an explicit @All'),
   text: z.string().regex(/^@\S/).max(150).describe('Exact @name text in the content'),
@@ -92,7 +93,7 @@ export function registerChatTools(server: McpServer, crm: CrmClient, uploadDirec
     }
     throw new Error('Provide friendId, or accountId and zaloUid from the same nick.');
   }, false);
-  tool(server, 'send_message', 'Send text or reply to a message. Use a unique echoId per intended message and reuse it when checking a retry.', {
+  tool(server, 'send_message', 'Request CRM approval to send text or reply to a message. Use a unique echoId per intended message and reuse it when checking a retry.', {
     ...conv, content: text, replyMessageId: id.optional(), echoId: id, mentions,
   }, async ({ conversationId, mentions, ...body }) => {
     if (!body.content.trim()) throw new Error('Message content is required.');
@@ -103,28 +104,28 @@ export function registerChatTools(server: McpServer, crm: CrmClient, uploadDirec
     }
     return result;
   }, false);
-  tool(server, 'send_attachments', 'Send local images, video or documents. Group caption mentions require one JPEG, PNG or WebP image.', {
-    ...conv, files: z.array(z.string().min(1).max(1024)).min(1).max(10), caption: text.optional(), mentions,
-  }, async ({ conversationId, files, caption, mentions }) => {
+  tool(server, 'send_attachments', 'Request CRM approval to send a local JPEG, PNG, WebP, or PDF up to 512 KiB. Group caption mentions require an image.', {
+    ...conv, files: z.array(z.string().min(1).max(1024)).min(1).max(10), caption: text.optional(), mentions, idempotencyKey,
+  }, async ({ conversationId, files, caption, mentions, idempotencyKey }) => {
     if (mentions?.length && (files.length !== 1 || !['.jpg', '.jpeg', '.png', '.webp'].includes(extname(files[0]).toLowerCase()))) {
       throw new Error('Caption mentions require a single JPEG, PNG or WebP image.');
     }
     const body = await attachmentForm(files, caption, uploadDirectory);
     const spans = resolveMentions(caption ?? '', mentions);
     if (spans) body.set('mentions', JSON.stringify(spans));
-    return crm(chatPath(conversationId) + '/attachments', { method: 'POST', body });
+    return crm(chatPath(conversationId) + '/attachments', { method: 'POST', body, idempotencyKey });
   }, false);
-  tool(server, 'send_sticker', 'Send a Zalo sticker using its sticker ID.', {
+  tool(server, 'send_sticker', 'Request CRM approval to send a Zalo sticker using its sticker ID.', {
     ...conv, stickerId: z.number().int().positive(), cateId: z.number().int().nonnegative().optional(),
-    type: z.number().int().nonnegative().optional(),
-  }, ({ conversationId, ...body }) => crm(chatPath(conversationId) + '/sticker', { method: 'POST', body }), false);
-  tool(server, 'send_link', 'Send an HTTP(S) link as a Zalo message.', {
-    ...conv, url: z.url({ protocol: /^https?$/ }),
-  }, ({ conversationId, url }) => crm(chatPath(conversationId) + '/link', { method: 'POST', body: { url } }), false);
-  tool(server, 'send_contact_card', 'Send a contact card using the contact’s Zalo UID.', {
-    ...conv, zaloUid: id,
-  }, ({ conversationId, zaloUid }) => crm(chatPath(conversationId) + '/card', {
-    method: 'POST', body: { contactId: zaloUid },
+    type: z.number().int().nonnegative().optional(), idempotencyKey,
+  }, ({ conversationId, idempotencyKey, ...body }) => crm(chatPath(conversationId) + '/sticker', { method: 'POST', body, idempotencyKey }), false);
+  tool(server, 'send_link', 'Request CRM approval to send an HTTP(S) link as a Zalo message.', {
+    ...conv, url: z.url({ protocol: /^https?$/ }), idempotencyKey,
+  }, ({ conversationId, url, idempotencyKey }) => crm(chatPath(conversationId) + '/link', { method: 'POST', body: { url }, idempotencyKey }), false);
+  tool(server, 'send_contact_card', 'Request CRM approval to share an existing friend’s contact card using their Zalo UID for the sending nick.', {
+    ...conv, zaloUid: id, idempotencyKey,
+  }, ({ conversationId, zaloUid, idempotencyKey }) => crm(chatPath(conversationId) + '/card', {
+    method: 'POST', body: { contactId: zaloUid }, idempotencyKey,
   }), false);
   for (const [name, method, description] of [
     ['add_message_reaction', 'POST', 'React to a CRM message on Zalo. Use reaction keys like and heart for 👍 and ❤️.'],

@@ -1,4 +1,5 @@
 import type { ModelTool } from '../../ai/providers/openai-compat.js';
+import { internalToolPolicy, internalMcpTools, type InternalRule } from '../../mcp-auth/internal-tool-policy.js';
 
 export type Permission = 'suggest' | 'read_docs' | 'write' | 'full';
 export const documentTools = ['list_documents', 'search_documents', 'read_document'];
@@ -26,10 +27,13 @@ const definitions: Record<string, { description: string; fields: string[]; requi
   },
 };
 export function builtinToolCatalog() {
-  return Object.keys(definitions).map(id => ({
+  const existing = Object.keys(definitions).map(id => ({
     id, server: documentTools.includes(id) ? 'knowledge' : 'crm',
     permission: documentTools.includes(id) ? 'read_docs' : id === 'add_contact_note' ? 'write' : 'full',
   }));
+  return [...existing, ...internalMcpTools.filter(id => !Object.hasOwn(definitions, id)).map(id => ({
+    id, server: 'crm_internal', permission: (internalToolPolicy[id] as InternalRule).write ? 'write' : 'read_docs',
+  }))];
 }
 export function visibleTools(level: Permission, allow: string[], granted: string[]) {
   if (level === 'suggest') return [];

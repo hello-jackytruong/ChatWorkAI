@@ -2,6 +2,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend } from '../chatbot/store.js';
+import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
 import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-attachment-routes.ts — Upload chat attachments (image/video) and send via Zalo.
@@ -10,7 +11,7 @@ import { validateGroupMentions, storedMentions } from './group-message-mentions.
  */
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { writeFile, unlink, mkdir, readFile } from 'node:fs/promises';
+import { writeFile, unlink, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'socket.io';
@@ -114,7 +115,13 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       let rawMentions: unknown;
       const files: ParsedFile[] = [];
       try {
-        for await (const part of request.parts()) {
+        const staged = request.mcpApprovalAttachment;
+        if (staged) {
+          caption = staged.caption ?? '';
+          rawMentions = staged.mentions;
+          files.push({ buffer: Buffer.from(staged.data, 'base64'), filename: staged.filename, mimeType: staged.mimeType,
+            kind: classify(staged.mimeType), size: staged.size });
+        } else for await (const part of request.parts()) {
           if (part.type === 'field' && part.fieldname === 'caption') {
             caption = String(part.value ?? '');
           } else if (part.type === 'field' && part.fieldname === 'mentions') {
@@ -153,26 +160,35 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       }
       const io = (app as any).io as Server;
 
-      const managed=await beforeManualSend(user.orgId,id,user.id);
+      const beforeEffect = request.mcpApprovalBeforeEffect;
+      const managed = beforeEffect ? true : await beforeManualSend(user.orgId, id, user.id);
+      const destination = { accountId: conversation.zaloAccountId, threadId, threadType };
       // Write each file to tmp + upload to MinIO in parallel
       const tmpRoot = path.join(tmpdir(), 'zalocrm-upload', randomUUID());
-      await mkdir(tmpRoot, { recursive: true });
+      await mkdir(tmpRoot, { recursive: true, ...(beforeEffect && { mode: 0o700 }) });
       const tmpPaths: string[] = [];
       const mirrors: UploadResult[] = [];
       const owner = conversationOwner(conversation);
       try {
-        await Promise.all(files.map(async (f, i) => {
-          const tmpPath = path.join(tmpRoot, `${i}-${path.basename(f.filename || 'upload').replaceAll('\\', '_')}`);
-          await writeFile(tmpPath, f.buffer);
-          tmpPaths[i] = tmpPath;
-          // 2026-06-22: NÉN ảnh trước khi LƯU mirror (R2) — giảm dung lượng. Ảnh GỬI khách dùng
-          // tmpPath (bytes GỐC) nên khách vẫn nhận ảnh nét; chỉ bản lưu/hiển thị-CRM là webp nhẹ.
-          // compressImage tự bỏ qua video/file + gif/định dạng lạ + fallback gốc nếu sharp lỗi.
+        async function mirror(f: ParsedFile, beforeUpload?: () => Promise<void>) {
+          // The original bytes go to Zalo. The CRM mirror can use a compressed image.
           const proc = f.kind === 'image'
             ? await compressImage(f.buffer, f.mimeType)
             : { buffer: f.buffer, mimeType: f.mimeType };
-          mirrors[i] = await uploadBuffer(owner, proc.buffer, proc.mimeType, f.filename);
+          await beforeUpload?.();
+          return uploadBuffer(owner, proc.buffer, proc.mimeType, f.filename);
+        }
+        await Promise.all(files.map(async (f, i) => {
+          const tmpPath = path.join(tmpRoot, `${i}-${path.basename(f.filename || 'upload').replaceAll('\\', '_')}`);
+          await writeFile(tmpPath, f.buffer, beforeEffect ? { mode: 0o600 } : undefined);
+          tmpPaths[i] = tmpPath;
+          if (!beforeEffect) mirrors[i] = await mirror(f);
         }));
+        const effect = await beforeEffect?.(destination);
+        if (effect) {
+          await beforeManualSend(user.orgId, id, user.id, request.mcpProvenance?.approvalId, effect.assertCurrent);
+          mirrors[0] = await mirror(files[0], effect.assertCurrent);
+        }
 
         const created: any[] = [];
 
@@ -190,11 +206,13 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
         if (imageIndexes.length > 0) {
           zaloRateLimiter.recordSend(conversation.zaloAccountId);
           const paths = imageIndexes.map((i) => tmpPaths[i]);
+          await effect?.assertCurrent();
           const sendResult: any = await instance.api.sendMessage(
             { msg: caption, attachments: paths, ...(mentions ? { mentions } : {}) },
             threadId,
             threadType,
           );
+          await effect?.complete(sendResult?.attachment?.[0]?.msgId ? 'success' : 'unknown');
           for (const [attachmentIndex, i] of imageIndexes.entries()) {
             const zaloMsgId = String(sendResult?.attachment?.[attachmentIndex]?.msgId ?? '');
             const mirror = mirrors[i];
@@ -273,8 +291,10 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
             [tmpPaths[i]],
             io,
             caption,
+            effect?.assertCurrent,
           ));
-          const zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
+          const zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || sendResult?.attachment?.[0]?.msgId || '');
+          await effect?.complete(zaloMsgId ? 'success' : 'unknown');
           const mirror = mirrors[i];
           const f = files[i];
           const msg = await createMediaMessage({
@@ -309,6 +329,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
 
         return { messages: created };
       } catch (err: any) {
+        if (beforeEffect) return approvalEffectFailure(reply, err);
         if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
         logger.error('[chat-attachment] upload error:', err);
         return reply.status(500).send({ error: err?.message ?? 'attachment send failed' });
@@ -317,6 +338,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
         for (const p of tmpPaths) {
           if (p) await unlink(p).catch(() => {});
         }
+        if (beforeEffect) await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
       }
     },
   );

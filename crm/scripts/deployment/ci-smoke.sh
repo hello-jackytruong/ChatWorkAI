@@ -59,3 +59,6 @@ compose exec -T app npm run --silent deploy:smoke
 printf '\nMCP_OAUTH_ENABLED=false\n' >> "$scratch/app.env"
 compose up -d --no-deps --wait --wait-timeout 120 --pull never app
 compose exec -T app npm run --silent deploy:smoke
+printf '\nMCP_PAT_ENABLED=false\n' >> "$scratch/app.env"
+compose up -d --no-deps --wait --wait-timeout 120 --pull never app
+compose exec -T app npm run --silent deploy:smoke

@@ -4,7 +4,7 @@ import fastifyJwt from '@fastify/jwt';
 import ExcelJS from 'exceljs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
-import { signFixtureAccess } from './auth-session-fixture.js';
+import { injectFixtureStdio, signFixtureAccess } from './auth-session-fixture.js';
 
 const id = () => randomUUID();
 const orgId = id();
@@ -48,6 +48,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     const { savedReportRoutes } = await import('../src/modules/analytics/saved-report-routes.js');
     app = Fastify();
     await app.register(fastifyJwt, { secret: 'local-report-test-secret-not-for-running-a-server' });
+    const { mountMcpStdioAuthorization } = await import('../src/modules/mcp-auth/routes.js');
+    mountMcpStdioAuthorization(app);
     for (const routes of [dashboardRoutes, dashboardActionHubRoutes, reportRoutes, reportAnalyticsRoutes, analyticsRoutes, savedReportRoutes]) {
       await app.register(routes);
     }
@@ -126,10 +128,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     const web = await browser(url);
     expect(web.statusCode).toBe(200);
     expect(web.json()).toEqual({ from, to, timezone: 'UTC', data: [{ date: to, sent: 1, received: 1, total: 2 }] });
-    const stdio = await app.inject({
-      method: 'GET', url,
-      headers: { authorization: 'Bearer ' + access.get(manager.id), 'x-zalocrm-mcp-client': 'stdio' },
-    });
+    const stdio = await injectFixtureStdio(app, access.get(manager.id)!, 'GET', url);
     expect(stdio.json()).toEqual(web.json());
     const delegated = await app.inject({
       method: 'GET', url,

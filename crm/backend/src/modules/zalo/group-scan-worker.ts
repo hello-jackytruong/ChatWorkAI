@@ -15,11 +15,13 @@
 // (category group_read/query). KHÔNG thêm limiter thứ 2. Burst group_read /
 // session-expire ném lỗi → BullMQ retry/backoff (xem group-scan-queue.ts) lo.
 
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { checkZaloAccess } from './zalo-access-middleware.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { scanGroupRoster } from './group-roster.js';
+import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
+import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
 
 export async function processGroupScan(scanId: string, legacyRequester?: string): Promise<void> {
   const scan = await runSystemQuery(() => prisma.groupScan.findUnique({ where: { id: scanId } }));
@@ -29,6 +31,8 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
   }
   const { orgId, zaloAccountId } = scan;
   const requestedById = scan.requestedById ?? legacyRequester;
+  const provenance = (scan.mcpProvenance as McpProvenance | null) ??
+    (requestedById ? { orgId, actorId: requestedById, source: 'worker' as const } : null);
   if (['completed', 'failed', 'partial'].includes(scan.state)) return;
   return withTenant(orgId, async () => {
     const mayScan = async () => {
@@ -41,14 +45,16 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
         userId: requestedById, orgId, role: actor.role, zaloAccountId, minPermission: 'read',
       }) === 'ok';
     };
-    const stopIfRevoked = async () => {
-      if (await mayScan()) return false;
+    async function markDenied(reason: string) {
       await prisma.groupScan.update({ where: { id: scanId }, data: {
-        state: 'failed', error: 'access_revoked', completedAt: new Date(),
+        state: 'failed', error: reason, completedAt: new Date(),
       } });
-      return true;
-    };
-    if (await stopIfRevoked()) return;
+      await recordMcpJobOutcome(provenance, scanId, 'group_scan_job', 'denied', reason);
+    }
+    if (!await mayScan()) {
+      await markDenied('access_revoked');
+      return;
+    }
     const groupIds: string[] = Array.isArray(scan.groupIds)
       ? (scan.groupIds as unknown[]).map(String)
       : [];
@@ -60,20 +66,35 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
       if (idx >= 0) startIdx = idx + 1; // group ở resumeCursor đã xong → bắt đầu sau nó
     }
 
-    await prisma.groupScan.update({
+    const markRunning = (db: Pick<typeof prisma, 'groupScan'>) => db.groupScan.update({
       where: { id: scanId },
-      data: {
-        state: 'running',
-        startedAt: scan.startedAt ?? new Date(),
-        totalGroups: groupIds.length,
-      },
+      data: { state: 'running', startedAt: scan.startedAt ?? new Date(), totalGroups: groupIds.length },
     });
+    if (provenance) {
+      const denial = await tenantTransaction(async tx => {
+        const denied = await authorizeMcpDispatch(provenance);
+        if (!denied) await markRunning(tx);
+        return denied;
+      });
+      if (denial) {
+        await markDenied(denial);
+        return;
+      }
+    } else await markRunning(prisma);
 
     let anyFailed = false;
     let anyTruncated = false;
 
     for (let i = startIdx; i < groupIds.length; i++) {
-      if (i > startIdx && await stopIfRevoked()) return;
+      if (i > startIdx && !await mayScan()) {
+        await markDenied('access_revoked');
+        return;
+      }
+      const denial = provenance ? await authorizeMcpDispatch(provenance) : null;
+      if (denial) {
+        await markDenied(denial);
+        return;
+      }
       const groupId = groupIds[i];
       try {
         const added = await scanGroupRoster(orgId, zaloAccountId, groupId);
@@ -109,6 +130,7 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
       where: { id: scanId },
       data: { state: finalState, completedAt: new Date() },
     });
+    await recordMcpJobOutcome(provenance, scanId, 'group_scan_job', finalState === 'completed' ? 'success' : 'partial');
     logger.info(`[group-scan-worker] scan=${scanId} done state=${finalState}`);
   });
 }
