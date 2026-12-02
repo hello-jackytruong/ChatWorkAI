@@ -15,6 +15,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo friend intake in Postg
       INSERT INTO zalo_accounts(id,org_id,owner_user_id,status,zalo_uid) VALUES('a','org','owner','connected','me');
       INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES('a','org','zalo_personal','me','a');
       INSERT INTO chatbot_assistants(id,org_id,draft) VALUES('agent','org','{}');
+      INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+        VALUES('initial-revision','org','agent',1,'{"skillRevisionIds":[]}','owner');
+      UPDATE chatbot_assistants SET published_revision_id='initial-revision' WHERE id='agent';
       INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,config,principal_id,enabled_at)
         VALUES('bot','org','agent','B','auto',true,'{"acceptFriends":true}','owner',now()-interval '1 hour');
       INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org','a','bot');

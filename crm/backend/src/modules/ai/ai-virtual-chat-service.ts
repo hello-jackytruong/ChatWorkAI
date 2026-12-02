@@ -24,6 +24,11 @@ import { safeParseEntities, type ExtractedEntities } from './schemas/extracted-e
 import { withTenant } from '../../shared/tenant/tenant-context.js';
 import { assertAiCapability, auditAiAction } from './ai-capabilities.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
+import { loadCurrentPrincipal, type PrincipalClaim } from '../auth/current-principal.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
+import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
+import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 
 const THROTTLE_MS = 5_000;
 const throttleMap = new Map<string, number>(); // in-memory fallback (no Redis)
@@ -33,6 +38,8 @@ interface TriggerInput {
   conversationId: string;
   triggerMessageId: string;
   orgId: string;
+  actor: PrincipalClaim;
+  privacyCookie?: string;
 }
 
 /**
@@ -54,8 +61,26 @@ async function runVirtualChatAiReply(
   io: Server | null,
 ): Promise<void> {
   try {
-    const { conversationId, triggerMessageId, orgId } = input;
+    const { conversationId, triggerMessageId, orgId, actor } = input;
+    if (actor.orgId !== orgId) return;
 
+    async function authorizedConversation() {
+      const principal = await loadCurrentPrincipal(actor);
+      if (!principal || !await userHasGrant(principal.id, 'ai', 'access') ||
+          !await userHasGrant(principal.id, 'conversation', 'edit')) return null;
+      const conversation = await prisma.conversation.findFirst({
+        where: { id: conversationId, orgId, deletedAt: null, isVirtual: true, zaloAccount: { archivedAt: null } },
+        select: { zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } } },
+      });
+      if (!conversation || (await checkZaloAccess({ userId: principal.id, orgId, role: principal.role,
+        zaloAccountId: conversation.zaloAccountId, minPermission: 'chat' })) !== 'ok') return null;
+      if (conversation.zaloAccount.privacyMode === 'sub') return conversation;
+      const privacy = await buildPrivacyContext({ user: principal, headers: { cookie: input.privacyCookie } });
+      return canSeeConversationContent(conversation, privacy) ? conversation : null;
+    }
+
+    const conv = await authorizedConversation();
+    if (!conv) return;
     // 1. Throttle 5s/conversation
     const lastFire = throttleMap.get(conversationId) ?? 0;
     if (Date.now() - lastFire < THROTTLE_MS) {
@@ -83,6 +108,8 @@ async function runVirtualChatAiReply(
       return;
     }
 
+    const scope = { orgId, accountId: conv.zaloAccountId };
+
     // 4. Build context
     const ctx = await buildContext(conversationId, orgId);
     if (!ctx) return;
@@ -108,7 +135,7 @@ async function runVirtualChatAiReply(
       ]));
     } catch (err) {
       if (err instanceof DailyQuotaExceeded) {
-        io?.to(`org:${orgId}`).emit('chat:ai-quota-exhausted', { orgId, usedToday: err.usedToday, maxDaily: err.maxDaily });
+        await emitNickEvent(io, scope, 'chat:ai-quota-exhausted', { orgId, usedToday: err.usedToday, maxDaily: err.maxDaily });
       }
       logger.warn(`[ai-virtual-chat] AI failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -122,6 +149,7 @@ async function runVirtualChatAiReply(
     }
 
     // 7. Save AI message + emit socket — capability check (deny-by-default).
+    if (!await authorizedConversation()) return;
     assertAiCapability('save_ai_message');
     const localMsgId = `local:${randomUUID()}`;
     const aiMessage = await prisma.message.create({
@@ -166,24 +194,18 @@ async function runVirtualChatAiReply(
     auditAiAction(orgId, 'virtual_chat_reply', { conversationId, messageId: aiMessage.id });
 
     const safeMessage = { ...aiMessage, zaloMsgIdNum: null as string | null };
-    const conv = await prisma.conversation.findUnique({
-      where: { id: conversationId },
-      select: { zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } } },
-    });
-    // PRIVACY 2026-06-11: qua emit-chat (redact + scope org).
     await emitChatMessage({
       io,
       orgId,
-      accountId: conv?.zaloAccountId ?? '',
+      accountId: conv.zaloAccountId,
       conversationId,
       message: safeMessage,
-      privacyMode: conv?.zaloAccount?.privacyMode ?? 'sub',
-      ownerUserId: conv?.zaloAccount?.ownerUserId ?? null,
+      privacyMode: conv.zaloAccount.privacyMode,
+      ownerUserId: conv.zaloAccount.ownerUserId,
       extra: { _virtual: true, _aiAssistant: true },
     });
     if (entities) {
-      // ai-suggestion chỉ là entities (metadata), scope org để chặn cross-tenant.
-      io?.to(`org:${orgId}`).emit('chat:ai-suggestion', {
+      await emitNickEvent(io, scope, 'chat:ai-suggestion', {
         conversationId,
         messageId: aiMessage.id,
         entities,

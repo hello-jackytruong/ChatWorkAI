@@ -3,6 +3,7 @@
  * Permission levels: read (view messages), chat (send messages), admin (manage account).
  * All write operations require owner/admin role.
  */
+import { emitUserEvent } from '../../shared/realtime/emit-scoped.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { requireAccountManagement } from './zalo-scope.js';
@@ -16,11 +17,11 @@ type Permission = (typeof VALID_PERMISSIONS)[number];
 
 /**
  * Báo cho user bị ảnh hưởng (grant/đổi/gỡ quyền) qua socket → client tự refetch
- * danh sách nick + rớt nick khỏi UI NGAY, không cần F5. Phát tới room `user:${userId}`.
+ * danh sách nick + rớt nick khỏi UI sau khi quyền thay đổi.
  * action: 'granted' | 'updated' | 'revoked'.
  */
-function notifyAccessChanged(userId: string, zaloAccountId: string, action: string, permission: string | null): void {
-  getIo()?.to(`user:${userId}`).emit('zalo:access-changed', { zaloAccountId, action, permission });
+function notifyAccessChanged(orgId: string, userId: string, zaloAccountId: string, action: string, permission: string | null): void {
+  void emitUserEvent(getIo(), { orgId, userId }, 'zalo:access-changed', { zaloAccountId, action, permission });
 }
 
 export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
@@ -84,7 +85,7 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         });
         logger.info(`Zalo access granted: ${targetUser.email} → account ${id} (${permission}) by ${user.email}`);
-        notifyAccessChanged(userId, id, 'granted', permission);
+        notifyAccessChanged(user.orgId, userId, id, 'granted', permission);
         return reply.status(201).send(access);
       } catch {
         // Unique constraint violation — access already exists
@@ -134,7 +135,7 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         });
         logger.info(`Zalo access updated: accessId ${accessId} → ${permission} by ${user.email}`);
-        notifyAccessChanged(access.userId, id, 'updated', permission);
+        notifyAccessChanged(user.orgId, access.userId, id, 'updated', permission);
         return access;
       } catch {
         return reply.status(404).send({ error: 'Access record not found' });
@@ -174,7 +175,7 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
       try {
         const deleted = await prisma.zaloAccountAccess.delete({ where: { id: accessId, zaloAccountId: id } });
         logger.info(`Zalo access revoked: accessId ${accessId} by ${user.email}`);
-        notifyAccessChanged(deleted.userId, id, 'revoked', null);
+        notifyAccessChanged(user.orgId, deleted.userId, id, 'revoked', null);
         return reply.status(204).send();
       } catch {
         return reply.status(404).send({ error: 'Access record not found' });

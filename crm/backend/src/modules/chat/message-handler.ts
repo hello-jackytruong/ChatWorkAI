@@ -853,7 +853,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
         select: { id: true, fullName: true },
       });
       // Emit webhook for new contact created
-      emitWebhook(orgId, 'contact.created', { contactId: groupContact.id, fullName: groupContact.fullName });
+      emitWebhook(orgId, 'contact.created', { contactId: groupContact.id, fullName: groupContact.fullName }, msg.accountId);
     } else if (msg.groupName && groupContact.fullName !== msg.groupName) {
       await prisma.contact.update({
         where: { id: groupContact.id },
@@ -956,7 +956,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
       select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
     }, 'message-upsert') as { id: string; fullName: string | null; zaloGlobalId: string | null; zaloUid: string | null };
     contact = created;
-    emitWebhook(orgId, 'contact.created', { contactId: contact.id, fullName: contact.fullName });
+    emitWebhook(orgId, 'contact.created', { contactId: contact.id, fullName: contact.fullName }, msg.accountId);
   } else {
     // Backfill globalId/username nếu vừa resolve được, hoặc cập nhật fullName từ Unknown.
     const patch: { zaloGlobalId?: string; zaloUsername?: string; fullName?: string; zaloUid?: string } = {};

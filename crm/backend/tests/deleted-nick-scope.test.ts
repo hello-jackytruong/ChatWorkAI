@@ -6,7 +6,7 @@
  * archived-có-uid của mình) ngoài `accessibleIds` (chỉ nick còn sống). Bất biến:
  *   • viewer A → displayableIds gồm A-deleted + A-live; accessibleIds chỉ A-live.
  *   • viewer B → KHÔNG thấy nick của A (cả deleted lẫn live).
- *   • admin → thấy tất cả nick displayable trong org.
+ *   • admin → xem danh sách nick toàn tổ chức trong trang quản lý.
  *
  * Convention zalo-ghost-fix: mock prisma. Mock mô phỏng DB đã lọc DISPLAYABLE_NICK_WHERE +
  * ownerUserId (Prisma where) — test khoá cách getZaloScope DỰNG output từ rows trả về.
@@ -63,7 +63,10 @@ describe('deleted-nick-scope — displayableIds gồm nick xóa của owner', ()
     // owned query phải AND DISPLAYABLE + đúng org + ownerUserId của A
     const ownedWhere = prismaMock.zaloAccount.findMany.mock.calls[0][0].where;
     expect(ownedWhere.orgId).toBe(ORG);
-    expect(ownedWhere.OR).toEqual(DISPLAYABLE_NICK_WHERE.OR);
+    expect(ownedWhere.AND).toEqual([
+      DISPLAYABLE_NICK_WHERE,
+      { OR: [{ ownerUserId: 'A' }, { access: { some: { userId: 'A', permission: { in: ['read', 'chat', 'admin'] } } } }] },
+    ]);
   });
 
   it('viewer B (member): KHÔNG thấy A-deleted (nick xóa của người khác không lọt scope)', async () => {
@@ -78,17 +81,17 @@ describe('deleted-nick-scope — displayableIds gồm nick xóa của owner', ()
     expect(scope.accessibleIds).toEqual([]); // nick xóa không gửi được
   });
 
-  it('admin: thấy CẢ nick xóa của mọi owner trong org (displayable), org giữ nguyên', async () => {
+  it('admin: xem cả nick xóa trong phạm vi quản lý của tổ chức', async () => {
     // admin nhánh: 1 findMany duy nhất trả toàn bộ displayable trong org.
     prismaMock.zaloAccount.findMany.mockResolvedValue([A_DELETED, B_DELETED, A_LIVE]);
 
-    const scope = await getZaloScope('ADMIN', ORG, 'admin');
+    const scope = await getZaloScope('ADMIN', ORG, 'admin', 'management');
 
     expect(scope.isOrgAdmin).toBe(true);
     expect(scope.displayableIds.sort()).toEqual(['A-deleted', 'A-live', 'B-deleted']);
     expect(scope.accessibleIds).toEqual(['A-live']); // chỉ nick còn sống gửi được
     const adminWhere = prismaMock.zaloAccount.findMany.mock.calls[0][0].where;
     expect(adminWhere.orgId).toBe(ORG);
-    expect(adminWhere.OR).toEqual(DISPLAYABLE_NICK_WHERE.OR);
+    expect(adminWhere.AND).toEqual([DISPLAYABLE_NICK_WHERE]);
   });
 });

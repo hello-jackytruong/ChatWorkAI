@@ -6,9 +6,10 @@ import { prisma, tenantTransaction } from '../../../shared/database/prisma-clien
 import { withTenant } from '../../../shared/tenant/tenant-context.js';
 import { hasZaloAccess } from '../../zalo/zalo-access-middleware.js';
 import { userHasGrant } from '../../rbac/permission-group-service.js';
-import { assertContactVisible } from '../../contacts/contact-scope.js';
+import { assertContactEditable } from '../../contacts/contact-scope.js';
 import { checkAssistantEvidence, getAssistantRevision, getAssistant } from '../catalog/service.js';
 import { getRun } from './store.js';
+import { actorHasGrants } from '../channel-context.js';
 import { loadBot, scopedSql } from '../store.js';
 import { visibleTools, validArgs } from './tools.js';
 import type { RunInput } from './store.js';
@@ -31,10 +32,17 @@ type Grant = { runId: string; i: RunInput; allowed: string[]; clientId: string; 
 const active = new Map<string, Grant>();
 function registration(i: Pick<RunInput, 'orgId' | 'principalId'>): Registration | undefined {
   if (!isMcpOAuthEnabled()) return;
-  const clients = JSON.parse(process.env.MCP_OAUTH_CLIENTS_JSON ?? '[]') as Registration[];
+  let clients: Registration[];
+  try {
+    const configured: unknown = JSON.parse(process.env.MCP_OAUTH_CLIENTS_JSON ?? '[]');
+    clients = Array.isArray(configured) ? configured : [];
+  } catch {
+    return;
+  }
   return clients.find(
     (c) =>
-      c.worker?.chatbot === true &&
+      c?.worker?.chatbot === true &&
+      Array.isArray(c.worker.scopes) &&
       c.worker.orgId === i.orgId &&
       c.worker.userId === i.principalId &&
       c.worker.scopes.includes('crm:write'),
@@ -50,6 +58,7 @@ async function contactFor(i: RunInput, runId: string) {
     run.accountId !== i.accountId ||
     run.threadId !== i.threadId ||
     run.botId !== i.botId ||
+    run.botRevision !== i.botRevision ||
     run.permission !== i.permission ||
     run.mode !== i.mode ||
     run.kind !== i.kind ||
@@ -78,7 +87,9 @@ async function contactFor(i: RunInput, runId: string) {
   });
   if (
     !user ||
-    !(await userHasGrant(i.principalId, 'contact', 'edit')) ||
+    !await actorHasGrants(scopedSql, i.orgId, i.principalId, [
+      ['mcp', 'access'], ['contact', 'edit'], ['conversation', 'access'],
+    ]) ||
     !(await hasZaloAccess({
       userId: i.principalId,
       orgId: i.orgId,
@@ -100,17 +111,20 @@ async function contactFor(i: RunInput, runId: string) {
     },
     select: { contactId: true },
   });
-  if (
-    !conv?.contactId ||
-    !(await assertContactVisible({
-      orgId: i.orgId,
-      userId: i.principalId,
-      legacyRole: user.role,
-      contactId: conv.contactId,
-    }))
-  )
-    return null;
+  if (!conv?.contactId) return null;
+  try {
+    await assertContactEditable({
+      orgId: i.orgId, userId: i.principalId, legacyRole: user.role, contactId: conv.contactId,
+    });
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode === 403) return null;
+    throw error;
+  }
   return conv.contactId;
+}
+async function canUseCrmTool(i: RunInput, tool: string) {
+  if (tool === 'add_contact_note') return true; // contactFor checks contact.edit and write scope.
+  return tool === 'create_appointment' && await userHasGrant(i.principalId, 'appointment', 'create');
 }
 export async function resolveRunGrant(key: string, auth: Auth) {
   const g = active.get(key);
@@ -120,6 +134,7 @@ export async function resolveRunGrant(key: string, auth: Auth) {
     !auth.chatbot ||
     auth.actor !== 'worker' ||
     g.clientId !== auth.clientId ||
+    registration(g.i)?.client_id !== g.clientId ||
     auth.orgId !== g.i.orgId ||
     auth.userId !== g.i.principalId ||
     !auth.scopes.includes('crm:write')
@@ -128,13 +143,15 @@ export async function resolveRunGrant(key: string, auth: Auth) {
   const i = g.i;
   if (!(await withTenant(i.orgId, () => contactFor(i, g.runId)))) return null;
   return {
-    tools: g.allowed,
+    tools: (await Promise.all(g.allowed.map(async (tool) => await canUseCrmTool(i, tool) ? tool : null))).filter(tool => tool !== null),
     execute: (tool: string, args: Record<string, string>, client: Client) =>
       withTenant(i.orgId, async () => {
         if (
           active.get(key) !== g ||
           Date.now() >= g.expires ||
           !g.allowed.includes(tool) ||
+          registration(i)?.client_id !== g.clientId ||
+          !await canUseCrmTool(i, tool) ||
           !validArgs(tool, args)
         )
           throw new Error('grant_denied');
@@ -158,7 +175,8 @@ export async function resolveRunGrant(key: string, auth: Auth) {
         if (!live) return { operationId: id, status };
         let outcome = 'unknown';
         try {
-          if (!isChatbotMcpWritesEnabled() || !(await contactFor(i, g.runId))) {
+          if (!isChatbotMcpWritesEnabled() || registration(i)?.client_id !== g.clientId ||
+              !await canUseCrmTool(i, tool) || !(await contactFor(i, g.runId))) {
             outcome = 'denied';
             throw new Error('scope_revoked');
           }
@@ -194,11 +212,13 @@ export async function openToolGrant(i: RunInput, runId: string, allowlist: strin
   if (!client || !(await contactFor(i, runId))) return null;
   const run = await getRun(i.orgId, runId);
   const revision = await getAssistantRevision(i.orgId, i.assistantId, run.revisionId!);
-  const tools = visibleTools(
+  const candidates = visibleTools(
     i.permission!,
     allowlist.filter((t) => botTools(i.botConfig, revision.toolAllowlist).includes(t)),
     ['add_contact_note', 'create_appointment'],
   ).filter((n) => !n.endsWith('document') && !n.endsWith('documents'));
+  const tools = (await Promise.all(candidates.map(async (tool) => await canUseCrmTool(i, tool) ? tool : null)))
+    .filter(tool => tool !== null);
   if (!tools.length) return null;
   const issuer = new URL(process.env.MCP_OAUTH_ISSUER || config.appUrl);
   const resource = new URL(process.env.MCP_RESOURCE_URL || '/mcp', issuer).href;

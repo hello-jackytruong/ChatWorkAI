@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
 import { getConversionFunnel, getTeamPerformance, getResponseTimeAnalysis, executeCustomReport } from './analytics-service.js';
@@ -21,9 +22,9 @@ const periodReports = {
 
 const notFound = { error: 'Report not found' };
 
-async function ownedReports(request: FastifyRequest) {
+async function ownedReports(request: FastifyRequest, purpose: 'read' | 'write' = 'read') {
   const { orgId, id: userId, role } = request.user!;
-  const scope = await getOwnerScope({ orgId, userId, legacyRole: role });
+  const scope = await getOwnerScope({ orgId, userId, legacyRole: role, purpose });
   return { orgId, ...applyOwnerScope(scope, 'createdBy') };
 }
 
@@ -47,6 +48,7 @@ function saveError(reply: FastifyReply, err: unknown, operation: string) {
 
 export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', requireGrant('engagement_score', 'access'));
 
   app.get('/api/v1/saved-reports', async (request, reply) => {
     try {
@@ -104,7 +106,7 @@ export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   app.put('/api/v1/saved-reports/:id', async (request, reply) => {
     try {
       const { id } = request.params as { id: string };
-      const where = { id, ...await ownedReports(request) };
+      const where = { id, ...await ownedReports(request, 'write') };
       const report = await prisma.savedReport.findFirst({ where });
       if (!report) return reply.code(404).send(notFound);
       const body = record(request.body);
@@ -127,7 +129,7 @@ export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/api/v1/saved-reports/:id', async (request, reply) => {
     try {
       const { id } = request.params as { id: string };
-      await prisma.savedReport.delete({ where: { id, ...await ownedReports(request) } });
+      await prisma.savedReport.delete({ where: { id, ...await ownedReports(request, 'write') } });
       return { success: true };
     } catch (err) {
       return saveError(reply, err, 'delete');
@@ -139,7 +141,7 @@ export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
       const { id } = request.params as { id: string };
       const report = await prisma.savedReport.findFirst({ where: { id, ...await ownedReports(request) } });
       if (!report) return reply.code(404).send(notFound);
-      const scope = await authorizedReportScope(request, reply);
+      const scope = await authorizedReportScope(request, reply, 'analytics');
       if (!scope) return;
       const { orgId } = request.user!;
       if (!validSavedReportType(report.type)) return reply.code(400).send({ error: 'Unknown report type' });

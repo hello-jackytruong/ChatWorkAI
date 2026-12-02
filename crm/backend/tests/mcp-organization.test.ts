@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => {
   const settings = new Map<string, string>();
   const operationResults = new Map<string, string>();
+  const credentials: { orgId: string; expiresAt: Date; revokedAt: Date | null; updatedAt: Date; fingerprint: string }[] = [];
   return {
-    settings, operationResults,
+    settings, operationResults, credentials,
     actor: { id: 'staff-a', orgId: 'org-a', role: 'member', email: 'a@example.test' },
     grants: new Set<string>(),
     provision: vi.fn(async () => ({ chatId: 'private-chat-id' })),
@@ -31,6 +32,10 @@ const state = vi.hoisted(() => {
       appSetting: {
         findFirst: vi.fn(async ({ where }) => settings.has(where.settingKey) ? { valuePlain: settings.get(where.settingKey), updatedAt: new Date(0) } : null),
         upsert: vi.fn(async ({ create }) => { settings.set(create.settingKey, create.valuePlain); }),
+      },
+      publicApiCredential: {
+        findFirst: vi.fn(async ({ where }: { where: { orgId: string } }) =>
+          credentials.find((entry) => entry.orgId === where.orgId && !entry.revokedAt && entry.expiresAt > new Date()) ?? null),
       },
       integration: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
       syncLog: { findMany: vi.fn() },
@@ -121,28 +126,63 @@ beforeEach(() => {
   state.grants.clear();
   state.settings.clear();
   state.operationResults.clear();
+  state.credentials.length = 0;
   state.notificationType = 'password_reset';
 });
 
 describe('organization MCP boundaries', () => {
-  it('authorizes rotation handoff separately, leaves the old key untouched, and exposes metadata only', async () => {
+  it('requires Public API permissions for credential handoff and exposes only safe scoped-key status', async () => {
     const app = fixture();
+    const legacyKey = 'retired-fixture-credential';
+    state.settings.set('public_api_key', legacyKey);
+    const path = base + '/settings/api-key';
+    const handoff = () => app.inject({ method: 'GET', url: path + '/rotation-handoff', headers: mcp });
+    const read = () => app.inject({ method: 'GET', url: path, headers: mcp });
+
     state.grants.add('webhook:access');
-    state.settings.set('public_api_key', 'zcrm_0123456789abcdef0123456789abcdef0123456789abcdef');
-    const old = state.settings.get('public_api_key');
-    const handoff = () => app.inject({ method: 'GET', url: base + '/settings/api-key/rotation-handoff', headers: mcp });
-    expect((await handoff()).statusCode).toBe(403);
     state.grants.add('webhook:create');
+    expect((await handoff()).statusCode).toBe(403);
+    expect((await read()).statusCode).toBe(403);
+
+    state.grants.add('public_api:access');
+    expect((await handoff()).statusCode).toBe(403);
+    expect((await read()).json()).toEqual({ configured: false, updatedAt: null });
+
+    state.grants.add('public_api:create');
     const result = await handoff();
     expect(result.statusCode).toBe(200);
-    expect(result.json()).toMatchObject({ status: 'requires_web', settingsPath: '/settings/dev/api' });
-    expect(state.settings.get('public_api_key')).toBe(old);
-    const web = await app.inject({ method: 'POST', url: base + '/settings/api-key/generate' });
-    expect(web.json().key).toMatch(/^zcrm_[a-f0-9]{48}$/);
-    expect(state.settings.get('public_api_key')).toBe(web.json().key);
-    const read = await app.inject({ method: 'GET', url: base + '/settings/api-key', headers: mcp });
-    expect(read.json()).toMatchObject({ configured: true });
-    expect(read.json()).not.toHaveProperty('key');
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(result.json()).toEqual({
+      status: 'requires_web', settingsPath: '/settings/dev/api', configured: false, updatedAt: null,
+    });
+    expect(result.body).not.toContain(legacyKey);
+
+    const updatedAt = new Date('2026-01-01T09:00:00Z');
+    const active = { expiresAt: new Date(Date.now() + 60_000), revokedAt: null, updatedAt, fingerprint: 'fixture-fingerprint' };
+    state.credentials.push(
+      { ...active, orgId: 'other-org' },
+      { ...active, orgId: 'org-a', expiresAt: new Date(0) },
+      { ...active, orgId: 'org-a', revokedAt: new Date(0) },
+    );
+    expect((await read()).json()).toEqual({ configured: false, updatedAt: null });
+    state.credentials.push({ ...active, orgId: 'org-a' });
+    const metadata = await read();
+    expect(metadata.headers['cache-control']).toBe('no-store');
+    expect(metadata.json()).toEqual({ configured: true, updatedAt: updatedAt.toISOString() });
+    expect((await handoff()).json()).toEqual({
+      status: 'requires_web', settingsPath: '/settings/dev/api', configured: true, updatedAt: updatedAt.toISOString(),
+    });
+    expect(state.data.publicApiCredential.findFirst).toHaveBeenCalledWith({
+      where: { orgId: 'org-a', revokedAt: null, expiresAt: { gt: expect.any(Date) } },
+      orderBy: { updatedAt: 'desc' },
+      select: { updatedAt: true },
+    });
+
+    const direct = await app.inject({ method: 'POST', url: path + '/generate', headers: mcp });
+    expect(direct.statusCode).toBe(403);
+    expect(direct.json()).toEqual({ code: 'USE_WEB_FOR_API_KEY' });
+    expect(state.settings.get('public_api_key')).toBe(legacyKey);
+    expect(state.data.appSetting.upsert).not.toHaveBeenCalled();
     await app.close();
   });
 

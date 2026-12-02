@@ -365,72 +365,74 @@ interface AddCrmTagInput {
   color?: string;
 }
 
-export async function addCrmTag(input: AddCrmTagInput): Promise<{ tag: Tag; contactTagId: string }> {
-  const contact = await prisma.contact.findUnique({
+export async function addCrmTag(input: AddCrmTagInput, tx?: TxClient): Promise<{ tag: Tag; contactTagId: string }> {
+  if (tx) return addCrmTagToContact(tx, input);
+  return retryOnUniqueViolation(
+    () => tenantTransaction(client => addCrmTagToContact(client, input), { timeout: 10000 }),
+    'addCrmTag',
+  );
+}
+
+async function addCrmTagToContact(tx: TxClient, input: AddCrmTagInput) {
+  const contact = await tx.contact.findUnique({
     where: { id: input.contactId },
     select: { id: true, orgId: true },
   });
   if (!contact) throw new Error('CONTACT_NOT_FOUND');
 
-  return retryOnUniqueViolation(
-    () =>
-      tenantTransaction(async (tx) => {
-        let tag: Tag;
-        if (input.tagId) {
-          const t = await tx.tag.findFirst({
-            where: { id: input.tagId, orgId: contact.orgId, scope: 'crm', archivedAt: null },
-          });
-          if (!t) throw new Error('TAG_NOT_FOUND');
-          tag = t;
-        } else if (input.autoCreate && input.tagName) {
-          tag = await findOrCreateTag(tx, {
-            orgId: contact.orgId,
-            scope: 'crm',
-            source: input.source,
-            name: input.tagName,
-            color: input.color,
-          });
-        } else if (input.tagSlug) {
-          const t = await tx.tag.findFirst({
-            where: { orgId: contact.orgId, scope: 'crm', slug: input.tagSlug, zaloAccountId: null },
-          });
-          if (!t) throw new Error('TAG_NOT_FOUND');
-          tag = t;
-        } else {
-          throw new Error('TAG_INPUT_MISSING');
-        }
+  let tag: Tag;
+  if (input.tagId) {
+    const t = await tx.tag.findFirst({
+      where: { id: input.tagId, orgId: contact.orgId, scope: 'crm', archivedAt: null },
+    });
+    if (!t) throw new Error('TAG_NOT_FOUND');
+    tag = t;
+  } else if (input.autoCreate && input.tagName) {
+    tag = await findOrCreateTag(tx, {
+      orgId: contact.orgId,
+      scope: 'crm',
+      source: input.source,
+      name: input.tagName,
+      color: input.color,
+    });
+  } else if (input.tagSlug) {
+    const t = await tx.tag.findFirst({
+      where: { orgId: contact.orgId, scope: 'crm', slug: input.tagSlug, zaloAccountId: null },
+    });
+    if (!t) throw new Error('TAG_NOT_FOUND');
+    tag = t;
+  } else {
+    throw new Error('TAG_INPUT_MISSING');
+  }
 
-        const existing = await tx.contactTag.findUnique({
-          where: { contactId_tagId: { contactId: contact.id, tagId: tag.id } },
-        });
-        let contactTagId: string;
-        if (existing) {
-          if (existing.removedAt) {
-            await tx.contactTag.update({
-              where: { id: existing.id },
-              data: { removedAt: null, removedBy: null, addedBy: input.addedBy, addedVia: input.source, addedAt: new Date() },
-            });
-          }
-          contactTagId = existing.id;
-        } else {
-          const created = await tx.contactTag.create({
-            data: {
-              contactId: contact.id,
-              tagId: tag.id,
-              addedBy: input.addedBy,
-              addedVia: input.source,
-            },
-          });
-          contactTagId = created.id;
-        }
+  const existing = await tx.contactTag.findUnique({
+    where: { contactId_tagId: { contactId: contact.id, tagId: tag.id } },
+  });
+  let contactTagId: string;
+  if (existing) {
+    if (existing.removedAt) {
+      await tx.contactTag.update({
+        where: { id: existing.id },
+        data: { removedAt: null, removedBy: null, addedBy: input.addedBy, addedVia: input.source, addedAt: new Date() },
+      });
+    }
+    contactTagId = existing.id;
+  } else {
+    const created = await tx.contactTag.create({
+      data: {
+        contactId: contact.id,
+        tagId: tag.id,
+        addedBy: input.addedBy,
+        addedVia: input.source,
+      },
+    });
+    contactTagId = created.id;
+  }
 
-        // Dual-write Contact.tags
-        await dualWriteLegacyContact(tx, contact.id, tag, 'add');
+  // Dual-write Contact.tags
+  await dualWriteLegacyContact(tx, contact.id, tag, 'add');
 
-        return { tag, contactTagId };
-      }, { timeout: 10000 }),
-    'addCrmTag'
-  );
+  return { tag, contactTagId };
 }
 
 export async function removeCrmTag(input: {

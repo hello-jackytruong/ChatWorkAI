@@ -14,10 +14,11 @@ import type { Server } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
-import { buildPrivacyContext } from '../privacy/redact.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
-import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
+import { buildPrivacyContext, canSeeConversationContent, type PrivacyContext } from '../privacy/redact.js';
+import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
+import { readableZaloPermissions, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
@@ -127,6 +128,118 @@ interface SaveOneResult {
   reason?: string;
 }
 
+function readableChatMediaWhere(userId: string, orgId: string, privacy: PrivacyContext): Prisma.MessageWhereInput {
+  return {
+    isDeleted: false,
+    conversation: {
+      orgId,
+      deletedAt: null,
+      zaloAccount: {
+        orgId,
+        AND: [DISPLAYABLE_NICK_WHERE, zaloContentWhere(userId), {
+          OR: [
+            { privacyMode: 'sub' },
+            ...(privacy.privacyUnlocked ? [{ privacyMode: 'main', ownerUserId: userId }] : []),
+          ],
+        }],
+      },
+    },
+  };
+}
+
+function libraryContentWhere(userId: string, orgId: string, unlocked: boolean): Prisma.MediaAssetWhereInput {
+  return {
+    OR: [
+      { visibility: 'public' },
+      { source: { not: 'saved_from_chat' }, sourceIsPrivateNick: false, sourceZaloAccountId: null },
+      {
+        sourceIsPrivateNick: false,
+        sourceZaloAccount: { orgId, privacyMode: 'sub', ...zaloContentWhere(userId) },
+      },
+      ...(unlocked ? [{
+        ownerUserId: userId,
+        sourceZaloAccount: { orgId, ownerUserId: userId, privacyMode: { in: ['sub', 'main'] } },
+      }] : []),
+    ],
+  };
+}
+
+function findReadableChatMedia(ids: string[], userId: string, orgId: string, privacy: PrivacyContext) {
+  return prisma.message.findMany({
+    where: { id: { in: ids }, ...readableChatMediaWhere(userId, orgId, privacy) },
+    select: {
+      id: true, content: true, contentType: true, sentAt: true, conversationId: true,
+      conversation: { select: { zaloAccount: { select: { id: true, privacyMode: true, ownerUserId: true, displayName: true } } } },
+    },
+  });
+}
+
+async function chatReferencesMedia(url: string, key: string, privacy: PrivacyContext) {
+  // The download URL is an existing client contract. Prove it came from an
+  // accessible attachment, checking only attachment fields on supported messages.
+  const scope = /^media\/([^/]+)\/(contacts|groups|conversations)\/([^/]+)\//.exec(key);
+  if (scope && scope[1] !== privacy.orgId) return false;
+  // Contact merges and splits can reassign a conversation without moving its media.
+  const ownerFilter = scope?.[2] === 'groups' ? Prisma.sql`AND c.external_thread_id = ${scope[3]}`
+    : scope?.[2] === 'conversations' ? Prisma.sql`AND c.id = ${scope[3]}`
+    : Prisma.empty;
+  const [row] = await prisma.$queryRaw<{ allowed: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM messages m
+      JOIN conversations c ON c.id = m.conversation_id
+      JOIN zalo_accounts a ON a.id = c.zalo_account_id AND a.org_id = c.org_id
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN pg_input_is_valid(m.content, 'jsonb') THEN m.content::jsonb END AS data
+      ) payload
+      WHERE c.org_id = ${privacy.orgId} AND c.deleted_at IS NULL AND NOT m.is_deleted
+        ${ownerFilter}
+        AND m.content_type IN ('image', 'video', 'file', 'audio', 'voice')
+        AND (a.archived_at IS NULL OR a.zalo_uid IS NOT NULL)
+        AND (
+          (a.privacy_mode = 'sub' AND (
+            a.owner_user_id = ${privacy.viewerUserId} OR EXISTS (
+              SELECT 1 FROM zalo_account_access acl
+              WHERE acl.zalo_account_id = a.id AND acl.user_id = ${privacy.viewerUserId}
+                AND acl.permission = ANY(${[...readableZaloPermissions]}::text[])
+            )
+          )) OR (a.privacy_mode = 'main' AND a.owner_user_id = ${privacy.viewerUserId} AND ${privacy.privacyUnlocked})
+        )
+        AND (
+          m.content = ${url} OR (
+            strpos(m.content, ${url}) > 0 AND ${url} IN (
+              payload.data->>'href', payload.data->>'hdUrl', payload.data->>'normalUrl',
+              payload.data->>'url', payload.data->>'fileUrl'
+            )
+          )
+        )
+    ) AS allowed
+  `;
+  return row.allowed;
+}
+
+async function findMediaSendConversation(id: string, request: FastifyRequest, reply: FastifyReply) {
+  const { id: userId, orgId } = request.user;
+  const conversation = await prisma.conversation.findFirst({
+    where: { id, orgId, deletedAt: null, isVirtual: false, zaloAccount: { orgId, ...zaloContentWhere(userId, 'chat') } },
+    include: { zaloAccount: true },
+  });
+  if (!conversation) {
+    reply.code(404).send({ error: 'Không tìm thấy hội thoại' });
+    return;
+  }
+  const { privacyUnlocked } = await buildPrivacyContext(request);
+  if (!canSeeConversationContent(conversation, { viewerUserId: userId, orgId, privacyUnlocked })) {
+    reply.code(403).send({ error: 'Cần mở khoá nick riêng tư.', code: 'PRIVACY_LOCKED' });
+    return;
+  }
+  if (conversation.zaloAccount.archivedAt) {
+    reply.code(409).send({ error: 'Nick này đã bị xóa — chỉ xem lại lịch sử, không gửi được.', code: 'NICK_ARCHIVED' });
+    return;
+  }
+  return { conversation, privacyUnlocked };
+}
+
 /**
  * Lưu 1 tin nhắn (ảnh/file) vào kho — DRY helper cho /save-from-chat (1 tin) và
  * /save-from-chat-batch (cả album / chọn nhiều). KHÔNG throw: trả status để batch
@@ -135,26 +248,14 @@ interface SaveOneResult {
 async function saveOneMessageToMedia(args: {
   orgId: string;
   userId: string;
-  role: string;
-  privacyUnlocked: boolean;
-  messageId: string;
+  message: Awaited<ReturnType<typeof findReadableChatMedia>>[number];
   visibility?: 'private' | 'public';
 }): Promise<SaveOneResult> {
-  const { orgId, userId, messageId } = args;
-  const message = await prisma.message.findFirst({
-    where: { id: messageId, isDeleted: false, conversation: { orgId, deletedAt: null } },
-    include: { conversation: { include: { zaloAccount: true } } },
-  });
-  if (!message) return { messageId, status: 'error', reason: 'Không tìm thấy tin nhắn' };
+  const { orgId, userId, message } = args;
+  const { id: messageId } = message;
 
   const nick = message.conversation.zaloAccount;
   const isPrivateNick = nick.privacyMode === 'main';
-  if (await checkZaloAccess({ userId, orgId, role: args.role, zaloAccountId: nick.id, minPermission: 'read' }) !== 'ok') {
-    return { messageId, status: 'blocked', reason: 'Không có quyền xem tin nhắn ở nick này' };
-  }
-  if (isPrivateNick && !args.privacyUnlocked) {
-    return { messageId, status: 'blocked', reason: 'Cần mở khóa Quyền Riêng tư trước khi lưu tệp từ nick này' };
-  }
   const vis = resolveSavedVisibility({
     nickPrivacyMode: nick.privacyMode,
     nickOwnerUserId: nick.ownerUserId,
@@ -169,7 +270,13 @@ async function saveOneMessageToMedia(args: {
     return { messageId, status: 'skipped', reason: 'Tin này không có media để lưu' };
   }
   let parsed: any = {};
-  try { parsed = JSON.parse(message.content || '{}') ?? {}; } catch { /* not json */ }
+  try {
+    const content = JSON.parse(message.content || '{}');
+    if (content && typeof content === 'object') parsed = content;
+  } catch {
+    // Older image and video messages store the attachment URL directly.
+    if (message.content?.startsWith('http')) parsed.href = message.content;
+  }
   const url: string | undefined = parsed.href || parsed.hdUrl || parsed.normalUrl || parsed.url || parsed.fileUrl;
   if (!url) return { messageId, status: 'skipped', reason: 'Tin này không có media để lưu' };
 
@@ -274,9 +381,9 @@ async function saveOneMessageToMedia(args: {
 async function canUseMediaFolder(orgId: string, userId: string, folderId: string | null | undefined) {
   if (!folderId) return true;
   const all = await userHasGrant(userId, 'media', 'view_all');
-  return !!(await prisma.mediaAsset.findFirst({
+  return !!(await prisma.mediaAlbum.findFirst({
     where: {
-      id: folderId, orgId, kind: 'folder', archivedAt: null,
+      id: folderId, orgId, kind: 'folder',
       ...(!all ? { OR: [{ ownerUserId: userId }, { visibility: 'public' }] } : {}),
     },
     select: { id: true },
@@ -315,6 +422,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         orgId: user.orgId,
         archivedAt: null,
         ...scopeWhere,
+        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
       };
       if (q.kind) where.kind = q.kind;
       if (q.visibility) where.visibility = q.visibility;
@@ -540,17 +648,18 @@ export async function mediaRoutes(app: FastifyInstance) {
   // ── POST /api/v1/media/save-from-chat — "Lưu vào Media" từ bong bóng chat ──
   app.post(
     '/api/v1/media/save-from-chat',
-    { preHandler: requireGrant('media', 'create') },
+    { preHandler: [requireGrant('media', 'create'), requireGrant('conversation', 'access')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const user = request.user!;
-      const userId = (user as any).userId ?? user.id;
+      const { id: userId, orgId } = request.user;
       const body = request.body as { messageId: string; visibility?: 'private' | 'public' };
-      if (!body?.messageId) return reply.status(400).send({ error: 'messageId required' });
+      if (typeof body?.messageId !== 'string' || !body.messageId) return reply.status(400).send({ error: 'messageId required' });
+      if (body.visibility !== undefined && !['private', 'public'].includes(body.visibility)) {
+        return reply.status(400).send({ error: 'visibility không hợp lệ' });
+      }
 
-      const { privacyUnlocked } = await buildPrivacyContext(request);
-      const r = await saveOneMessageToMedia({
-        orgId: user.orgId, userId, role: user.role, privacyUnlocked, messageId: body.messageId, visibility: body.visibility,
-      });
+      const [message] = await findReadableChatMedia([body.messageId], userId, orgId, await buildPrivacyContext(request));
+      if (!message) return reply.code(404).send({ error: 'Không tìm thấy tin nhắn' });
+      const r = await saveOneMessageToMedia({ orgId, userId, message, visibility: body.visibility });
       if (r.status === 'blocked') return reply.status(403).send({ error: r.reason, code: 'PRIVACY_LOCKED' });
       if (r.status === 'error') return reply.status(r.reason === 'Không tìm thấy tin nhắn' ? 404 : 500).send({ error: r.reason });
       if (r.status === 'skipped') return reply.status(400).send({ error: r.reason });
@@ -563,21 +672,26 @@ export async function mediaRoutes(app: FastifyInstance) {
   // dedup (ảnh trùng không tốn thêm). 1 ảnh lỗi/blocked KHÔNG làm hỏng cả batch — trả per-item.
   app.post(
     '/api/v1/media/save-from-chat-batch',
-    { preHandler: requireGrant('media', 'create') },
+    { preHandler: [requireGrant('media', 'create'), requireGrant('conversation', 'access')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const user = request.user!;
-      const userId = (user as any).userId ?? user.id;
+      const { id: userId, orgId } = request.user;
       const body = request.body as { messageIds: string[]; visibility?: 'private' | 'public' };
       if (!Array.isArray(body?.messageIds) || !body.messageIds.length ||
           !body.messageIds.every(id => typeof id === 'string' && id.trim())) return reply.status(400).send({ error: 'messageIds required' });
       if (body.messageIds.length > 30) return reply.status(400).send({ error: 'Tối đa 30 ảnh/lần' });
+      if (body.visibility !== undefined && !['private', 'public'].includes(body.visibility)) {
+        return reply.status(400).send({ error: 'visibility không hợp lệ' });
+      }
 
-      const { privacyUnlocked } = await buildPrivacyContext(request);
+      const ids = [...new Set(body.messageIds)];
+      const messages = await findReadableChatMedia(ids, userId, orgId, await buildPrivacyContext(request));
+      if (messages.length !== ids.length) return reply.code(404).send({ error: 'Không tìm thấy tin nhắn' });
+      const byId = new Map(messages.map(message => [message.id, message]));
       const results: SaveOneResult[] = [];
-      for (const mid of new Set(body.messageIds)) {
+      for (const mid of ids) {
         try {
           results.push(await saveOneMessageToMedia({
-            orgId: user.orgId, userId, role: user.role, privacyUnlocked, messageId: mid, visibility: body.visibility,
+            orgId, userId, message: byId.get(mid)!, visibility: body.visibility,
           }));
         } catch (error) {
           logger.warn({ err: error, messageId: mid }, '[media] batch save item failed');
@@ -600,13 +714,18 @@ export async function mediaRoutes(app: FastifyInstance) {
   // ── POST /api/v1/media/:id/send — chèn 1 asset từ kho vào 1 hội thoại ──────
   app.post(
     '/api/v1/media/:id/send',
-    { preHandler: requireGrant('media', 'access') },
+    { preHandler: [requireGrant('media', 'access'), requireGrant('conversation', 'edit')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const { id } = request.params as { id: string };
       const body = request.body as { conversationId: string; caption?: string; addTags?: string[] };
-      if (!body?.conversationId) return reply.status(400).send({ error: 'conversationId required' });
+      if (typeof body?.conversationId !== 'string' || !body.conversationId.trim()) {
+        return reply.status(400).send({ error: 'conversationId required' });
+      }
+      const destination = await findMediaSendConversation(body.conversationId, request, reply);
+      if (!destination) return;
+      const { conversation, privacyUnlocked } = destination;
 
       // Asset phải thuộc org + (của mình HOẶC public HOẶC có view_all).
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
@@ -614,6 +733,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         where: {
           id, orgId: user.orgId, archivedAt: null,
           ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }),
+          AND: [libraryContentWhere(userId, user.orgId, privacyUnlocked)],
         },
         include: { blobs: { where: { variantType: { in: ['original', 'watermarked'] } } } },
       });
@@ -624,34 +744,12 @@ export async function mediaRoutes(app: FastifyInstance) {
       const blob = (asset.kind === 'image' && asset.watermarkEnabled && watermarked) ? watermarked : original;
       if (!blob) return reply.status(400).send({ error: 'Media chưa có dữ liệu (đã xóa khỏi kho?)' });
 
-      const conversation = await prisma.conversation.findFirst({
-        where: { id: body.conversationId, orgId: user.orgId },
-        include: { zaloAccount: true },
-      });
-      if (!conversation || conversation.deletedAt) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
-      if (await checkZaloAccess({
-        userId, orgId: user.orgId, role: user.role, zaloAccountId: conversation.zaloAccountId, minPermission: 'chat',
-      }) !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
-
-      // T7b (YC2 2026-06-20): chặn gửi media qua nick ĐÃ XÓA (archivedAt) trước check kết nối.
-      if (conversation.zaloAccount.archivedAt) {
-        return reply.status(409).send({ error: 'Nick này đã bị xóa — chỉ xem lại lịch sử, không gửi được.', code: 'NICK_ARCHIVED' });
-      }
-
-      // Guard sớm: nick phải đang KẾT NỐI (status connected) — tránh treo khi nick
-      // QR-pending/disconnected. zaloOps cũng check lại, nhưng báo sớm rõ hơn cho sale.
       const instance = zaloPool.getInstance(conversation.zaloAccountId);
       if (!instance?.api || instance.status !== 'connected') {
         return reply.status(400).send({
           error: 'Nick Zalo chưa kết nối (cần quét QR đăng nhập lại nick).',
           code: 'NICK_NOT_CONNECTED',
         });
-      }
-
-      // PRIVACY: nick Riêng tư → chỉ chính chủ gửi được (như chat-attachment).
-      if (conversation.zaloAccount.privacyMode === 'main'
-        && conversation.zaloAccount.ownerUserId !== userId) {
-        return reply.status(403).send({ error: 'Nick Riêng tư — chỉ chính chủ gửi được.', code: 'PRIVACY_LOCKED' });
       }
 
       const limits = await zaloRateLimiter.checkLimits(conversation.zaloAccountId);
@@ -791,10 +889,14 @@ export async function mediaRoutes(app: FastifyInstance) {
         name?: string; visibility?: 'private' | 'public';
         tagIds?: string[]; folderId?: string | null; confirmShare?: boolean;
       };
+      if (!body || (body.visibility !== undefined && !['private', 'public'].includes(body.visibility))) {
+        return reply.code(400).send({ error: 'visibility không hợp lệ' });
+      }
 
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       const asset = await prisma.mediaAsset.findFirst({
         where: { id, orgId: user.orgId, archivedAt: null, ...(canViewAll ? {} : { ownerUserId: userId }) },
+        include: { sourceZaloAccount: { select: { id: true, ownerUserId: true, orgId: true, privacyMode: true } } },
       });
       if (!asset) return reply.status(404).send({ error: 'Không tìm thấy media (hoặc không thuộc bạn)' });
 
@@ -807,16 +909,38 @@ export async function mediaRoutes(app: FastifyInstance) {
         return reply.status(404).send({ error: 'Media folder not found' });
       }
 
-      const sharingPrivateNickAsset = body.visibility === 'public' && asset.sourceIsPrivateNick;
-      if (sharingPrivateNickAsset && !body.confirmShare) {
+      const publishing = body.visibility === 'public' && asset.visibility !== 'public';
+      const fromChat = asset.source === 'saved_from_chat' || asset.sourceZaloAccountId !== null || asset.sourceIsPrivateNick;
+      const { sourceZaloAccount: sourceNick } = asset;
+      const sharingPrivateNickAsset = asset.sourceIsPrivateNick || sourceNick?.privacyMode === 'main';
+      const privacy = publishing && fromChat ? await buildPrivacyContext(request) : null;
+      if (privacy && (asset.ownerUserId !== userId || !sourceNick || sourceNick.orgId !== user.orgId ||
+          (sharingPrivateNickAsset
+            ? sourceNick.ownerUserId !== userId || !privacy.privacyUnlocked
+            : !await prisma.zaloAccount.findFirst({
+              where: { id: sourceNick.id, orgId: user.orgId, privacyMode: 'sub', ...zaloContentWhere(userId) },
+              select: { id: true },
+            })))) {
+        return reply.code(403).send({ error: 'Không có quyền chia sẻ nội dung cuộc hội thoại', code: 'PRIVACY_LOCKED' });
+      }
+      if (publishing && sharingPrivateNickAsset && body.confirmShare !== true) {
         return reply.status(409).send({
           error: 'Ảnh lưu từ nick Riêng tư — cần xác nhận trước khi chia sẻ Công khai.',
           code: 'NEED_SHARE_CONFIRM',
         });
       }
 
-      const updated = await prisma.mediaAsset.update({
-        where: { id },
+      const [updated] = await prisma.mediaAsset.updateManyAndReturn({
+        where: {
+          id, orgId: user.orgId, archivedAt: null,
+          ...(privacy && {
+            ownerUserId: userId,
+            sourceZaloAccountId: sourceNick!.id,
+            sourceZaloAccount: sharingPrivateNickAsset
+              ? { orgId: user.orgId, ownerUserId: userId, privacyMode: { in: ['sub', 'main'] } }
+              : { orgId: user.orgId, privacyMode: 'sub', ...zaloContentWhere(userId) },
+          }),
+        },
         data: {
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
@@ -824,6 +948,7 @@ export async function mediaRoutes(app: FastifyInstance) {
           ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
         },
       });
+      if (!updated) return reply.code(404).send({ error: 'Không tìm thấy media (hoặc không thuộc bạn)' });
 
       // AUDIT privacy (S8): chuyển sang Công khai → ghi log (đặc biệt ảnh từ nick Riêng tư).
       if (body.visibility === 'public') {
@@ -921,23 +1046,54 @@ export async function mediaRoutes(app: FastifyInstance) {
   app.get(
     '/api/v1/media/download',
     async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id: userId, orgId } = request.user;
       const q = request.query as { url?: string; name?: string };
-      if (!q.url) return reply.status(400).send({ error: 'Thiếu url' });
+      if (typeof q.url !== 'string' || !q.url || q.url.length > 8192 ||
+          (q.name !== undefined && typeof q.name !== 'string')) {
+        return reply.status(400).send({ error: 'URL hoặc tên tệp không hợp lệ' });
+      }
       const key = keyFromPublicUrl(q.url);
       if (!key) return reply.status(400).send({ error: 'URL không thuộc kho' });
+      const [canReadChat, canReadLibrary] = await Promise.all([
+        userHasGrant(userId, 'conversation', 'access'),
+        userHasGrant(userId, 'media', 'access'),
+      ]);
+      if (!canReadChat && !canReadLibrary) return reply.code(403).send({ error: 'Không có quyền tải tệp' });
+      const privacy = await buildPrivacyContext(request);
+      const [chat, library] = await Promise.all([
+        canReadChat && chatReferencesMedia(q.url, key, privacy),
+        canReadLibrary && (async () => {
+          const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+          return prisma.mediaBlob.findFirst({
+            where: {
+              orgId, minioKey: key, publicUrl: q.url,
+              asset: {
+                orgId, archivedAt: null,
+                ...(!canViewAll && { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }),
+                AND: [libraryContentWhere(userId, orgId, privacy.privacyUnlocked)],
+              },
+            },
+            select: { id: true },
+          });
+        })(),
+      ]);
+      if (!chat && !library) return reply.code(404).send({ error: 'Không tìm thấy tệp' });
       // BUFFER (không pipe stream) — pipe MinIO-stream vào reply đôi khi TREO (socket hang up,
       // anh gặp 2 file). Đọc hết thành Buffer rồi send → ổn định, file kho nhỏ vài MB.
       const buf = await getObjectBuffer(key);
       if (!buf) return reply.status(404).send({ error: 'Không tìm thấy tệp' });
       // Tên tải về: name truyền lên (đã có đuôi) → fallback basename của key. Lọc ký tự cấm header.
-      const rawName = (q.name && q.name.trim()) || decodeURIComponent(key.split('/').pop() || 'tep');
-      const safeName = rawName.replace(/["\r\n]/g, '').slice(0, 200);
+      const rawName = (q.name && q.name.trim()) || key.split('/').pop() || 'tep';
+      const safeName = Buffer.from(rawName.slice(0, 200)).toString().replace(/["\\\x00-\x1f\x7f]/g, '') || 'tep';
+      const fallbackName = safeName.replace(/[^\x20-\x7e]/g, '_');
+      const encodedName = encodeURIComponent(safeName)
+        .replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
       // RFC5987 cho tên Unicode (tiếng Việt) — filename* để trình duyệt giữ dấu.
       reply
-        .header('Content-Disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`)
+        .header('Content-Disposition', `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`)
         .header('Content-Type', 'application/octet-stream')
         .header('Content-Length', String(buf.length))
-        .header('Cache-Control', 'private, max-age=0');
+        .header('Cache-Control', 'no-store');
       return reply.send(buf);
     },
   );
@@ -953,11 +1109,15 @@ export async function mediaRoutes(app: FastifyInstance) {
       if (variant !== 'original' && variant !== 'watermarked') {
         return reply.status(400).send({ error: 'Invalid media variant' });
       }
-      const viewAll = await userHasGrant(user.id, 'media', 'view_all');
+      const [viewAll, privacy] = await Promise.all([
+        userHasGrant(user.id, 'media', 'view_all'), buildPrivacyContext(request),
+      ]);
+      reply.header('Cache-Control', 'no-store');
       const asset = await prisma.mediaAsset.findFirst({
         where: {
           id, orgId: user.orgId, archivedAt: null,
           ...(viewAll ? {} : { OR: [{ ownerUserId: user.id }, { visibility: 'public' }] }),
+          AND: [libraryContentWhere(user.id, user.orgId, privacy.privacyUnlocked)],
         },
         select: {
           name: true, originalFilename: true,
@@ -997,6 +1157,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         archivedAt: { not: null },
         ...(canViewAll ? {} : { ownerUserId: userId }),
         ...(q.kind ? { kind: q.kind } : {}),
+        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
       };
       const assets = await prisma.mediaAsset.findMany({
         where,
@@ -1190,25 +1351,21 @@ export async function mediaRoutes(app: FastifyInstance) {
   // hoặc CỦA CHÍNH sale (không lộ ảnh riêng tư người khác — privacy).
   app.get(
     '/api/v1/media/suggest',
-    { preHandler: requireGrant('media', 'access') },
+    { preHandler: [requireGrant('media', 'access'), requireGrant('conversation', 'access'), requireGrant('contact', 'access')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const user = request.user!;
-      const userId = (user as any).userId ?? user.id;
       const q = request.query as { conversationId?: string };
       if (!q.conversationId) return { items: [], matchedTags: [], contactTags: [] };
 
       const conv = await prisma.conversation.findFirst({
-        where: { id: q.conversationId, orgId: user.orgId, deletedAt: null },
-        include: {
-          contact: { select: { tags: true, autoTags: true } },
-          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
-        },
+        where: { id: q.conversationId, orgId: user.orgId, deletedAt: null,
+          zaloAccount: { orgId: user.orgId, ...zaloContentWhere(user.id) } },
+        include: { contact: { select: { tags: true, autoTags: true } }, zaloAccount: {
+          select: { privacyMode: true, ownerUserId: true },
+        } },
       });
-      if (!conv?.contact) return { items: [], matchedTags: [], contactTags: [] };
-      if (await checkZaloAccess({
-        userId, orgId: user.orgId, role: user.role, zaloAccountId: conv.zaloAccountId, minPermission: 'read',
-      }) !== 'ok' || (conv.zaloAccount.privacyMode === 'main' && conv.zaloAccount.ownerUserId !== userId)) {
-        return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      if (!conv?.contact || !canSeeConversationContent(conv, await buildPrivacyContext(request))) {
+        return { items: [], matchedTags: [], contactTags: [] };
       }
 
       // Gom tag khách (manual + auto, lowercase). Bỏ prefix 'auto:'.
@@ -1220,7 +1377,6 @@ export async function mediaRoutes(app: FastifyInstance) {
       // 2026-06-20 (anh chốt): GỠ phần gợi-ý-ẢNH (items) — gợi ý không đúng + sale không dùng.
       // GIỮ contactTags để MediaSendPicker hiện chip "tag khách" khi sale gửi ảnh (vẫn dùng).
       // items/matchedTags trả rỗng để KHÔNG vỡ type FE cũ.
-      void userId;
       return { items: [], matchedTags: [], contactTags: custTags };
     },
   );
@@ -1262,7 +1418,10 @@ export async function mediaRoutes(app: FastifyInstance) {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
-      const scope = canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] };
+      const scope = {
+        ...(!canViewAll && { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }),
+        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
+      };
 
       // Top 10 ảnh dùng nhiều nhất.
       const top = await prisma.mediaAsset.findMany({
@@ -1341,11 +1500,10 @@ export async function mediaRoutes(app: FastifyInstance) {
       const fav = await prisma.mediaAlbum.findFirst({ where: { orgId: user.orgId, ownerUserId: userId, kind: 'favorite' } });
       if (!fav) return { items: [] };
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+      const content = libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked);
       const items = await prisma.mediaAlbumItem.findMany({
-        where: { albumId: fav.id, asset: {
-          orgId: user.orgId, archivedAt: null,
-          ...(!canViewAll ? { OR: [{ ownerUserId: userId }, { visibility: 'public' }] } : {}),
-        } },
+        where: { albumId: fav.id, asset: { orgId: user.orgId, archivedAt: null,
+          ...(!canViewAll && { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }), AND: [content] } },
         include: { asset: { include: { blobs: { where: { variantType: 'original' }, take: 1 } } } },
         orderBy: { createdAt: 'desc' },
         take: 40,
@@ -1364,18 +1522,26 @@ export async function mediaRoutes(app: FastifyInstance) {
   // POST /media/album/send — gửi NHIỀU asset (cả album) vào 1 hội thoại 1 lần (GĐ5).
   app.post(
     '/api/v1/media/album/send',
-    { preHandler: requireGrant('media', 'access') },
+    { preHandler: [requireGrant('media', 'access'), requireGrant('conversation', 'edit')] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const body = request.body as { assetIds: string[]; conversationId: string; caption?: string };
-      if (!body?.assetIds?.length || !body.conversationId) return reply.status(400).send({ error: 'assetIds + conversationId required' });
+      if (!Array.isArray(body?.assetIds) || !body.assetIds.length ||
+          body.assetIds.some(id => typeof id !== 'string' || !id) ||
+          typeof body.conversationId !== 'string' || !body.conversationId) {
+        return reply.status(400).send({ error: 'assetIds + conversationId required' });
+      }
       if (body.assetIds.length > 12) return reply.status(400).send({ error: 'Tối đa 12 ảnh/lần' });
+      const destination = await findMediaSendConversation(body.conversationId, request, reply);
+      if (!destination) return;
+      const { conversation, privacyUnlocked } = destination;
 
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       const found = await prisma.mediaAsset.findMany({
         where: { id: { in: body.assetIds }, orgId: user.orgId, archivedAt: null, kind: 'image',
-          ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }) },
+          ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }),
+          AND: [libraryContentWhere(userId, user.orgId, privacyUnlocked)] },
         include: { blobs: { where: { variantType: { in: ['original', 'watermarked'] } } } },
       });
       if (found.length !== body.assetIds.length) {
@@ -1396,23 +1562,9 @@ export async function mediaRoutes(app: FastifyInstance) {
         return (a.watermarkEnabled && wm) ? wm : orig;
       };
 
-      const conversation = await prisma.conversation.findFirst({
-        where: { id: body.conversationId, orgId: user.orgId }, include: { zaloAccount: true },
-      });
-      if (!conversation || conversation.deletedAt) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
-      if (await checkZaloAccess({
-        userId, orgId: user.orgId, role: user.role, zaloAccountId: conversation.zaloAccountId, minPermission: 'chat',
-      }) !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
-      // T7b (YC2): chặn gửi qua nick ĐÃ XÓA trước check kết nối.
-      if (conversation.zaloAccount.archivedAt) {
-        return reply.status(409).send({ error: 'Nick này đã bị xóa — chỉ xem lại lịch sử, không gửi được.', code: 'NICK_ARCHIVED' });
-      }
       const instance = zaloPool.getInstance(conversation.zaloAccountId);
       if (!instance?.api || instance.status !== 'connected') {
         return reply.status(400).send({ error: 'Nick Zalo chưa kết nối', code: 'NICK_NOT_CONNECTED' });
-      }
-      if (conversation.zaloAccount.privacyMode === 'main' && conversation.zaloAccount.ownerUserId !== userId) {
-        return reply.status(403).send({ error: 'Nick Riêng tư — chỉ chính chủ gửi.', code: 'PRIVACY_LOCKED' });
       }
       const limits = await zaloRateLimiter.checkLimits(conversation.zaloAccountId);
       if (!limits.allowed) return reply.status(429).send({ error: limits.reason });

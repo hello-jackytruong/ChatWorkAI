@@ -420,7 +420,7 @@
             </td>
             <td class="text-right" @click.stop>
               <v-btn
-                v-if="log.status === 'failed'"
+                v-if="log.status === 'failed' && log.type !== 'password_reset'"
                 size="x-small"
                 variant="tonal"
                 color="primary"
@@ -560,7 +560,7 @@
           </v-btn>
           <v-spacer />
           <v-btn
-            v-if="detailLog.status === 'failed'"
+            v-if="detailLog.status === 'failed' && detailLog.type !== 'password_reset'"
             color="primary"
             variant="tonal"
             :loading="retryingId === detailLog.id"
@@ -1222,6 +1222,7 @@ function openLogDetail(log: LogItem) {
 }
 
 async function retryLog(log: LogItem) {
+  if (log.type === 'password_reset') return;
   retryingId.value = log.id;
   try {
     await api.post(`/system-notifications/logs/${log.id}/retry`);

@@ -16,6 +16,7 @@
  */
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import type { ZaloStatus, StatusReason } from './status-log-service.js';
 
 export async function backfillStatusLog(): Promise<{
@@ -23,19 +24,19 @@ export async function backfillStatusLog(): Promise<{
   backfilled: number;
   skipped: number;
 }> {
-  const accounts = await prisma.zaloAccount.findMany({
+  const accounts = await runSystemQuery(() => prisma.zaloAccount.findMany({
     select: { id: true, orgId: true, status: true, lastConnectedAt: true, createdAt: true },
-  });
+  }));
 
   let backfilled = 0;
   let skipped = 0;
 
   for (const acct of accounts) {
     // Idempotent: skip nếu đã có open record
-    const existing = await prisma.zaloAccountStatusLog.findFirst({
-      where: { accountId: acct.id, endedAt: null },
+    const existing = await withTenant(acct.orgId, () => prisma.zaloAccountStatusLog.findFirst({
+      where: { accountId: acct.id, orgId: acct.orgId, endedAt: null },
       select: { id: true },
-    });
+    }));
     if (existing) {
       skipped++;
       continue;
@@ -50,7 +51,7 @@ export async function backfillStatusLog(): Promise<{
     const startedAt = acct.lastConnectedAt ?? acct.createdAt;
     const reason: StatusReason = logStatus === 'connected' ? 'login' : 'crash_recovery';
 
-    await prisma.zaloAccountStatusLog.create({
+    await withTenant(acct.orgId, () => prisma.zaloAccountStatusLog.create({
       data: {
         orgId: acct.orgId,
         accountId: acct.id,
@@ -59,7 +60,7 @@ export async function backfillStatusLog(): Promise<{
         endedAt: null,
         reason,
       },
-    });
+    }));
     backfilled++;
   }
 

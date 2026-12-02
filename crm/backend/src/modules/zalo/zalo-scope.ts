@@ -1,18 +1,7 @@
-/**
- * Zalo account scope helper — quyết định user được thấy nick nào.
- *
- * Quy tắc (anh chốt 2026-05-22):
- *   - role='owner' (Chủ tổ chức) → tất cả nick trong org
- *   - Trưởng phòng / Phó phòng của dept X → nick của user thuộc dept X + tất cả dept con
- *     (cascade theo dept tree materialized path)
- *   - Member thường → chỉ nick mà user là ownerUserId HOẶC được grant ZaloAccountAccess
- *
- * Output: array of zaloAccount IDs user được phép xem.
- * Caller dùng `where: { id: { in: ids }, orgId: ... }` để filter list.
- */
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { zaloContentWhere } from './zalo-access-middleware.js';
 
 export interface ZaloScope {
   /** Account IDs user được phép xem (read scope) — nick còn SỐNG (archivedAt=null). Dùng cho picker/gửi. */
@@ -22,7 +11,7 @@ export interface ZaloScope {
    * Loại nick-ma (zaloUid=null). Dùng cho list/detail chat (nick xóa vẫn hiện lịch sử).
    */
   displayableIds: string[];
-  /** True nếu user có quyền manage org-wide (bulk actions, edit any) */
+  /** Only true for an explicit organization-wide management query. */
   isOrgAdmin: boolean;
   /** Set của account IDs mà user là owner (owns the nick) — dùng để gate Action buttons */
   ownedIds: Set<string>;
@@ -54,91 +43,20 @@ export const ACTIVE_SEND_NICK_WHERE: Prisma.ZaloAccountWhereInput = {
   status: 'connected',
 };
 
-export async function getZaloScope(userId: string, orgId: string, legacyRole: string): Promise<ZaloScope> {
-  const isOrgAdmin = legacyRole === 'owner' || legacyRole === 'admin';
-
-  // Org admin → tất cả accounts (trừ nick đã xóa mềm).
-  // 2026-06-10 FIX: lọc archivedAt → nick đã xóa KHÔNG còn trong accessibleIds, nên
-  // mọi picker/màn hình dùng getZaloScope tự động hết pick được nick đã xóa.
-  if (isOrgAdmin) {
-    // T6 (YC2): lấy CẢ nick xóa-có-uid để XEM; accessibleIds (gửi) chỉ nick còn sống.
-    const all = await prisma.zaloAccount.findMany({
-      where: { orgId, ...DISPLAYABLE_NICK_WHERE },
-      select: { id: true, ownerUserId: true, archivedAt: true },
-    });
-    return {
-      displayableIds: all.map((a) => a.id),
-      accessibleIds: all.filter((a) => a.archivedAt === null).map((a) => a.id),
-      isOrgAdmin: true,
-      ownedIds: new Set(all.filter((a) => a.ownerUserId === userId && a.archivedAt === null).map((a) => a.id)),
-    };
-  }
-
-  // Load user's dept membership
-  const me = await prisma.user.findFirst({
-    where: { id: userId, orgId },
-    select: {
-      id: true,
-      departmentMember: {
-        select: {
-          deptRole: true,
-          departmentId: true,
-          department: { select: { id: true, path: true } },
-        },
-      },
-    },
-  });
-
-  // Build set of "manageable" userIds (chính mình + nếu là leader/deputy thì + sale thuộc dept subtree)
-  const visibleUserIds = new Set<string>([userId]);
-
-  if (me?.departmentMember && (me.departmentMember.deptRole === 'leader' || me.departmentMember.deptRole === 'deputy')) {
-    const myDept = me.departmentMember.department;
-    // Find all descendant dept IDs via materialized path LIKE
-    const subtreeDepts = await prisma.department.findMany({
-      where: { orgId, path: { startsWith: myDept.path } },
-      select: { id: true },
-    });
-    const subtreeDeptIds = subtreeDepts.map((d) => d.id);
-
-    // All users in those depts
-    const subtreeMembers = await prisma.departmentMember.findMany({
-      where: { departmentId: { in: subtreeDeptIds } },
-      select: { userId: true },
-    });
-    for (const m of subtreeMembers) visibleUserIds.add(m.userId);
-  }
-
-  // Accounts owned by any of visible users. T6 (YC2): lấy CẢ nick xóa-có-uid (DISPLAYABLE)
-  // để XEM được; tách archivedAt=null cho accessibleIds (gửi). GIỮ NGUYÊN luật owner/dept.
-  const ownedAccounts = await prisma.zaloAccount.findMany({
-    where: { orgId, ownerUserId: { in: Array.from(visibleUserIds) }, ...DISPLAYABLE_NICK_WHERE },
+export async function getZaloScope(
+  userId: string, orgId: string, role: string, purpose: 'content' | 'management' = 'content',
+): Promise<ZaloScope> {
+  const isOrgAdmin = purpose === 'management' && ['owner', 'admin'].includes(role);
+  const accounts = await prisma.zaloAccount.findMany({
+    where: { orgId, AND: [DISPLAYABLE_NICK_WHERE, ...(isOrgAdmin ? [] : [zaloContentWhere(userId)])] },
     select: { id: true, ownerUserId: true, archivedAt: true },
   });
-
-  // PLUS accounts user được grant access explicit (qua ZaloAccountAccess) — gồm nick xóa-có-uid.
-  const grantedAccess = await prisma.zaloAccountAccess.findMany({
-    where: { userId, zaloAccount: { orgId, ...DISPLAYABLE_NICK_WHERE } },
-    select: { zaloAccountId: true, zaloAccount: { select: { archivedAt: true } } },
-  });
-
-  const displayableSet = new Set<string>();
-  const accessibleSet = new Set<string>();
-  for (const a of ownedAccounts) {
-    displayableSet.add(a.id);
-    if (a.archivedAt === null) accessibleSet.add(a.id);
-  }
-  for (const g of grantedAccess) {
-    displayableSet.add(g.zaloAccountId);
-    if (g.zaloAccount?.archivedAt === null) accessibleSet.add(g.zaloAccountId);
-  }
-
+  const active = accounts.filter(account => account.archivedAt === null);
   return {
-    displayableIds: Array.from(displayableSet),
-    accessibleIds: Array.from(accessibleSet),
-    isOrgAdmin: false,
-    // ownedIds = nick mình sở hữu CÒN SỐNG (gate action buttons) — loại nick đã xóa.
-    ownedIds: new Set(ownedAccounts.filter((a) => a.ownerUserId === userId && a.archivedAt === null).map((a) => a.id)),
+    displayableIds: accounts.map(account => account.id),
+    accessibleIds: active.map(account => account.id),
+    isOrgAdmin,
+    ownedIds: new Set(active.filter(account => account.ownerUserId === userId).map(account => account.id)),
   };
 }
 

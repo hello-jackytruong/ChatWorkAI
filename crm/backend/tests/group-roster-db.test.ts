@@ -29,6 +29,7 @@ describe.runIf(process.env.GROUP_ROSTER_DB_TEST === '1')('group roster on Postgr
       import Fastify from 'fastify';
       import jwt from '@fastify/jwt';
       import { randomUUID } from 'node:crypto';
+      import { issueRefreshToken } from './src/modules/auth/refresh-token-service.ts';
       import { groupRoutes } from './src/modules/zalo/group-routes.ts';
       import { zaloOps } from './src/shared/zalo-operations.ts';
       import { prisma } from './src/shared/database/prisma-client.ts';
@@ -49,7 +50,8 @@ describe.runIf(process.env.GROUP_ROSTER_DB_TEST === '1')('group roster on Postgr
           const app = Fastify();
           await app.register(jwt, {secret: randomUUID()});
           await app.register(groupRoutes);
-          const token = app.jwt.sign({id:'owner', orgId:'org', role:'owner', typ:'access'});
+          const session = await issueRefreshToken('owner');
+          const token = app.jwt.sign({id:'owner', orgId:'org', role:'owner', typ:'access', sid:session.familyId, tv:session.tokenVersion});
           const read = account => app.inject({method:'GET',
             url:'/api/v1/zalo-accounts/' + account + '/groups/' + group + '/members',
             headers:{authorization:'Bearer ' + token}});

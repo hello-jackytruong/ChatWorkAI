@@ -24,6 +24,7 @@ const prismaMock = {
 
 const applyFriendTransitionMock = vi.fn().mockResolvedValue(undefined);
 const logActivityMock = vi.fn().mockResolvedValue(undefined);
+const emitNickEventMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }));
 vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: zaloOpsMock }));
@@ -36,6 +37,7 @@ vi.mock('../src/modules/zalo/friend-event-handler.js', () => ({
 vi.mock('../src/modules/activity/activity-logger.js', () => ({
   logActivity: logActivityMock,
 }));
+vi.mock('../src/shared/realtime/emit-scoped.js', () => ({ emitNickEvent: emitNickEventMock }));
 
 vi.mock('../src/modules/zalo/zalo-labels-routes.js', () => ({
   syncLabelsIfStale: vi.fn().mockResolvedValue(null),
@@ -153,8 +155,8 @@ describe('syncFriendsForAccount — diff-then-emit', () => {
     const io = mockIO();
     const r = await syncFriendsForAccount('za-d', 'org-1', { trigger: 'cron', io });
     expect(r.emittedCount).toBe(1);
-    expect(io.to).toHaveBeenCalledWith('org:org-1');
-    expect(io._toMock.emit).toHaveBeenCalledWith(
+    expect(io.to).not.toHaveBeenCalledWith('org:org-1');
+    expect(emitNickEventMock).toHaveBeenCalledWith(io, { orgId: 'org-1', accountId: 'za-d' },
       'friend:updated',
       expect.objectContaining({
         friendId: 'f1',

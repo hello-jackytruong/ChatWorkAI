@@ -391,7 +391,7 @@ export async function verifyOtp(args: {
   // KHÔNG revoke session đang mở (Q4 — nếu revoke thì gạt 1 nick sẽ khoá lại phiên unlock
   // của user giữa chừng), KHÔNG set cookie, KHÔNG gửi confirm.
   if (tokenAction === 'enable' || tokenAction === 'disable') {
-    await prisma.$transaction(async (tx) => {
+    await tenantTransaction(async (tx) => {
       await tx.privacyOtpToken.update({ where: { id: token.id }, data: { usedAt: new Date() } });
       // Reset fail counter + clear lock (verify đúng → coi như đáng tin lại).
       await tx.user.update({

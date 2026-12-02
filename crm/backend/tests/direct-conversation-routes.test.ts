@@ -18,7 +18,7 @@ vi.mock('../src/modules/auth/auth-middleware.js', () => ({
 vi.mock('../src/modules/rbac/rbac-middleware.js', () => ({
   requireGrant: () => async () => {}, requireAnyGrant: () => async () => {},
 }));
-vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({ checkZaloAccess: nickAccess }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 vi.mock('../src/modules/chat/conversation-resolver.js', () => ({ findExistingUserConversation: findExisting }));
 
 import { contactRoutes } from '../src/modules/contacts/contact-routes.js';
@@ -34,7 +34,8 @@ const routes = [
 
 beforeEach(() => {
   vi.resetAllMocks();
-  db.zaloAccount.findFirst.mockResolvedValue({ id: 'nick' });
+  db.zaloAccount.findFirst.mockImplementation(async ({ where }) =>
+    where.OR && await nickAccess() !== 'ok' ? null : { id: 'nick', ownerUserId: 'user', privacyMode: 'sub', archivedAt: null });
   db.friend.findFirst.mockResolvedValue({ zaloAccountId: 'nick', zaloUidInNick: '123', contactId: null });
   db.conversation.create.mockResolvedValue({ id: 'new-chat' });
   nickAccess.mockResolvedValue('ok');

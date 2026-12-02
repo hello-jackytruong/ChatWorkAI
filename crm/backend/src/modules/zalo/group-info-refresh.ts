@@ -1,3 +1,4 @@
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import { scheduledGroupInfo, ROSTER_TTL, type GroupInfoResult } from './group-roster.js';
 /**
  * group-info-refresh.ts — Core refresh thông tin 1 nhóm Zalo (dùng chung).
@@ -87,7 +88,7 @@ export async function refreshGroupInfoNow(
 
   await withTenant(orgId, () => prisma.conversation.update({ where: { id: conv.id }, data: updates }));
   // Push live: client đang mở patch conversation in-place (xem use-chat 'chat:group-info-updated').
-  io?.to(`org:${orgId}`).emit('chat:group-info-updated', { conversationId: conv.id, ...updates });
+  await emitNickEvent(io, { orgId, accountId }, 'chat:group-info-updated', { conversationId: conv.id, ...updates });
   logger.info(`[group-info-refresh] Group ${groupId} (acc ${accountId}) refreshed: ${Object.keys(updates).join(',')}`);
   return true;
 }

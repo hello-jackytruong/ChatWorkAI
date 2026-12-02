@@ -21,8 +21,10 @@ vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({
   requireZaloAccess: () => async () => {},
+  checkZaloAccess: async () => 'ok',
 }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: zaloPoolMock }));
 vi.mock('../src/modules/zalo/zalo-rate-limiter.js', () => ({ zaloRateLimiter: zaloRateLimiterMock }));
@@ -35,7 +37,7 @@ const CONV = {
   threadType: 'user',
   externalThreadId: 'ext-1',
   zaloAccountId: 'za-1',
-  zaloAccount: { id: 'za-1', zaloUid: 'own-1' },
+  zaloAccount: { id: 'za-1', zaloUid: 'own-1', privacyMode: 'sub', ownerUserId: 'user-1' },
 };
 
 function buildApp(): FastifyInstance {

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { io } from 'socket.io-client';
 import { ensureFreshToken, clearAuthAndRedirect, isRejectedRefresh } from '@/api/index';
-import { closeAppSocket, subscribeAppSocket } from './socket';
+import { closeAppSocket, reconnectAppSocket, subscribeAppSocket } from './socket';
 
 vi.mock('@/api/index', () => ({
   ensureFreshToken: vi.fn().mockResolvedValue('fresh-token'),
@@ -126,6 +126,19 @@ describe('shared app socket', () => {
     dispatch(chat.socket, 'connect');
     expect(chatBackfill).toHaveBeenCalledTimes(2);
     expect(accountRejoin).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconnects with the new privacy cookie and retains current consumers', () => {
+    const backfill = vi.fn();
+    const chat = subscribeAppSocket({ onReconnect: backfill });
+    dispatch(chat.socket, 'connect');
+    chat.socket.sendBuffer.push({ type: 2, nsp: '/', data: ['chat:typing'] });
+    reconnectAppSocket();
+    expect(chat.socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(chat.socket.connect).toHaveBeenCalledTimes(2);
+    expect(chat.socket.sendBuffer).toHaveLength(0);
+    dispatch(chat.socket, 'connect');
+    expect(backfill).toHaveBeenCalledTimes(1);
   });
 
   it('delivers shared events even when another consumer throws', () => {

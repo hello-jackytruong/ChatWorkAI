@@ -37,8 +37,8 @@ function autoSeedScoringIfNeeded(orgId: string): void {
 }
 
 /** Ký access token ngắn hạn (typ:'access', expiresIn 15'). */
-function signAccess(app: FastifyInstance, payload: JwtPayload): string {
-  return app.jwt.sign({ ...payload, typ: 'access' }, { expiresIn: config.accessTokenTtl });
+function signAccess(app: FastifyInstance, payload: JwtPayload, familyId: string): string {
+  return app.jwt.sign({ ...payload, sid: familyId, typ: 'access' }, { expiresIn: config.accessTokenTtl });
 }
 
 /** Trích metadata thiết bị từ request để gắn vào refresh token (#7). */
@@ -64,8 +64,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: 'Missing required fields' });
     }
     const payload = await setup(orgName, fullName, email, password, phone);
-    const token = signAccess(app, payload);
-    const refresh = await issueRefreshToken(payload.id, deviceMeta(request));
+    const refresh = await issueRefreshToken(payload.id, deviceMeta(request), payload.tv);
+    const token = signAccess(app, payload, refresh.familyId);
     autoSeedScoringIfNeeded(payload.orgId);
     return { token, refreshToken: refresh.token, user: payload };
   });
@@ -80,8 +80,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: 'Thiếu email/SĐT hoặc mật khẩu' });
     }
     const payload = await login(id, password);
-    const token = signAccess(app, payload);
-    const refresh = await issueRefreshToken(payload.id, deviceMeta(request));
+    const refresh = await issueRefreshToken(payload.id, deviceMeta(request), payload.tv);
+    const token = signAccess(app, payload, refresh.familyId);
     autoSeedScoringIfNeeded(payload.orgId);
     auditSecurityAsync({
       action: 'login_success',
@@ -106,7 +106,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       try {
         const rotated = await rotateRefreshToken(raw, deviceMeta(request));
         const payload = await buildAccessPayload(rotated.userId);
-        const token = signAccess(app, payload);
+        if (payload.tv !== rotated.tokenVersion) throw new RefreshInvalidError();
+        const token = signAccess(app, payload, rotated.familyId);
         auditSecurityAsync({
           action: 'refresh_rotate',
           orgId: payload.orgId,

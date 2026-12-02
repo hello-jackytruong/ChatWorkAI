@@ -1,3 +1,4 @@
+import { signFixtureAccess } from './auth-session-fixture.js';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance, type HTTPMethods } from 'fastify';
 import jwt from '@fastify/jwt';
@@ -64,13 +65,9 @@ export function catalogApp(options: { bots?: boolean } = {}) {
     pool: () => db.pool,
     org: () => orgId,
     account: (index = 1) => (index === 1 ? a1 : a2),
-    call(method: HTTPMethods, path: string, body?: object, who = 'owner') {
-      const token = app.jwt.sign({
-        id: who === 'foreign' ? owner2 : who === 'member' ? memberId : ownerId,
-        orgId: who === 'foreign' ? org2 : orgId,
-        role: who === 'member' ? 'member' : 'owner',
-        typ: 'access',
-      });
+    async call(method: HTTPMethods, path: string, body?: object, who = 'owner') {
+      const id = who === 'foreign' ? owner2 : who === 'member' ? memberId : ownerId;
+      const token = await signFixtureAccess(app, db.pool, id, who === 'foreign' ? org2 : orgId);
       return app.inject({
         method,
         url: '/api/v1/chatbot' + path,

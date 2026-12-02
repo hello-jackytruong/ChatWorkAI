@@ -1,3 +1,4 @@
+import { signFixtureAccess } from './auth-session-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -11,12 +12,12 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
     let db: Awaited<ReturnType<typeof createChatbotDb>>, app: FastifyInstance;
     let disconnect: () => Promise<void>;
     const approve = { expectedRevision: 1, expectedEpoch: 0 };
-    const call = (url: string, data?: object, user = 'owner', org = 'org') =>
+    const call = async (url: string, data?: object, user = 'owner', org = 'org') =>
       app.inject({
         method: data ? 'POST' : 'GET',
         url: '/api/v1/chatbot/' + url,
         headers: {
-          authorization: 'Bearer ' + app.jwt.sign({ id: user, orgId: org, role: 'owner', typ: 'access' }),
+          authorization: 'Bearer ' + (await signFixtureAccess(app, db.pool, user, org)),
         },
         payload: data,
       });
@@ -35,7 +36,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
       await db.pool.query(`
       INSERT INTO organizations(id,name,updated_at) VALUES ('org','School',now()),('foreign','Other',now());
       INSERT INTO permission_groups(id,org_id,name,grants,updated_at)
-        VALUES ('inbox','org','Inbox','{"conversation":{"access":true}}',now());
+        VALUES ('inbox','org','Inbox','{"conversation":{"access":true},"chatbot":{"access":true}}',now());
       INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,updated_at)
         VALUES ('owner','org','test','Owner','owner',NULL,now()),('reader','org','test','Read only','member','inbox',now());
       INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ('nick','org','owner');
@@ -206,7 +207,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
           authorization: 'Bearer ' + app.jwt.sign({ id: 'owner', orgId: 'org', role: 'owner', tv: 0 }),
         },
       });
-      expect(legacy.statusCode, legacy.body).toBe(200);
+      expect(legacy.statusCode, legacy.body).toBe(401);
       expect((await app.inject({ method: 'GET', url: '/api/v1/chatbot/assistants' })).statusCode).toBe(401);
       const readAs = async (org: string) => {
         const c = await db.pool.connect();

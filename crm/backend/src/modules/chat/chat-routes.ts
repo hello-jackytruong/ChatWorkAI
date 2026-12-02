@@ -11,7 +11,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { checkZaloAccess, requireZaloAccess } from '../zalo/zalo-access-middleware.js';
+import { checkZaloAccess, requireZaloAccess, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
@@ -25,7 +25,7 @@ import { normalizePhone } from '../../shared/utils/phone.js';
 import { triggerVirtualChatAiReply } from '../ai/ai-virtual-chat-service.js';
 // M55 2026-05-30 — Auto-attach collaborator khi sale gửi tin virtual conv
 import { canEditContactRecords } from '../contacts/contact-route-access.js';
-import { assertContactVisible, attachContactCollaboratorByUser } from '../contacts/contact-scope.js';
+import { assertContactVisible, contactWriteWhere } from '../contacts/contact-scope.js';
 // Fix 2026-06-03 — M11 optimistic badge cache (Anh báo "Sale CRM · Staff")
 import { getUserFullName } from './chat-helpers.js';
 // 2026-06-07 — Gửi Khối Marketing thẳng vào hội thoại (cột 4 tab Automation).
@@ -993,7 +993,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // ── Get single conversation ──────────────────────────────────────────────
-  app.get('/api/v1/conversations/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/conversations/:id', { preHandler: requireGrant('conversation', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
@@ -1276,7 +1276,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
   // ── List messages for a conversation (paginated, newest first) ──────────
   app.get('/api/v1/conversations/:id/messages', {
-    preHandler: requireZaloAccess('read'),
+    preHandler: [requireGrant('conversation', 'access'), requireZaloAccess('read')],
     // Privacy phase integration: main-nick conv content sẽ bị redact ▒▒▒▒ ở middleware Privacy
     config: { contentClass: 'content' as const, rbacResource: 'conversation' as const, rbacAction: 'access' as const },
   }, async (request: FastifyRequest, reply: FastifyReply) => {
@@ -1524,7 +1524,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // ── Send message ─────────────────────────────────────────────────────────
-  app.post('/api/v1/conversations/:id/messages', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/messages', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
     // 2026-05-21: thêm `styles` cho Zalo RTF (bold/italic/underline/strikethrough).
@@ -1575,6 +1575,10 @@ export async function chatRoutes(app: FastifyInstance) {
     // KH no-Zalo có conversation ảo trong /chat. Tin nhắn lưu thẳng DB, KHÔNG qua Zalo SDK.
     // Skip rate-limit + privacy check + SDK send. Anh chốt Approach A — sale dùng làm nhật ký.
     if (conversation.isVirtual) {
+      if (!conversation.contactId || !await prisma.contact.findFirst({
+        where: contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: conversation.contactId }),
+        select: { id: true },
+      })) return reply.code(403).send({ error: 'Contact access required' });
       try {
         const localMsgId = `local:${randomUUID()}`;
         const message = await prisma.message.create({
@@ -1620,23 +1624,9 @@ export async function chatRoutes(app: FastifyInstance) {
           extra: { _virtual: true },
         });
 
-        // M53 AI Trợ Lý — fire-and-forget, KHÔNG block response
-        void triggerVirtualChatAiReply(
-          { conversationId: id, triggerMessageId: message.id, orgId: user.orgId },
-          io,
-        );
-
-        // M55 2026-05-30 — Auto-attach collaborator khi sale gửi tin virtual.
-        // Sale chăm KH qua chat = counter "Cùng chăm" +1 (idempotent).
-        // Fire-and-forget, không block response.
-        if (conversation.contactId) {
-          void attachContactCollaboratorByUser({
-            orgId: user.orgId,
-            contactId: conversation.contactId,
-            userId: user.id,
-            source: 'virtual_chat_message',
-          });
-        }
+        void triggerVirtualChatAiReply({
+          conversationId: id, triggerMessageId: message.id, orgId: user.orgId, actor: user, privacyCookie: request.headers.cookie,
+        }, io);
 
         return safeMessage;
       } catch (err) {
@@ -1900,7 +1890,7 @@ export async function chatRoutes(app: FastifyInstance) {
   // KHÔNG idempotent: sale có thể gửi lại Khối. Chống double-send: FE disable nút khi
   // đang gửi; BE break khi gửi dở (đã gửi ≥1 tin mà tin sau lỗi → KHÔNG retry). KHÔNG
   // được bọc route này bằng retry kiểu BullMQ.
-  app.post('/api/v1/conversations/:id/send-block', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/send-block', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
     const { blockId } = (request.body ?? {}) as { blockId?: string };
@@ -2227,7 +2217,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // ── Upload image(s) and send qua Zalo (paste image / nút Gửi ảnh) ────────
-  app.post('/api/v1/conversations/:id/upload-image', { preHandler: requireZaloAccess('chat') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/upload-image', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
@@ -2370,7 +2360,7 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // ── Mark conversation as read ────────────────────────────────────────────
-  app.post('/api/v1/conversations/:id/mark-read', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/mark-read', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
@@ -2555,7 +2545,7 @@ export async function chatRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
 
     const updated = await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId, deletedAt: null },
+      where: { id, orgId: user.orgId, deletedAt: null, zaloAccount: { archivedAt: null, ...zaloContentWhere(user.id, 'chat') } },
       data: { deletedAt: new Date() },
     });
 
@@ -2564,12 +2554,12 @@ export async function chatRoutes(app: FastifyInstance) {
   });
 
   // Khôi phục hội thoại đã ẩn (dự phòng — chưa gắn UI, để có đường khôi phục).
-  app.post('/api/v1/conversations/:id/restore', { preHandler: [requireGrant('conversation', 'edit'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/:id/restore', { preHandler: [requireGrant('conversation', 'delete'), requireZaloAccess('chat')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
     const updated = await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, zaloAccount: { archivedAt: null, ...zaloContentWhere(user.id, 'chat') } },
       data: { deletedAt: null },
     });
 

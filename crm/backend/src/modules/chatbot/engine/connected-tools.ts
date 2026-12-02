@@ -14,6 +14,7 @@ type Server = {
   token?: string;
   revision?: number;
   readOnlyTools: string[];
+  readOnlyCredentials: true;
 };
 const identifier = /^[a-zA-Z0-9_-]{1,48}$/;
 const toolName = /^[a-zA-Z0-9_.-]{1,128}$/;
@@ -51,7 +52,8 @@ function deploymentServers(orgId: string) {
       )
         continue;
       if (url.username || url.password || url.hash || url.search) continue;
-      if (!Array.isArray(item.readOnlyTools) || (item.token != null && typeof item.token !== 'string'))
+      if (item.readOnlyCredentials !== true || !Array.isArray(item.readOnlyTools) ||
+          (item.token != null && (typeof item.token !== 'string' || !item.token.trim())))
         continue;
       result.set(item.id, {
         ...item,
@@ -70,7 +72,7 @@ async function servers(orgId: string, tx?: Tx) {
   const connections = deploymentServers(orgId);
   for (const connection of await listOrganizationConnections(orgId, tx)) {
     if (!connections.has(connection.id) && connection.enabled && connection.credentialReady)
-      connections.set(connection.id, { ...connection, orgId });
+      connections.set(connection.id, { ...connection, orgId, readOnlyCredentials: true });
   }
   return connections;
 }
@@ -186,6 +188,9 @@ async function connect(server: Server) {
   async function close() {
     if (!session) return;
     try {
+      const current = (await servers(server.orgId)).get(server.id);
+      if (!current || current.url !== server.url || current.token !== server.token ||
+          current.revision !== server.revision) return;
       const response = await send('DELETE', {
         'Mcp-Session-Id': session,
         'MCP-Protocol-Version': version,
@@ -320,6 +325,10 @@ export async function openConnectedTools(orgId: string, selection: string[]) {
                     required.some((key) => !Object.hasOwn(args, key))
                   )
                     throw new Error('invalid_tool_arguments');
+                  const current = (await servers(orgId)).get(server.id);
+                  if (!current || current.url !== server.url || current.token !== server.token ||
+                      current.revision !== server.revision ||
+                      !current.readOnlyTools.includes(tool.name)) throw new Error('mcp_connection_revoked');
                   const response = await rpc('tools/call', { name: tool.name, arguments: args });
                   if (server.revision !== undefined)
                     await connectionCredential(server.orgId, server.id, server.revision);

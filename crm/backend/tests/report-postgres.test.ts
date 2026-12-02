@@ -4,6 +4,7 @@ import fastifyJwt from '@fastify/jwt';
 import ExcelJS from 'exceljs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
+import { signFixtureAccess } from './auth-session-fixture.js';
 
 const id = () => randomUUID();
 const orgId = id();
@@ -30,6 +31,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
   let db: typeof import('../src/shared/database/prisma-client.js').prisma;
   let issueCredential: typeof import('../src/modules/mcp-auth/credential.js').issueCredential;
   let restSecrets: typeof import('../src/modules/mcp-auth/credential.js').restSecrets;
+  const access = new Map<string, string>();
 
   beforeAll(async () => {
     fixture = await createChatbotDb();
@@ -52,12 +54,19 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
 
     await db.organization.createMany({ data: [{ id: orgId, name: 'CRM reports' }, { id: outsideOrgId, name: 'Other CRM' }] });
     const group = await db.permissionGroup.create({
-      data: { orgId, name: 'Reports', grants: { engagement_score: { access: true, view_all: true }, contact: { view_all: true } } },
+      data: {
+        orgId, name: 'Reports',
+        grants: { engagement_score: { access: true, view_all: true }, contact: { view_all: true }, mcp: { access: true } },
+      },
+    });
+    const staffGroup = await db.permissionGroup.create({
+      data: { orgId, name: 'Scoped analytics', grants: { engagement_score: { access: true } } },
     });
     await db.user.createMany({ data: [manager, sale, sibling, outsider].map(user => ({
       id: user.id, orgId: user.orgId, fullName: user.email.split('@')[0], role: user.role, passwordHash: 'fixture',
-      permissionGroupId: user === manager ? group.id : undefined,
+      permissionGroupId: user === manager ? group.id : user === sale ? staffGroup.id : undefined,
     })) });
+    for (const user of [manager, sale]) access.set(user.id, await signFixtureAccess(app, fixture.pool, user.id, user.orgId));
     await db.department.createMany({ data: [
       { id: north, orgId, name: 'North', path: '/' + north + '/' },
       { id: south, orgId, name: 'South', path: '/' + south + '/' },
@@ -68,6 +77,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
 
     for (const [i, user] of [sale, sibling, outsider].entries()) {
       const account = await db.zaloAccount.create({ data: { ownerUserId: user.id, orgId: user.orgId, displayName: ['North', 'South', 'Other'][i] } });
+      if (user === sale) {
+        await db.zaloAccountAccess.create({ data: { userId: manager.id, zaloAccountId: account.id, permission: 'read' } });
+      }
       const contact = await db.contact.create({
         data: { orgId: user.orgId, assignedUserId: user.id, fullName: 'Fixture ' + i, source: 'web', status: 'converted', createdAt: new Date('2026-01-01T23:59:00Z') },
       });
@@ -102,8 +114,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     }
   });
 
-  function browser(url: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', user: typeof manager | typeof sale = manager, payload?: object) {
-    return app.inject({ method, url, headers: { authorization: 'Bearer ' + app.jwt.sign(user) }, ...(payload && { payload }) });
+  function browser(url: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', user: typeof manager | typeof sale = manager, payload?: object, cookie?: string) {
+    return app.inject({
+      method, url, headers: { authorization: 'Bearer ' + access.get(user.id), ...(cookie && { cookie }) },
+      ...(payload && { payload }),
+    });
   }
 
   it('shares scoped browser, stdio and delegated tool data while excluding the sibling and foreign tenant', async () => {
@@ -113,7 +128,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     expect(web.json()).toEqual({ from, to, timezone: 'UTC', data: [{ date: to, sent: 1, received: 1, total: 2 }] });
     const stdio = await app.inject({
       method: 'GET', url,
-      headers: { authorization: 'Bearer ' + app.jwt.sign(manager), 'x-zalocrm-mcp-client': 'stdio' },
+      headers: { authorization: 'Bearer ' + access.get(manager.id), 'x-zalocrm-mcp-client': 'stdio' },
     });
     expect(stdio.json()).toEqual(web.json());
     const delegated = await app.inject({
@@ -145,11 +160,12 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     expect((await browser(reports + targetReportId, 'PUT', manager, { name: 'Changed' })).statusCode).toBe(404);
     expect((await browser(reports + targetReportId, 'DELETE')).statusCode).toBe(404);
     expect((await browser(reports + targetReportId + '/run', 'POST')).statusCode).toBe(404);
-    expect((await browser(reports + ownReportId + '/run', 'POST', sale)).statusCode).toBe(403);
+    const personal = await browser(reports + ownReportId + '/run', 'POST', sale);
+    expect(personal.json()).toMatchObject({ totalContacts: 1, from, to });
     expect((await browser(reports + ownReportId, 'PUT', sale, { name: 'Updated' })).json().name).toBe('Updated');
     expect((await browser('/api/v1/saved-reports?page=2&limit=1')).json()).toEqual({ data: [], page: 2, limit: 1, total: 1, hasMore: false });
     const funnel = await browser(reports + ownReportId + '/run', 'POST');
-    expect(funnel.json()).toMatchObject({ totalContacts: 1, from, to });
+    expect(funnel.json()).toMatchObject({ totalContacts: 2, from, to });
     const custom = await browser('/api/v1/analytics/custom', 'POST', manager, {
       metrics: ['messages_sent', 'contacts_new', 'appointments', 'avg_response_time'],
       groupBy: 'day',
@@ -159,8 +175,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
     expect(custom.json()).toMatchObject({
       labels: [from, to],
       datasets: [
-        { metric: 'messages_sent', data: [0, 1] }, { metric: 'contacts_new', data: [1, 0] },
-        { metric: 'appointments', data: [0, 1] }, { metric: 'avg_response_time', data: [null, 40] },
+        { metric: 'messages_sent', data: [0, 1] }, { metric: 'contacts_new', data: [2, 0] },
+        { metric: 'appointments', data: [0, 2] }, { metric: 'avg_response_time', data: [null, 40] },
       ],
     });
     expect((await browser('/api/v1/analytics/response-time' + query)).json()).toMatchObject({
@@ -174,6 +190,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
   it('requires nick read access as well as operator scope and privacy clearance for urgent previews', async () => {
     const secret = 'Fixture urgent message';
     const account = await db.zaloAccount.findFirstOrThrow({ where: { orgId, ownerUserId: sale.id } });
+    await db.zaloAccountAccess.deleteMany({ where: { userId: manager.id, zaloAccountId: account.id } });
     const conversation = await db.conversation.findFirstOrThrow({ where: { orgId, zaloAccountId: account.id } });
     await db.zaloAccount.update({ where: { id: account.id }, data: { privacyMode: 'sub' } });
     await db.conversation.update({
@@ -207,6 +224,13 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('authorized report PostgreSQ
       urgent: [{ unreadCount: 2, redacted: true, isPrivateNick: true }],
     });
     expect(privateNick.urgent[0].messagePreview).not.toContain(secret);
+    const volume = '/api/v1/dashboard/message-volume' + query;
+    expect((await browser(volume, 'GET', sale)).json().data).toEqual([]);
+    await db.userPrivacySession.create({
+      data: { userId: sale.id, sessionToken: 'fixture-privacy-cookie', expiresAt: new Date(Date.now() + 60_000) },
+    });
+    expect((await browser(volume, 'GET', sale, undefined, 'priv_session=fixture-privacy-cookie')).json().data)
+      .toEqual([{ date: to, sent: 1, received: 1 }]);
   });
 
 });

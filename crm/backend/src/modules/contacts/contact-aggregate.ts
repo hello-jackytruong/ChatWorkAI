@@ -11,6 +11,7 @@
  *    once per actually-created Message row (i.e. after a successful create
  *    that did not hit the dedup path).
  */
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { randomUUID } from 'node:crypto';
@@ -424,7 +425,7 @@ export async function applyFriendAggregate(args: AggregateMessageInput): Promise
       const io = zaloPool.getIO();
       if (io) {
         for (const ev of emitQueue) {
-          io.to(`org:${ev.orgId}`).emit('friend:updated', {
+          await emitNickEvent(io, { orgId: ev.orgId, accountId: ev.zaloAccountId }, 'friend:updated', {
             friendId: ev.friendId,
             contactId: ev.contactId,
             zaloAccountId: ev.zaloAccountId,

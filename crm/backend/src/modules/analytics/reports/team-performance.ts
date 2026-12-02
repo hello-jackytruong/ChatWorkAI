@@ -50,6 +50,7 @@ export async function getTeamPerformance(
         AND m.sender_type = 'self'
         AND m.replied_by_user_id = ANY(${userIds}::text[])
         ${idsSql(Prisma.sql`c.zalo_account_id`, scope.accountIds)}
+        ${idsSql(Prisma.sql`c.contact_id`, scope.contactIds)}
         AND m.sent_at >= ${gte} AND m.sent_at < ${lt}
       GROUP BY m.replied_by_user_id
     `),

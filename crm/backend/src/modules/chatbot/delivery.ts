@@ -9,7 +9,7 @@ import { staffReplyAvailable } from './assistance.js';
 import { runEvidenceAvailable } from './engine/history.js';
 import { evaluatePolicy } from './policy.js';
 import { scopedSql, loadBot, readThread, sendsOn, transaction } from './store.js';
-import { contextFor, labelNames, accountPermission } from './channel-context.js';
+import { contextFor, labelNames, approverCanDispatch, workerCanAct } from './channel-context.js';
 
 export type Delivery = {
   id: string;
@@ -24,6 +24,8 @@ export type Delivery = {
   text: string;
   trigger_ids: string[];
   approved_by: string | null;
+  approval_session_id: string | null;
+  approval_token_version: number | null;
   status: string;
   attempt_id: string | null;
   kind: string;
@@ -92,6 +94,7 @@ export async function dispatchNext(
       thread?.botId === bot?.id &&
       thread?.epoch === d.epoch &&
       bot?.enabled &&
+      bot.assistantRevisionId &&
       bot.revision === d.bot_revision &&
       goodSources &&
       ctx &&
@@ -129,9 +132,9 @@ export async function dispatchNext(
         inputs.length === d.trigger_ids.length &&
         verdict.decision !== 'silent' &&
         (mode === 'auto' || !!d.approved_by) &&
-        (await accountPermission(tx, org, bot.principalId, account, 'admin'));
+        (await workerCanAct(tx, org, bot.principalId, account, mode));
       if (allowed && d.approved_by)
-        allowed = await accountPermission(tx, org, d.approved_by, account, 'chat');
+        allowed = await approverCanDispatch(tx, org, d.approved_by, account, d);
     }
     if (!allowed || !ctx || !bot) {
       await tx.$executeRaw`UPDATE chatbot_deliveries SET status='cancelled',reason='eligibility_changed',updated_at=now() WHERE id=${d.id} AND org_id=${org}`;
@@ -145,20 +148,24 @@ export async function dispatchNext(
       attempt,
       ctx,
       name: bot.name,
+      assistantRevisionId: bot.assistantRevisionId,
     };
   });
   if (!job) return false;
   const { d, attempt, ctx } = job;
   let remote: string | null = null;
-  const stillEligible =
-    (await sourcesAvailable()) &&
-    (
-      await scopedSql.$queryRaw<{ id: string }[]>`SELECT t.id FROM chatbot_threads t
-    JOIN chatbot_bindings binding ON binding.org_id=t.org_id AND binding.account_id=t.account_id
-    JOIN chatbot_bots b ON b.org_id=binding.org_id AND b.id=binding.bot_id
-    WHERE t.id=${d.chat_thread_id} AND t.org_id=${org} AND t.epoch=${d.epoch} AND b.id=${d.bot_id}
-      AND b.enabled AND NOT b.archived AND b.revision=${d.bot_revision} AND coalesce(t.mode_override,b.mode)<>'human'`
-    ).length > 0;
+  const stillEligible = await sourcesAvailable() && await transaction(org, async (tx) => {
+    const thread = await readThread(tx, org, d.thread_id);
+    const bot = await loadBot(tx, org, d.bot_id);
+    const current = await contextFor(tx, org, account, d.thread_id);
+    if (!thread || thread.id !== d.chat_thread_id || thread.epoch !== d.epoch || thread.botId !== d.bot_id ||
+        !bot?.enabled || bot.revision !== d.bot_revision || bot.assistantRevisionId !== job.assistantRevisionId ||
+        !current || current.deleted || current.archived || current.privacy !== 'sub') return false;
+    const mode = thread.override ?? bot.mode;
+    return (mode === 'auto' || !!d.approved_by) &&
+      await workerCanAct(tx, org, bot.principalId, account, mode) &&
+      (!d.approved_by || await approverCanDispatch(tx, org, d.approved_by, account, d));
+  });
   if (!stillEligible) {
     await scopedSql.$executeRaw`UPDATE chatbot_deliveries SET status='cancelled',reason='eligibility_changed',updated_at=now()
       WHERE org_id=${org} AND id=${d.id} AND attempt_id=${attempt} AND status='dispatching'`;

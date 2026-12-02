@@ -8,11 +8,13 @@ import { Prisma } from '@prisma/client';
 import { canAssignContact, canEditContactRecords, canEditFriendRecord } from './contact-route-access.js';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
+import { emitContactEvent, emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
-import { isBlurContaminated } from '../privacy/redact.js';
+import { buildPrivacyContext, isBlurContaminated } from '../privacy/redact.js';
 import { requireAnyGrant, requireGrant } from '../rbac/rbac-middleware.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { logger } from '../../shared/utils/logger.js';
 import { mergeContacts } from './merge-service.js';
 import { findExistingUserConversation } from '../chat/conversation-resolver.js';
@@ -22,9 +24,9 @@ import { backfillMissingFriends } from './backfill-missing-friends.js';
 import { backfillFriendDisplayName } from './backfill-friend-display-name.js';
 import { migrateStatusTable } from './status-migration.js';
 import { computeAggregateDisplay, computeViewerPreview, AGGREGATE_INCLUDE } from './contact-aggregate-display.js';
-import { getContactScope, assertContactVisible, attachContactCollaboratorByUser, assertContactEditable } from './contact-scope.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
-import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
+import { getContactScope, assertContactVisible, assertContactEditable, contactWriteWhere } from './contact-scope.js';
+import { visibleZaloContentWhere, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
+import { checkAccess } from '../zalo/zalo-route-helpers.js';
 import { runAutomationRules } from '../../shared/ee-registry/automation.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { logActivity, computeDiff } from '../activity/activity-logger.js';
@@ -45,6 +47,36 @@ async function createDirectConversation(orgId: string, zaloAccountId: string, ex
     const existing = await prisma.conversation.findFirst({ where: thread, select: { id: true } });
     return existing ? { conversationId: existing.id, created: false } : null;
   }
+}
+
+async function visibleContactRelations(request: FastifyRequest) {
+  const user = request.user!;
+  const privacy = await buildPrivacyContext(request);
+  const zaloAccount = {
+    orgId: user.orgId,
+    archivedAt: null,
+    ...visibleZaloContentWhere(user.id, privacy.privacyUnlocked),
+  };
+  return {
+    conversationWhere: { orgId: user.orgId, deletedAt: null, zaloAccount },
+    friendWhere: { orgId: user.orgId, ...AGGREGATE_INCLUDE.friends.where, zaloAccount },
+  };
+}
+
+function contactWithScopedInteractions<T extends {
+  friends: Parameters<typeof computeViewerPreview>[0]['friends'];
+}>(contact: T) {
+  const nickIds = new Set((contact.friends ?? []).flatMap(friend => friend.zaloAccountId ?? []));
+  const preview = computeViewerPreview(contact, nickIds);
+  return {
+    ...contact,
+    ...preview,
+    lastInteractionAt: null,
+    lastInteractionType: null,
+    lastInteractionPayload: null,
+    lastOutboundByUserId: null,
+    lastOutboundByZaloAccountId: null,
+  };
 }
 
 export async function contactRoutes(app: FastifyInstance): Promise<void> {
@@ -75,6 +107,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         friendInviteMin = '',   // #3: lọc KH đã được gửi kết bạn ≥ N lần
       } = request.query as QueryParams;
 
+      const { conversationWhere, friendWhere } = await visibleContactRelations(request);
       const where: any = { orgId: user.orgId, mergedInto: null };
       // Phase Contact Scope Hybrid 2026-05-27: filter theo ContactAccess (primary + collaborator).
       // Sale chỉ thấy KH mình primary/collab; manager thấy KH của subordinate; admin/owner thấy all.
@@ -101,7 +134,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         const hasIdentityShape = [
           // FIX 4 nick-ghost (2026-06-13): "có Friend" = có Friend THẬT (không tính thẻ ma) →
           // KH chỉ có Friend ma không bị xếp nhầm vào "Có Zalo".
-          { friends: { some: { zaloAccount: { archivedAt: null }, relationshipKind: { not: 'ghost' } } } },
+          { friends: { some: friendWhere } },
           { zaloUid: { not: null } },
           { zaloGlobalId: { not: null } },
           { zaloUsername: { not: null } },
@@ -135,8 +168,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       //        VẪN là cá nhân → hiện ra (trước đây 'user' bắt phải có conv nên ẩn hết no-Zalo).
       if (threadType === 'group') {
         where.AND = where.AND ?? [];
-        where.AND.push({ conversations: { some: { threadType: 'group', orgId: user.orgId } } });
-        where.AND.push({ conversations: { none: { threadType: 'user', orgId: user.orgId } } });
+        where.AND.push({ conversations: { some: { ...conversationWhere, threadType: 'group' } } });
+        where.AND.push({ conversations: { none: { ...conversationWhere, threadType: 'user' } } });
         where.AND.push({ OR: [{ phone: null }, { phone: '' }] });
       } else if (threadType === 'user') {
         // Cá nhân = KHÔNG phải nhóm thuần. NOT(group-shape).
@@ -144,8 +177,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         where.AND.push({
           NOT: {
             AND: [
-              { conversations: { some: { threadType: 'group', orgId: user.orgId } } },
-              { conversations: { none: { threadType: 'user', orgId: user.orgId } } },
+              { conversations: { some: { ...conversationWhere, threadType: 'group' } } },
+              { conversations: { none: { ...conversationWhere, threadType: 'user' } } },
               { OR: [{ phone: null }, { phone: '' }] },
             ],
           },
@@ -155,7 +188,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       if (relationshipKindAny) {
         const kinds = relationshipKindAny.split(',').map(s => s.trim()).filter(Boolean);
         if (kinds.length > 0) {
-          where.friends = { some: { relationshipKind: { in: kinds } } };
+          where.friends = { some: { ...friendWhere, relationshipKind: { in: kinds } } };
         }
       }
       if (search) {
@@ -221,8 +254,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
           where,
           include: {
             assignedUser: { select: { id: true, fullName: true, email: true } },
-            _count: { select: { conversations: true, appointments: true } },
+            _count: { select: { conversations: { where: conversationWhere }, appointments: true } },
             ...AGGREGATE_INCLUDE,
+            friends: { ...AGGREGATE_INCLUDE.friends, where: friendWhere },
           },
           // sort=score → lead score cao lên đầu; mặc định = tương tác mới nhất.
           orderBy: (sort === 'score'
@@ -260,13 +294,6 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         seqCountMap.set(g.contactId, cur);
       }
 
-      // Phase Contact Scope Hybrid 2026-05-27: per-viewer preview + aggregate.
-      // Sale chỉ thấy preview/score/status từ Friend rows của nick mình; admin/owner giữ aggregate global.
-      const zScope = cScope.isOrgAdmin
-        ? null
-        : await getZaloScope(user.id, user.orgId, user.role);
-      const visibleZaloIds: Set<string> | null = zScope ? new Set(zScope.accessibleIds) : null;
-
       // Aggregate + multiNick post-filter (childrenCount requires friends count after load)
       const multiNickOnly = multiNick === 'true';
       const enriched = contacts
@@ -275,16 +302,10 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
           for (const f of c.friends ?? []) {
             nicksByKind[f.relationshipKind] = (nicksByKind[f.relationshipKind] || 0) + 1;
           }
-          // Per-viewer: filter friends visible cho viewer cho aggregate display.
-          const visibleFriends = visibleZaloIds
-            ? (c.friends ?? []).filter((f: any) => visibleZaloIds.has(f.zaloAccountId))
-            : undefined;
-          const display = computeAggregateDisplay(c, visibleFriends as any);
-          const preview = computeViewerPreview(c as any, visibleZaloIds);
+          const display = computeAggregateDisplay(c, c.friends);
           const isPrimary = cScope.primaryContactIds.has(c.id);
           return {
-            ...c,
-            ...(preview ?? {}),
+            ...contactWithScopedInteractions(c),
             nicksByKind,
             ...display,
             // Phase Contact Scope Hybrid: badge UI render — "Phụ trách chính" vs "Đồng đội cùng chăm"
@@ -296,15 +317,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         })
         .filter((c) => !multiNickOnly || (c.childrenCount ?? 0) > 1);
 
-      // PRIVACY 2026-06-11 (audit H3): blur PII của KH thuộc nick main non-owner.
-      // Detail KH đã redact, list cũng phải nhất quán (nếu không đọc list = vượt rào).
-      const { buildPrivacyContext, buildOffendingContactIds, redactContact } =
-        await import('../privacy/redact.js');
-      const privacyCtx = await buildPrivacyContext(request);
-      const offending = await buildOffendingContactIds(enriched.map((c) => c.id), privacyCtx);
-      const out = enriched.map((c) => (offending.has(c.id) ? redactContact(c, privacyCtx) : c));
-
-      return { contacts: out, total, page: pageNum, limit: limitNum };
+      return { contacts: enriched, total, page: pageNum, limit: limitNum };
     } catch (err) {
       logger.error('[contacts] List error:', err);
       return reply.status(500).send({ error: 'Failed to fetch contacts' });
@@ -487,6 +500,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/contacts/:id', {
     // Privacy phase integration: Contact PII (name, phone, avatar) sẽ redact nếu requester
     // không own bất kỳ main-nick conv nào với contact này. Score/engagement metadata vẫn lộ.
+    preHandler: requireGrant('contact', 'access'),
     config: { contentClass: 'mixed' as const, rbacResource: 'contact' as const, rbacAction: 'access' as const },
   }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -502,38 +516,27 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!visible) return reply.status(404).send({ error: 'Contact not found' });
 
+      const { conversationWhere, friendWhere } = await visibleContactRelations(request);
       const contact = await prisma.contact.findFirst({
         where: { id, orgId: user.orgId },
         include: {
           assignedUser: { select: { id: true, fullName: true, email: true } },
           appointments: { orderBy: { appointmentDate: 'desc' }, take: 10 },
-          _count: { select: { conversations: true } },
+          _count: { select: { conversations: { where: conversationWhere } } },
           ...AGGREGATE_INCLUDE,
+          friends: { ...AGGREGATE_INCLUDE.friends, where: friendWhere },
         },
       });
 
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
 
-      // Per-viewer aggregate + preview: sale chỉ thấy data từ Friend rows visible cho mình.
-      const isAdmin = user.role === 'owner' || user.role === 'admin';
-      const zScope = isAdmin ? null : await getZaloScope(user.id, user.orgId, user.role);
-      const visibleZaloIds: Set<string> | null = zScope ? new Set(zScope.accessibleIds) : null;
-      const visibleFriends = visibleZaloIds
-        ? (contact.friends ?? []).filter((f: any) => visibleZaloIds.has(f.zaloAccountId))
-        : undefined;
-      const display = computeAggregateDisplay(contact, visibleFriends as any);
-      const preview = computeViewerPreview(contact as any, visibleZaloIds);
+      const display = computeAggregateDisplay(contact, contact.friends);
       const cScope = await getContactScope(user.id, user.orgId, user.role);
       const viewerRole = cScope.isOrgAdmin
         ? 'admin'
         : (cScope.primaryContactIds.has(contact.id) ? 'primary' : 'collaborator');
 
-      // Phase Riêng Tư 2026-05-22: blur PII nếu contact có friend row thuộc main-nick non-owned (Q4 lock)
-      const { buildPrivacyContext, shouldRedactContactPii, redactContact } = await import('../privacy/redact.js');
-      const privacyCtx = await buildPrivacyContext(request);
-      const shouldRedact = await shouldRedactContactPii(contact.id, privacyCtx);
-      const merged = { ...contact, ...(preview ?? {}), ...display, viewerRole };
-      return shouldRedact ? redactContact(merged as any, privacyCtx) : merged;
+      return { ...contactWithScopedInteractions(contact), ...display, viewerRole };
     } catch (err) {
       logger.error('[contacts] Detail error:', err);
       return reply.status(500).send({ error: 'Failed to fetch contact' });
@@ -710,16 +713,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       });
 
       if (existing) {
-        // M55 2026-05-30: Sale B add trùng SĐT KH của sale A → auto-attach
-        // ContactAccess.collaborator để counter "Cùng chăm" tăng + sale B
-        // thấy KH trong list của mình (không bị ẩn). Idempotent + best-effort.
-        await attachContactCollaboratorByUser({
-          orgId: user.orgId,
-          contactId: existing.id,
-          userId: user.id,
-          source: 'quick_add_duplicate',
-        });
-
+        if (!await assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: existing.id })) {
+          return reply.code(409).send({ error: 'duplicate_contact', message: 'Số điện thoại đã được đăng ký.' });
+        }
         // M55.2 2026-05-30: lastNoteAt cho dialog warning — sale biết KH đã
         // được chăm gần nhất bao giờ (chỉ ngày, không nội dung — privacy + compact).
         const lastNote = await prisma.note.findFirst({
@@ -811,46 +807,29 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   // Anh chốt Approach A: KH no-Zalo có conversation ảo trong /chat để sale ghi nhật ký + AI trợ lý.
   // Idempotent: nếu virtual conv đã tồn tại cho cặp (contact, nick mặc định của sale) thì return luôn.
   // externalThreadId synthetic: `virtual:{contactId}:{nickId}` để né unique constraint.
-  app.post('/api/v1/contacts/:id/virtual-conversation', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/:id/virtual-conversation', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id: contactId } = request.params as { id: string };
 
-      // 1. Verify contact thuộc org + visible
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, orgId: user.orgId },
+        where: contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId }),
         select: { id: true, fullName: true, crmName: true, phone: true, hasZalo: true, assignedUserId: true },
       });
-      if (!contact) return reply.status(404).send({ error: 'Contact không tồn tại' });
-      await assertContactVisible({
-        userId: user.id,
-        orgId: user.orgId,
-        legacyRole: user.role,
-        contactId,
+      if (!contact) return reply.code(404).send({ error: 'Contact không tồn tại' });
+
+      const writableNicks = await prisma.zaloAccount.findMany({
+        where: { orgId: user.orgId, archivedAt: null, ...zaloContentWhere(user.id, 'chat') },
+        select: { id: true, ownerUserId: true, privacyMode: true },
       });
-
-      // 2. Pick nick — M55 2026-05-30: ưu tiên nick mình sở hữu, fallback nick org
-      // (sale mới chưa có nick Zalo vẫn mở được virtual chat — vì virtual ko gửi SDK,
-      // chỉ cần 1 zaloAccountId hợp lệ trong org để satisfy schema FK).
-      const scope = await getZaloScope(user.id, user.orgId, user.role);
-      let myNickId: string | null =
-        scope.accessibleIds.find((id) => scope.ownedIds.has(id)) ?? scope.accessibleIds[0] ?? null;
-
-      if (!myNickId) {
-        // Fallback: pick bất kỳ ZaloAccount nào trong org (virtual chat ko cần nick thật)
-        const anyNick = await prisma.zaloAccount.findFirst({
-          where: { orgId: user.orgId },
-          select: { id: true },
-        });
-        myNickId = anyNick?.id ?? null;
-      }
-
-      if (!myNickId) {
-        return reply.status(400).send({
-          error: 'no_nick',
-          message: 'Tổ chức chưa có nick Zalo nào. Vui lòng kết nối ít nhất 1 nick để dùng chat nội bộ.',
-        });
-      }
+      const { buildPrivacyContext, canSeeConversationContent } = await import('../privacy/redact.js');
+      const privacy = await buildPrivacyContext(request);
+      const visibleNicks = writableNicks.filter(zaloAccount => canSeeConversationContent({ zaloAccount }, privacy));
+      const myNickId = (visibleNicks.find(nick => nick.ownerUserId === user.id) ?? visibleNicks[0])?.id;
+      if (!myNickId) return reply.code(403).send({
+        error: 'no_nick',
+        message: 'Bạn cần quyền chat trên một nick Zalo có thể sử dụng.',
+      });
 
       // 2b. ƯU TIÊN hội thoại Zalo THẬT đang có (fix 2026-06-24): nếu KH đã có chat
       // thật (isVirtual=false) trong phạm vi sale thấy → "Nhắn tin" mở ĐÚNG chat đó,
@@ -861,18 +840,13 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
           orgId: user.orgId,
           contactId,
           isVirtual: false,
-          zaloAccountId: { in: scope.accessibleIds },
+          zaloAccountId: { in: visibleNicks.map(nick => nick.id) },
+          deletedAt: null,
         },
         orderBy: { lastMessageAt: { sort: 'desc', nulls: 'last' } },
         select: { id: true },
       });
       if (realConv) {
-        await attachContactCollaboratorByUser({
-          orgId: user.orgId,
-          contactId,
-          userId: user.id,
-          source: 'virtual_chat_open',
-        });
         return reply.status(200).send({ conversationId: realConv.id, created: false });
       }
 
@@ -889,13 +863,6 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       });
 
       if (existing) {
-        // M55: idempotent — sale touch virtual conv → attach collaborator
-        await attachContactCollaboratorByUser({
-          orgId: user.orgId,
-          contactId,
-          userId: user.id,
-          source: 'virtual_chat_open',
-        });
         // M55.3 2026-05-30: trigger AI dup-alert message nếu chưa từng gửi (idempotent)
         void sendDuplicateAlertMessage(existing.id, contactId, user.orgId, contact, myNickId, (app as any).io);
         return reply.status(200).send({ conversationId: existing.id, created: false });
@@ -916,14 +883,6 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true },
       });
 
-      // M55 2026-05-30: Sale vừa mở virtual chat → auto-attach collaborator.
-      // Đảm bảo counter "Cùng chăm" tự tăng, KH hiện trong list của sale.
-      await attachContactCollaboratorByUser({
-        orgId: user.orgId,
-        contactId,
-        userId: user.id,
-        source: 'virtual_chat_open',
-      });
 
       // 5. M53.1 2026-05-30: Welcome AI message lần đầu — hardcode (KHÔNG gọi Gemini)
       // Anh chốt: khi sale tạo KH mới chưa có Zalo, AI Trợ Lý chào ngay + hướng dẫn
@@ -1008,7 +967,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── PUT /api/v1/contacts/:id — update CRM fields ─────────────────────────
-  app.put('/api/v1/contacts/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/contacts/:id', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -1124,13 +1083,15 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         updateData.firstContactDate = body.firstContactDate ? new Date(body.firstContactDate) : null;
       }
 
+      const { conversationWhere, friendWhere } = await visibleContactRelations(request);
       const include = {
         assignedUser: { select: { id: true, fullName: true, email: true } },
         appointments: { orderBy: { appointmentDate: 'desc' as const }, take: 10 },
-        _count: { select: { conversations: true } },
+        _count: { select: { conversations: { where: conversationWhere } } },
+        friends: { ...AGGREGATE_INCLUDE.friends, where: friendWhere },
       };
-      const update = { where: { id, orgId: user.orgId }, data: updateData, include };
-      const updated = body.assignedUserId === undefined || existing.assignedUserId === body.assignedUserId
+      const update = { where: contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }), data: updateData, include };
+      const updated = body.assignedUserId === undefined
         ? await prisma.contact.update(update)
         : await tenantTransaction(async tx => {
           const contact = await tx.contact.update(update);
@@ -1204,7 +1165,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               select: { id: true, zaloAccountId: true, zaloUidInNick: true },
             });
             for (const f of friends) {
-              io.to(`org:${user.orgId}`).emit('friend:updated', {
+              await emitNickEvent(io, { orgId: user.orgId, accountId: f.zaloAccountId }, 'friend:updated', {
                 friendId: f.id,
                 contactId: updated.id,
                 zaloAccountId: f.zaloAccountId,
@@ -1317,7 +1278,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               select: { userId: true },
             }),
           ]);
-          io.emit('contact:updated', {
+          const notifyUserIds = accesses.map(a => a.userId).filter(id => id !== user.id);
+          await emitContactEvent(io, { orgId: user.orgId, contactId: updated.id, userIds: notifyUserIds }, 'contact:updated', {
             contactId: updated.id,
             contactName: updated.crmName || updated.fullName,
             changedBy: {
@@ -1326,13 +1288,13 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
             },
             changedFields: Object.keys(infoDiff),
             changes: infoDiff,
-            notifyUserIds: accesses.map((a) => a.userId).filter((uid) => uid !== user.id),
+            notifyUserIds,
             at: new Date().toISOString(),
           });
         }
       }
 
-      return updated;
+      return contactWithScopedInteractions(updated);
     } catch (err) {
       logger.error('[contacts] Update error:', err);
       return reply.status(500).send({ error: 'Failed to update contact' });
@@ -1473,7 +1435,10 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       if (!(await canEditContactRecords(request, [id]))) {
         return reply.status(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
       }
-      await prisma.contact.delete({ where: { id } });
+      const removed = await prisma.contact.deleteMany({
+        where: contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }),
+      });
+      if (!removed.count) return reply.status(403).send({ error: 'Bạn không có quyền xóa khách hàng này' });
       return { success: true };
     } catch (err) {
       logger.error('[contacts] Delete error:', err);
@@ -1482,7 +1447,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/contacts/duplicates — list unresolved duplicate groups ────
-  app.get('/api/v1/contacts/duplicates', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/contacts/duplicates', { preHandler: requireGrant('contact', 'view_all') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { page = '1', limit = '20', resolved = 'false' } = request.query as QueryParams;
@@ -1571,7 +1536,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   // ── POST /api/v1/contacts/duplicates/:groupId/dismiss — bỏ qua group (false positive) ──
   // Mark group resolved without merging. Dùng khi sale review thấy 2 contact thực sự
   // là 2 người khác nhau (vd cùng tên SDT nhưng khác Zalo identity / khác giới tính).
-  app.post('/api/v1/contacts/duplicates/:groupId/dismiss', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/duplicates/:groupId/dismiss', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { groupId } = request.params as { groupId: string };
@@ -1597,7 +1562,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/duplicates/:groupId/merge — merge a group ──────
-  app.post('/api/v1/contacts/duplicates/:groupId/merge', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/duplicates/:groupId/merge', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { groupId } = request.params as { groupId: string };
@@ -1630,7 +1595,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/intelligence/recompute — manual trigger ────────
-  app.post('/api/v1/contacts/intelligence/recompute', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/intelligence/recompute', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       // Fire and forget — return 202 immediately
       runContactIntelligence().catch((err) => {
@@ -1653,25 +1618,15 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
-      const contact = await prisma.contact.findFirst({
-        where: { id, orgId: user.orgId },
-        select: { id: true },
-      });
-      if (!contact || !(await assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: id }))) {
-        return reply.status(404).send({ error: 'Contact not found' });
+      if (!await assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: id })) {
+        return reply.code(404).send({ error: 'Contact not found' });
       }
-      const scope = await getZaloScope(user.id, user.orgId, user.role);
+      const { friendWhere } = await visibleContactRelations(request);
 
       const friendships = await prisma.friend.findMany({
         // FIX 4 nick-ghost (2026-06-13): lọc Friend thẻ ma/đã ẩn + dòng quan hệ ghost
         // (đồng bộ với AGGREGATE_INCLUDE) → panel "Cùng chăm" của 1 KH không hiện 3 thẻ ma.
-        where: {
-          contactId: id,
-          orgId: user.orgId,
-          ...(!scope.isOrgAdmin ? { zaloAccountId: { in: scope.accessibleIds } } : {}),
-          relationshipKind: { not: 'ghost' },
-          zaloAccount: { archivedAt: null },
-        },
+        where: { ...friendWhere, contactId: id },
         include: {
           zaloAccount: {
             select: {
@@ -1689,18 +1644,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         },
         orderBy: { lastInboundAt: { sort: 'desc', nulls: 'last' } },
       });
-      // Blur alias/zaloUidInNick/danh tính + che phone/zaloUid của nick main non-owner.
-      const { buildPrivacyContext, redactFriend } = await import('../privacy/redact.js');
-      const privacyCtx = await buildPrivacyContext(request);
-      const redactedFriendships = friendships.map((f) => {
-        const rf: any = redactFriend(f as any, privacyCtx);
-        // Che thêm field trên zaloAccount (nick main non-owner): phone + zaloUid của nick.
-        if (rf.redacted && rf.zaloAccount && rf.zaloAccount.privacyMode === 'main') {
-          rf.zaloAccount = { ...rf.zaloAccount, phone: null, zaloUid: null };
-        }
-        return rf;
-      });
-      return { friendships: redactedFriendships };
+      return { friendships };
     } catch (err) {
       logger.error('[contacts] List friendships error:', err);
       return reply.status(500).send({ error: 'Failed to list friendships' });
@@ -1711,7 +1655,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   // Resolve zaloGlobalId + zaloUsername cho contact đã có zaloUid, sau đó auto-merge
   // những contact có cùng globalId (cross-account dedup). Sync (block) để admin
   // thấy result ngay, có thể chạy lại idempotent.
-  app.post('/api/v1/contacts/backfill-global-id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/backfill-global-id', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const result = await backfillGlobalId();
       return reply.send(result);
@@ -1722,7 +1666,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── PATCH /api/v1/friends/:id — update per-pair status / leadScore / tags ──
-  app.patch('/api/v1/friends/:id', { preHandler: requireAnyGrant(['contact', 'edit'], ['friend', 'edit']) }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.patch('/api/v1/friends/:id', { preHandler: requireGrant('friend', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -1741,7 +1685,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!friend) return reply.status(404).send({ error: 'Friend not found' });
-      if (!(await canEditFriendRecord(user, friend.zaloAccountId))) {
+      if (!(await canEditFriendRecord(request, friend.zaloAccountId))) {
         return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
       }
 
@@ -1897,11 +1841,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true, contactId: true, zaloAccountId: true, zaloUidInNick: true },
       });
       if (!friend) return reply.status(404).send({ error: 'Friend not found' });
-      const access = await checkZaloAccess({
-        userId: user.id, orgId: user.orgId, role: user.role,
-        zaloAccountId: friend.zaloAccountId, minPermission: 'read',
-      });
-      if (access !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      if (!await checkAccess(request, reply, friend.zaloAccountId, 'read')) return;
 
       // Find-or-create conversation for (zaloAccount, externalThreadId=zaloUidInNick).
       // threadType='user' vì Friend = 1-1 Zalo identity (group conv không qua đây).
@@ -1912,6 +1852,10 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       });
       if (reuseId) return reply.send({ conversationId: reuseId, created: false });
 
+      if (!await userHasGrant(user.id, 'conversation', 'edit')) {
+        return reply.code(403).send({ code: 'RBAC_FORBIDDEN', error: 'Không có quyền tạo hội thoại' });
+      }
+      if (!await checkAccess(request, reply, friend.zaloAccountId, 'chat')) return;
       const result = await createDirectConversation(user.orgId, friend.zaloAccountId, friend.zaloUidInNick, friend.contactId);
       if (!result) return reply.status(409).send({ error: 'Thread ID conflicts with an existing group' });
       return reply.send(result);
@@ -1925,7 +1869,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   //    Tạo (hoặc lấy) Conversation cho 1 nhóm Zalo. Use case: sale click nút "Mở
   //    chat" từ danh sách group trong tab Nhóm → cần convId để nav /chat/:convId.
   //    Idempotent — gọi nhiều lần vẫn trả cùng convId.
-  app.post('/api/v1/zalo-accounts/:accountId/groups/:groupId/ensure-conversation', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/zalo-accounts/:accountId/groups/:groupId/ensure-conversation', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { accountId, groupId } = request.params as { accountId: string; groupId: string };
@@ -1936,17 +1880,13 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true },
       });
       if (!account) return reply.status(404).send({ error: 'Zalo account not found' });
-      const access = await checkZaloAccess({
-        userId: user.id, orgId: user.orgId, role: user.role,
-        zaloAccountId: accountId, minPermission: 'read',
-      });
-      if (access !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      if (!await checkAccess(request, reply, accountId, 'chat')) return;
       if (!groupId) return reply.status(400).send({ error: 'groupId required' });
 
       // Find existing — group conv uniqueness: (zaloAccountId, externalThreadId, threadType='group')
       const existing = await prisma.conversation.findFirst({
         where: {
-          zaloAccountId: accountId,
+          zaloAccountId: accountId, orgId: user.orgId, deletedAt: null,
           externalThreadId: groupId,
           threadType: 'group',
         },
@@ -2001,25 +1941,24 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         phone?: string;
       };
       const baseWhere = { orgId: user.orgId, mergedInto: null };
+      const { conversationWhere, friendWhere } = await visibleContactRelations(request);
       const include = {
         assignedUser: { select: { id: true, fullName: true, email: true } },
         statusRef: { select: { id: true, name: true, color: true, order: true, isTerminal: true } },
-        _count: { select: { conversations: true, appointments: true } },
+        _count: { select: { conversations: { where: conversationWhere }, appointments: true } },
+        friends: { ...AGGREGATE_INCLUDE.friends, where: friendWhere },
       };
 
       // PRIVACY 2026-06-11 (audit C5) — endpoint này trước đây KHÔNG scope + KHÔNG
       // redact: POST 1 SĐT/zaloUid là harvest full PII KH của nick main sale khác.
       // Helper: chỉ trả KH viewer có quyền scope, và redact PII nếu thuộc nick main
       // non-owner. Ngoài scope → coi như không khớp (matched:false, không lộ tồn tại).
-      const { buildPrivacyContext, shouldRedactContactPii, redactContact } =
-        await import('../privacy/redact.js');
-      const privacyCtx = await buildPrivacyContext(request);
       async function gateContact(c: any, by: string) {
         const visible = await assertContactVisible({
           userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: c.id,
         });
         if (!visible) return reply.send({ matched: false });
-        const out = (await shouldRedactContactPii(c.id, privacyCtx)) ? redactContact(c, privacyCtx) : c;
+        const out = contactWithScopedInteractions(c);
         return reply.send({ matched: true, by, contact: out });
       }
 
@@ -2118,7 +2057,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   //  - Có inbound/outbound msg đầu tiên (qua applyFriendAggregate)
   //  - Friend sync từ Zalo getAllFriends (đã kết bạn)
   //  - commit=true ở đây (explicit user action)
-  app.post('/api/v1/conversations/ensure-by-uid', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/conversations/ensure-by-uid', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const body = (request.body || {}) as {
@@ -2138,7 +2077,10 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         //   'create' = tạo Contact mới
         contactMode?: string;
       };
-      if (!body.zaloAccountId || !body.uid) {
+      if (typeof body.zaloAccountId !== 'string' || !body.zaloAccountId.trim() ||
+          typeof body.uid !== 'string' || !body.uid.trim() ||
+          (body.commit !== undefined && typeof body.commit !== 'boolean') ||
+          (body.contactMode !== undefined && typeof body.contactMode !== 'string')) {
         return reply.status(400).send({ error: 'zaloAccountId và uid required' });
       }
       const account = await prisma.zaloAccount.findFirst({
@@ -2146,11 +2088,12 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true },
       });
       if (!account) return reply.status(404).send({ error: 'Zalo account not found' });
-      const access = await checkZaloAccess({
-        userId: user.id, orgId: user.orgId, role: user.role,
-        zaloAccountId: account.id, minPermission: body.commit ? 'chat' : 'read',
-      });
-      if (access !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      if (!await checkAccess(request, reply, account.id, 'chat')) return;
+      const contactScope = { orgId: user.orgId, userId: user.id, legacyRole: user.role };
+      const writable = contactWriteWhere(contactScope);
+      if (body.commit && !await userHasGrant(user.id, 'friend', 'edit')) {
+        return reply.code(403).send({ code: 'RBAC_FORBIDDEN', error: 'Không có quyền cập nhật bạn bè' });
+      }
 
       // Resolve contactId (chỉ tìm, KHÔNG tạo Friend ở chế độ default).
       // Order: zaloGlobalId > zaloUsername > zaloUid > phone (theo độ tin cậy globally-unique).
@@ -2193,7 +2136,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         if (body.contactMode?.startsWith('attach:')) {
           const cid = body.contactMode.slice(7);
           const c = await prisma.contact.findFirst({
-            where: { id: cid, orgId: user.orgId, mergedInto: null },
+            where: { id: cid, ...writable, mergedInto: null },
             select: { id: true },
           });
           if (!c) return reply.status(400).send({ error: 'attach contact not found' });
@@ -2210,10 +2153,13 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
           // (không lọc merged) → đi theo mergedInto tới KH ĐÍCH còn sống → dùng lại.
           const dupId = await resolveExistingContactId(user.orgId, body.uid, body.zaloGlobalId, body.zaloUsername, body.phone);
           if (dupId) {
+            if (!await userHasGrant(user.id, 'contact', 'edit') || !await canEditContactRecords(request, [dupId])) {
+              return reply.code(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
+            }
             linkedContactId = dupId;
             // Backfill zaloUid/global/username vào KH đích nếu thiếu (giống nhánh else-if dưới).
             await prisma.contact.update({
-              where: { id: dupId },
+              where: contactWriteWhere({ ...contactScope, contactId: dupId }),
               data: {
                 ...(body.uid ? { zaloUid: body.uid } : {}),
                 ...(body.zaloGlobalId ? { zaloGlobalId: body.zaloGlobalId } : {}),
@@ -2222,6 +2168,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               },
             }).catch(() => {});
           } else {
+            if (!await userHasGrant(user.id, 'contact', 'create')) {
+              return reply.code(403).send({ code: 'RBAC_FORBIDDEN', error: 'Không có quyền tạo khách hàng' });
+            }
             try {
               const newC = await prisma.contact.create({
                 data: {
@@ -2234,6 +2183,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
                   avatarUrl: body.zaloAvatarUrl || null,
                   hasZalo: true,
                   source: 'compose_new',
+                  assignedUserId: user.id,
+                  contactAccess: { create: { orgId: user.orgId, userId: user.id, role: 'primary', source: 'manual_assign' } },
                 },
                 select: { id: true },
               });
@@ -2244,6 +2195,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               if ((createErr as { code?: string })?.code === 'P2002') {
                 const fallbackId = await resolveExistingContactId(user.orgId, body.uid, body.zaloGlobalId, body.zaloUsername, body.phone);
                 if (!fallbackId) throw createErr;
+                if (!await userHasGrant(user.id, 'contact', 'edit') || !await canEditContactRecords(request, [fallbackId])) {
+                  return reply.code(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
+                }
                 linkedContactId = fallbackId;
               } else {
                 throw createErr;
@@ -2251,9 +2205,12 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
             }
           }
         } else if (linkedContactId) {
+          if (!await userHasGrant(user.id, 'contact', 'edit') || !await canEditContactRecords(request, [linkedContactId])) {
+            return reply.code(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
+          }
           // Backfill zaloUid/global/username vào Contact đã có (nếu thiếu)
           await prisma.contact.update({
-            where: { id: linkedContactId },
+            where: contactWriteWhere({ ...contactScope, contactId: linkedContactId }),
             data: {
               ...(body.uid ? { zaloUid: body.uid } : {}),
               ...(body.zaloGlobalId ? { zaloGlobalId: body.zaloGlobalId } : {}),
@@ -2265,6 +2222,10 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
         // Upsert Friend cho cặp (nick, uid) — commitment thực sự
         if (linkedContactId) {
+          if (body.contactMode?.startsWith('attach:') &&
+              (!await userHasGrant(user.id, 'contact', 'edit') || !await canEditContactRecords(request, [linkedContactId]))) {
+            return reply.code(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
+          }
           await prisma.friend.upsert({
             where: {
               zaloAccountId_zaloUidInNick: {
@@ -2295,6 +2256,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
             logger.warn('[ensure-by-uid] Friend upsert failed:', err);
           });
         }
+      } else if (linkedContactId && !await assertContactVisible({ ...contactScope, contactId: linkedContactId })) {
+        linkedContactId = null;
       }
 
       const existing = await prisma.conversation.findFirst({
@@ -2337,7 +2300,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   // Tạo Contact mới từ Friend (1 Zalo identity per nick CRM), move Friend +
   // Conversation tương ứng sang Contact mới. Cha cũ giữ lại các Friend khác.
   // Copy statusId + leadScore từ Friend sang Contact mới (giữ data per-pair).
-  app.post('/api/v1/friends/:id/promote-to-parent', { preHandler: requireGrant('contact', 'create') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/friends/:id/promote-to-parent', { preHandler: [requireGrant('contact', 'create'), requireGrant('contact', 'edit')] }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id: friendId } = request.params as { id: string };
@@ -2352,7 +2315,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!friend) return reply.status(404).send({ error: 'Friend not found' });
-      if (!(await canEditFriendRecord(user, friend.zaloAccountId))) {
+      if (!(await canEditFriendRecord(request, friend.zaloAccountId))) {
         return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
       }
 
@@ -2444,8 +2407,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
       // Validate both contacts cùng org + chưa merged
       const [source, target] = await Promise.all([
-        prisma.contact.findFirst({ where: { id: sourceId, orgId: user.orgId, mergedInto: null } }),
-        prisma.contact.findFirst({ where: { id: targetId, orgId: user.orgId, mergedInto: null } }),
+        prisma.contact.findFirst({ where: { ...contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: sourceId }), mergedInto: null } }),
+        prisma.contact.findFirst({ where: { ...contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: targetId }), mergedInto: null } }),
       ]);
       if (!source) return reply.status(404).send({ error: 'Source contact not found' });
       if (!target) return reply.status(404).send({ error: 'Target contact not found' });
@@ -2474,8 +2437,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
       // Cha + con phải cùng org
       const [child, parent] = await Promise.all([
-        prisma.contact.findFirst({ where: { id, orgId: user.orgId }, select: { id: true, mergedInto: true, children: { select: { id: true } } } }),
-        prisma.contact.findFirst({ where: { id: parentContactId, orgId: user.orgId }, select: { id: true, parentContactId: true, mergedInto: true } }),
+        prisma.contact.findFirst({ where: { ...contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }) }, select: { id: true, mergedInto: true, children: { select: { id: true } } } }),
+        prisma.contact.findFirst({ where: { ...contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: parentContactId }) }, select: { id: true, parentContactId: true, mergedInto: true } }),
       ]);
       if (!child) return reply.status(404).send({ error: 'Child contact not found' });
       if (!parent) return reply.status(404).send({ error: 'Parent contact not found' });
@@ -2487,7 +2450,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       if (child.children.length > 0) return reply.status(400).send({ error: 'This contact has children — split them out first before linking as child' });
 
       const updated = await prisma.contact.update({
-        where: { id },
+        where: contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }),
         data: { parentContactId },
       });
       // Audit
@@ -2518,14 +2481,14 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const contact = await prisma.contact.findFirst({
-        where: { id, orgId: user.orgId },
+        where: { ...contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }) },
         select: { id: true, parentContactId: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
       if (!contact.parentContactId) return reply.status(400).send({ error: 'Contact already a root (no parent)' });
 
       const updated = await prisma.contact.update({
-        where: { id },
+        where: contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }),
         data: { parentContactId: null },
       });
       await prisma.activityLog.create({
@@ -2546,7 +2509,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/contacts/parent-candidates — list undismissed suggestion ────
-  app.get('/api/v1/contacts/parent-candidates', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/contacts/parent-candidates', { preHandler: requireGrant('contact', 'view_all') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const scope = await getContactScope(user.id, user.orgId, user.role);
@@ -2589,7 +2552,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
   // ── POST /api/v1/contacts/parent-candidates/:id/accept ───────────────────────
   // body: { parentContactId } — chỉ định contact nào làm Cha (canonical), các còn lại làm Con
-  app.post('/api/v1/contacts/parent-candidates/:id/accept', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/parent-candidates/:id/accept', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -2635,7 +2598,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/parent-candidates/:id/dismiss ──────────────────────
-  app.post('/api/v1/contacts/parent-candidates/:id/dismiss', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/parent-candidates/:id/dismiss', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -2658,7 +2621,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   //    Endpoint admin-only (owner/admin role). Trả về stats sau khi chạy xong.
   //    Use case: sau khi sync backfill globalId cho Contact stub legacy, anh muốn detector
   //    auto-merge ngay không đợi cron daily next.
-  app.post('/api/v1/admin/run-detector', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/admin/run-detector', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       if (!['owner', 'admin'].includes(user.role)) {
@@ -2688,7 +2651,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/admin/migrate-status-table — one-off seed + convert enum ────
-  app.post('/api/v1/admin/migrate-status-table', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/admin/migrate-status-table', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const result = await migrateStatusTable();
       return reply.send(result);
@@ -2699,7 +2662,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/backfill-missing-friends — tạo Friend row thiếu cho conversations ──
-  app.post('/api/v1/contacts/backfill-missing-friends', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/backfill-missing-friends', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const result = await backfillMissingFriends();
       return reply.send(result);
@@ -2710,7 +2673,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/backfill-orphan-friends — fix Friend rows trỏ vào contact đã merged ──
-  app.post('/api/v1/contacts/backfill-orphan-friends', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/backfill-orphan-friends', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const result = await backfillOrphanFriends();
       return reply.send(result);
@@ -2721,7 +2684,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/contacts/backfill-friend-display-name — resolve per-identity Zalo name+avatar ─
-  app.post('/api/v1/contacts/backfill-friend-display-name', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/contacts/backfill-friend-display-name', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const result = await backfillFriendDisplayName();
       return reply.send(result);

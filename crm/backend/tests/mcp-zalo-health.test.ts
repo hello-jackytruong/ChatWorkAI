@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import jwt from '@fastify/jwt';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
+import { signFixtureAccess } from './auth-session-fixture.js';
 
 const pool = vi.hoisted(() => ({ getObservedStatus: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: pool }));
@@ -21,8 +22,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
   const archivedNoLogin = 'fixture-archived-unlinked';
   const archivedGrant = 'fixture-archived-grant';
   const foreign = 'fixture-foreign';
-  const realToken = (id: string, orgId: string, role: string) => ({
-    authorization: 'Bearer ' + app.jwt.sign({ id, email: id + '@example.test', orgId, role, tv: 0, typ: 'access' }),
+  const realToken = async (id: string, orgId: string) => ({
+    authorization: 'Bearer ' + await signFixtureAccess(app, db.pool, id, orgId),
     'x-zalocrm-mcp-client': 'stdio',
   });
   let db: Awaited<ReturnType<typeof createChatbotDb>>;
@@ -35,6 +36,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
       await db.pool.query('INSERT INTO organizations(id,name,updated_at) VALUES($1,$2,now())', [id, name]);
     for (const [id, orgId, role] of [[owner, org, 'owner'], [sale, org, 'member'], [outsider, otherOrg, 'owner']])
       await db.pool.query('INSERT INTO users(id,org_id,password_hash,full_name,role,updated_at) VALUES($1,$2,$1,$1,$3,now())', [id, orgId, role]);
+    const group = randomUUID();
+    await db.pool.query('INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES($1,$2,$3,$4,now())',
+      [group, org, 'Zalo health', { mcp: { access: true }, zalo_account: { access: true } }]);
+    await db.pool.query('UPDATE users SET permission_group_id=$1 WHERE id=$2', [group, sale]);
     for (const [id, orgId, ownerId, status, reason, archivedAt] of [
       [observed, org, sale, 'disconnected', null, null],
       [stale, org, sale, 'connected', null, null],
@@ -76,8 +81,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
     vi.unstubAllEnvs();
   });
 
-  const get = (suffix: string, id = sale, orgId = org, role = 'member') =>
-    app.inject({ url: '/api/v1/zalo-accounts/' + suffix, headers: realToken(id, orgId, role) });
+  const get = async (suffix: string, id = sale, orgId = org) =>
+    app.inject({ url: '/api/v1/zalo-accounts/' + suffix, headers: await realToken(id, orgId) });
 
   it('uses pool presence, preserves stored provenance and paginates before enrichment', async () => {
     const first = await get('health?limit=1&status=connected');
@@ -100,7 +105,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
   it('denies hidden/foreign nicks and projects effective limits only for a visible nick', async () => {
     expect((await get('health/' + hidden)).statusCode).toBe(404);
     expect((await get('health/' + archivedGrant)).statusCode).toBe(404);
-    expect((await get('health/' + archivedGrant, owner, org, 'owner')).statusCode).toBe(200);
+    expect((await get('health/' + archivedGrant, owner, org)).statusCode).toBe(200);
     expect((await get('health/' + foreign)).statusCode).toBe(404);
     expect((await get('health/' + hidden + '/sdk-limits')).statusCode).toBe(404);
     expect((await get('health/' + manual + '/sdk-limits')).json()).toMatchObject({

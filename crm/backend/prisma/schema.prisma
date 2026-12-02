@@ -44,6 +44,7 @@ model Organization {
   activityLogs                ActivityLog[]
   dailyStats                  DailyMessageStat[]
   settings                    AppSetting[]
+  publicApiCredentials        PublicApiCredential[]
   duplicateGroups             DuplicateGroup[]
   savedReports                SavedReport[]
   integrations                Integration[]
@@ -351,6 +352,7 @@ model RefreshToken {
   userId       String    @map("user_id")
   // sha256(token) hex — không bao giờ lưu plaintext.
   tokenHash    String    @unique @map("token_hash")
+  tokenVersion Int       @default(0) @map("token_version")
   // Nhóm xoay vòng: mọi token sinh từ một lần login chia sẻ familyId.
   familyId     String    @map("family_id")
   expiresAt    DateTime  @map("expires_at")
@@ -1558,6 +1560,30 @@ model AppSetting {
 
   @@unique([orgId, settingKey])
   @@map("app_settings")
+}
+
+model PublicApiCredential {
+  id               String    @id @default(uuid())
+  orgId            String    @map("org_id")
+  name             String
+  keyHash          String    @unique @map("key_hash")
+  fingerprint      String
+  scopes           String[]
+  contactIds       String[]  @map("contact_ids")
+  conversationIds  String[]  @map("conversation_ids")
+  appointmentIds   String[]  @map("appointment_ids")
+  zaloAccountIds   String[]  @map("zalo_account_ids")
+  // Missing or inactive delegates invalidate their keys, including after user deletion.
+  delegatedUserId  String?   @map("delegated_user_id")
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt])
+  @@map("public_api_credentials")
 }
 
 // Groups of potentially duplicate contacts detected by the intelligence cron
@@ -4166,6 +4192,9 @@ model ChatbotAssistance {
   open Boolean @default(true)
   notifyOwner Boolean @default(false) @map("notify_owner")
   approvedBy String? @map("approved_by")
+  approvalSessionId String? @map("approval_session_id")
+  approvalTokenVersion Int? @map("approval_token_version")
+  assistantRevisionId String? @map("assistant_revision_id")
   answer String?
   replyRemoteId String? @map("reply_remote_id")
   requestRemoteId String? @map("request_remote_id")
@@ -4307,6 +4336,8 @@ model ChatbotDelivery {
   status String @default("queued")
   kind String @default("reply")
   approvedBy String? @map("approved_by")
+  approvalSessionId String? @map("approval_session_id")
+  approvalTokenVersion Int? @map("approval_token_version")
   reconciledBy String? @map("reconciled_by")
   reconciledAt DateTime? @db.Timestamptz(6) @map("reconciled_at")
   reconciliationNote String? @map("reconciliation_note")

@@ -1,3 +1,4 @@
+import { signFixtureAccess } from './auth-session-fixture.js';
 import { createServer, type RequestListener } from 'node:http';
 import { randomBytes, generateKeyPairSync } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -209,12 +210,12 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
       VALUES('dr','org','mapped','acct','chat','bot',$1,'draft','draft','{}',0,1)`,
         [run.id],
       );
-      const token = crm.jwt.sign({ id: 'owner', orgId: 'org', role: 'owner', typ: 'access' });
-      const send = (text: string, mcp = false) =>
+      const token = await signFixtureAccess(crm, db.pool, 'owner', 'org');
+      const send = (text: string) =>
         crm.inject({
           method: 'POST',
           url: '/api/v1/chatbot/runs/' + run.id + '/operations/' + proposal.operationId + '/approve',
-          headers: { authorization: 'Bearer ' + token, ...(mcp ? { 'x-zalocrm-mcp-client': 'stdio' } : {}) },
+          headers: { authorization: 'Bearer ' + token },
           payload: { confirm: true, expected: { body: text } },
         });
       const before = await crmNoteCount();

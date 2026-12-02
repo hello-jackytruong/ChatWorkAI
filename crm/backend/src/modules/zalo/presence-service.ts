@@ -11,6 +11,7 @@
  * Privacy: Zalo returns `settings.show_online_status: false` if user disabled
  * status sharing — store `null` lastOnline in that case.
  */
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import cron from 'node-cron';
 import type { Server } from 'socket.io';
 import { zaloOps } from '../../shared/zalo-operations.js';
@@ -96,7 +97,7 @@ async function refreshAccountPresence(accountId: string): Promise<{ onlineCount:
       });
     }
 
-    // Emit socket to all org clients — frontend uses to update conv list dots
+    // Update presence dots for viewers of this nick.
     if (ioRef) {
       // Find org of this account (account-by-id, cross-org discovery) → runSystemQuery.
       const acc = await runSystemQuery(() =>
@@ -106,7 +107,7 @@ async function refreshAccountPresence(accountId: string): Promise<{ onlineCount:
         }),
       );
       if (acc) {
-        ioRef.to(`org:${acc.orgId}`).emit('friend:presence', {
+        await emitNickEvent(ioRef, { orgId: acc.orgId, accountId }, 'friend:presence', {
           accountId,
           onlines: onlines.map((o) => o.userId),
           at: now,

@@ -9,6 +9,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
     db = await createChatbotDb();
     vi.stubEnv('DATABASE_URL', db.url);
     vi.stubEnv('CHATBOT_ENABLED', 'true');
+    vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:1');
     worker = await import('../src/modules/chatbot/worker.js');
     runs = await import('../src/modules/chatbot/engine/store.js');
     await db.pool.query(`
@@ -17,6 +18,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
       INSERT INTO zalo_accounts(id,org_id,owner_user_id,status) VALUES('nick','org','sale','connected');
       INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES('nick','org','zalo_personal','nick','nick');
       INSERT INTO chatbot_assistants(id,org_id,draft) VALUES('assistant','org','{}');
+      INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+        VALUES('initial-revision','org','assistant',1,'{"skillRevisionIds":[]}','sale');
+      UPDATE chatbot_assistants SET published_revision_id='initial-revision' WHERE id='assistant';
       INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,config,principal_id,enabled_at)
         VALUES('bot','org','assistant','Sales','draft',true,'{}','sale',now()-interval '1 hour');
       INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org','nick','bot');
@@ -143,19 +147,19 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
     try {
       await db.pool.query(`
         INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
-        VALUES('typing-revision','org','assistant',1,'{"provider":"openai","model":"gpt-4.1","reasoning":"default","skillRevisionIds":[],"toolAllowlist":[],"documentIds":[],"mcpToolIds":[]}', 'sale');
+        VALUES('typing-revision','org','assistant',2,'{"provider":"openai","model":"gpt-4.1","reasoning":"default","skillRevisionIds":[],"toolAllowlist":[],"documentIds":[],"mcpToolIds":[]}', 'sale');
         UPDATE chatbot_assistants SET published_revision_id='typing-revision' WHERE id='assistant';
         UPDATE chatbot_bots SET mode='auto',config='{"audience":"all","replyWhen":"auto","typing":true}' WHERE id='bot';
         INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES
-          ('typing-key','org','ai_openai_api_key','fixture',now()),('typing-url','org','ai_openai_base_url','http://127.0.0.1:1',now());
+          ('typing-key','org','ai_openai_api_key','fixture',now());
       `);
       await seed('typing-group', 1);
       await db.pool.query(`UPDATE conversations SET "threadType"='group' WHERE id='typing-group'`);
       const process = withTenant('org', () => worker.processNext('org', 'nick'));
       try {
         await vi.waitFor(async () => {
-          const { rows } = await db.pool.query("SELECT decision FROM chatbot_runs WHERE thread_id='typing-group'");
-          expect(rows[0]?.decision).toBe('reply');
+          const { rows } = await db.pool.query("SELECT decision,reason FROM chatbot_runs WHERE thread_id='typing-group'");
+          expect(rows[0]?.decision, rows[0]?.reason).toBe('reply');
         });
         expect(calls).toEqual(['judge', 'typing', 'answer']);
         expect(sdk.sendTypingEvent).toHaveBeenCalledWith('typing-group', 1);

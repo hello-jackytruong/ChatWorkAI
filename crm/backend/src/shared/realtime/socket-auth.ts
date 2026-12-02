@@ -1,87 +1,86 @@
-/**
- * socket-auth.ts — Phase 1b Socket.IO auth (Bảo mật xác thực 2026-06-07)
- *
- * VÁ P0 IDOR: trước đây io.on('connection') KHÔNG verify token, và client tự
- * khai org qua emit('org:join', { orgId }) → bất kỳ ai cũng join room org khác
- * và nhận realtime của org đó.
- *
- * Sau bản vá:
- *   1. io.use() verify JWT lúc handshake — không token / token sai → reject.
- *   2. Room org lấy TỪ TOKEN (socket.data.authCtx.orgId), không nhận từ client.
- *   3. Ngắt socket khi access token hết hạn (T3-A) — đóng lỗ "socket sống mãi"
- *      vượt qua thu hồi token.
- *
- *   client ──auth.token──▶ io.use() verify ──ok──▶ join org:<orgId từ token>
- *                              │ fail
- *                              ▼
- *                          reject connection
- */
 import type { Server, Socket } from 'socket.io';
 import type { FastifyInstance } from 'fastify';
-import { logger } from '../utils/logger.js';
-import { config } from '../../config/index.js';
+import { prisma } from '../database/prisma-client.js';
+import { withTenant } from '../tenant/tenant-context.js';
+import { loadCurrentPrincipal, type PrincipalClaim } from '../../modules/auth/current-principal.js';
+import { IDLE_TIMEOUT_MS } from '../../modules/privacy/session-service.js';
 
 export interface SocketAuthCtx {
   userId: string;
   orgId: string;
   role: string;
+  tv: number;
+  sid: string;
+  exp: number;
+  privacySessionId?: string;
 }
 
-/** Lấy auth context đã verify từ socket (undefined nếu chưa qua io.use auth). */
-export function getSocketAuth(socket: Socket): SocketAuthCtx | undefined {
-  return socket.data?.authCtx as SocketAuthCtx | undefined;
+type SocketData = Pick<Socket, 'data'>;
+
+export function getSocketAuth(socket: SocketData): SocketAuthCtx | undefined {
+  return socket.data.authCtx as SocketAuthCtx | undefined;
 }
 
-/**
- * Đăng ký auth middleware + connection lifecycle cho Socket.IO.
- * PHẢI gọi TRƯỚC mọi registerXxxSocketHandlers để io.use() chạy trước.
- */
+export async function getCurrentSocketAuth(socket: SocketData): Promise<SocketAuthCtx | undefined> {
+  const context = getSocketAuth(socket);
+  if (!context || context.exp * 1000 <= Date.now()) return;
+  const principal = await loadCurrentPrincipal({ ...context, id: context.userId });
+  if (principal && context.exp * 1000 > Date.now()) return { ...context, role: principal.role };
+}
+
+export function socketUserRoom(orgId: string, userId: string): string {
+  return `org:${orgId}:user:${userId}`;
+}
+
+export function activePrivacySessionWhere() {
+  const now = Date.now();
+  return { revokedAt: null, expiresAt: { gt: new Date(now) }, lastActivityAt: { gte: new Date(now - IDLE_TIMEOUT_MS) } };
+}
+
+export async function canReceivePrivateSocketContent(
+  socket: SocketData,
+  account: { privacyMode: string; ownerUserId: string | null },
+): Promise<boolean> {
+  if (account.privacyMode === 'sub') return true;
+  const context = getSocketAuth(socket);
+  if (account.privacyMode !== 'main' || !context?.privacySessionId || account.ownerUserId !== context.userId) return false;
+  return !!await withTenant(context.orgId, () => prisma.userPrivacySession.findFirst({
+    where: { id: context.privacySessionId, userId: context.userId, ...activePrivacySessionWhere() },
+    select: { id: true },
+  }));
+}
+
+async function privacySessionId(orgId: string, userId: string, cookie?: string): Promise<string | undefined> {
+  const token = cookie?.split(';').map(pair => pair.trim()).find(pair => pair.startsWith('priv_session='))?.slice('priv_session='.length);
+  if (!token) return;
+  const session = await withTenant(orgId, () => prisma.userPrivacySession.findFirst({
+    where: { sessionToken: token, userId, ...activePrivacySessionWhere() },
+    select: { id: true },
+  }));
+  return session?.id;
+}
+
+/** Register before event handlers so connections carry a verified session. */
 export function registerSocketAuth(io: Server, app: FastifyInstance): void {
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
-      // Token ưu tiên từ handshake.auth.token (FE gửi khi connect); fallback header.
-      const authToken =
-        (socket.handshake.auth?.token as string | undefined) ||
-        (socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, ''));
+      const token = socket.handshake.auth?.token || socket.handshake.headers.authorization?.replace(/^Bearer\s+/i, '');
+      if (typeof token !== 'string' || !token) return next(new Error('unauthorized'));
 
-      if (!authToken) {
-        return next(new Error('unauthorized'));
+      const claim = app.jwt.verify<PrincipalClaim & { exp?: number; typ?: string }>(token);
+      if (claim.typ !== 'access' || typeof claim.sid !== 'string') return next(new Error('legacy_token_rejected'));
+      if (typeof claim.exp !== 'number' || !Number.isSafeInteger(claim.exp) || claim.exp * 1000 <= Date.now()) {
+        return next(new Error('token_expired'));
       }
 
-      // app.jwt.verify throw nếu token sai/hết hạn.
-      const payload = app.jwt.verify<{
-        id: string;
-        orgId: string;
-        role: string;
-        exp?: number;
-        typ?: string;
-      }>(authToken);
-
-      // C2 2026-06-08 — sau cutover, từ chối token legacy (thiếu typ:'access') để
-      // socket không sống lâu hơn SLA 15' bằng token 7d cũ. Gate qua env.
-      if (config.socketRequireAccessTyp && payload.typ !== 'access') {
-        return next(new Error('legacy_token_rejected'));
-      }
-
+      const principal = await loadCurrentPrincipal(claim);
+      if (!principal) return next(new Error('unauthorized'));
+      const unlockId = await privacySessionId(principal.orgId, principal.id, socket.handshake.headers.cookie);
+      if (claim.exp * 1000 <= Date.now()) return next(new Error('token_expired'));
       socket.data.authCtx = {
-        userId: payload.id,
-        orgId: payload.orgId,
-        role: payload.role,
+        userId: principal.id, orgId: principal.orgId, role: principal.role,
+        tv: principal.tv, sid: claim.sid, exp: claim.exp, privacySessionId: unlockId,
       } satisfies SocketAuthCtx;
-
-      // T3-A: ngắt socket đúng lúc token hết hạn (access token ngắn 15' ở Phase 2).
-      if (typeof payload.exp === 'number') {
-        const msLeft = payload.exp * 1000 - Date.now();
-        if (msLeft <= 0) {
-          return next(new Error('token_expired'));
-        }
-        // setTimeout cap ~24 ngày (int32) — token đời ngắn nên an toàn.
-        socket.data.expiryTimer = setTimeout(() => {
-          logger.debug(`[socket-auth] token hết hạn, ngắt socket ${socket.id}`);
-          socket.disconnect(true);
-        }, msLeft);
-      }
-
       return next();
     } catch {
       return next(new Error('unauthorized'));
@@ -89,18 +88,13 @@ export function registerSocketAuth(io: Server, app: FastifyInstance): void {
   });
 
   io.on('connection', (socket) => {
-    const ctx = getSocketAuth(socket);
-    if (ctx) {
-      // Room org lấy từ token — KHÔNG nhận orgId từ client nữa.
-      socket.join(`org:${ctx.orgId}`);
-      // Privacy 2026-06-11 — room riêng theo user, để emit bản nội dung THẬT của
-      // nick Riêng tư CHỈ tới chính chủ (per-recipient redaction). Người khác trong
-      // org nhận bản đã làm mờ ở room org. userId lấy từ token (không nhận từ client).
-      socket.join(`user:${ctx.userId}`);
-    }
-    socket.on('disconnect', () => {
-      const t = socket.data?.expiryTimer as NodeJS.Timeout | undefined;
-      if (t) clearTimeout(t);
-    });
+    const context = getSocketAuth(socket);
+    if (!context) return socket.disconnect(true);
+
+    const delay = Math.min(2_147_483_647, Math.max(0, context.exp * 1000 - Date.now()));
+    const expiryTimer = setTimeout(() => socket.disconnect(true), delay);
+    expiryTimer.unref();
+    socket.once('disconnect', () => clearTimeout(expiryTimer));
+    void socket.join([`org:${context.orgId}`, socketUserRoom(context.orgId, context.userId)]);
   });
 }

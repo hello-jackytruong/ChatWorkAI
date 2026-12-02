@@ -30,7 +30,8 @@ export function canSeeConversationContent(
   conv: { zaloAccount: { privacyMode: string; ownerUserId: string } },
   ctx: PrivacyContext,
 ): boolean {
-  if (conv.zaloAccount.privacyMode !== 'main') return true;
+  if (conv.zaloAccount.privacyMode === 'sub') return true;
+  if (conv.zaloAccount.privacyMode !== 'main') return false;
   const isOwner = conv.zaloAccount.ownerUserId === ctx.viewerUserId;
   return isOwner && ctx.privacyUnlocked;
 }

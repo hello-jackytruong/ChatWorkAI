@@ -14,10 +14,12 @@ vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: db, tenantTr
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = { id: 'user', orgId: 'org', role: 'member' }; },
 }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({
   requireZaloAccess: () => async () => {}, checkZaloAccess: nickAccess,
 }));
-vi.mock('../src/modules/contacts/contact-scope.js', () => ({
+vi.mock('../src/modules/contacts/contact-scope.js', async (original) => ({
+  ...await original<typeof import('../src/modules/contacts/contact-scope.js')>(),
   assertContactVisible: contactVisible, attachContactCollaboratorByUser: vi.fn(), getContactScope: vi.fn(),
 }));
 
@@ -31,8 +33,8 @@ afterAll(() => app.close());
 
 beforeEach(() => {
   vi.resetAllMocks();
-  db.contact.findFirst.mockResolvedValue({ id: 'contact' });
-  db.appointment.findFirst.mockResolvedValue({ id: 'appointment', contactId: 'contact' });
+  db.contact.findFirst.mockResolvedValue(null);
+  db.appointment.findFirst.mockResolvedValue(null);
   db.conversation.findFirst.mockResolvedValue({ zaloAccountId: 'nick', isVirtual: false, contactId: null });
   contactVisible.mockResolvedValue(false);
   nickAccess.mockResolvedValue('no_grant');

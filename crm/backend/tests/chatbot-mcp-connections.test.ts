@@ -39,7 +39,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('organization MCP connection
   let engine: typeof import('../src/modules/chatbot/engine/connected-tools.js');
   let withTenant: typeof import('../src/shared/tenant/tenant-context.js').withTenant;
   let prisma: typeof import('../src/shared/database/prisma-client.js').prisma;
-  const a = { orgId: 'org-a', userId: 'a', manager: true, allAccounts: true, unlocked: false };
+  const a = { orgId: 'org-a', userId: 'a', manager: false, canManageMcp: true, unlocked: false };
   const b = { ...a, orgId: 'org-b', userId: 'b' };
   const url = 'https://tools.example.test/mcp';
 

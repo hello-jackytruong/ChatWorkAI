@@ -1,3 +1,4 @@
+import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import { groupInfoCache } from './group-info-cache.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { applyRosterEvent, markRostersForReconnect } from './group-roster.js';
@@ -140,18 +141,14 @@ async function handleZaloReaction(accountId: string, io: Server | null, reaction
       where: { messageId: message.id, emoji: displayEmoji },
     });
 
-    // PRIVACY 2026-06-11: scope org (chặn cross-tenant) + với nick main thì KHÔNG
-    // lộ danh tính người thả (userId=UID KH, userName=tên KH) ra room org — chỉ giữ
-    // totalCount (metadata). Chính chủ vẫn thấy đủ qua REST đã gate.
-    const reactIsMain = conversation.zaloAccount?.privacyMode === 'main';
-    io?.to(`org:${conversation.orgId}`).emit('chat:reactions', {
+    await emitNickEvent(io, { orgId: conversation.orgId, accountId }, 'chat:reactions', {
       conversationId: conversation.id,
       messageId: message.id,
       msgId: message.id,
       reactions: [{
-        userId: reactIsMain ? null : reactorZaloUid,
-        userName: reactIsMain ? null : reactorName,
-        avatar: reactIsMain ? null : reactorAvatar,
+        userId: reactorZaloUid,
+        userName: reactorName,
+        avatar: reactorAvatar,
         reaction: displayEmoji,
         action: (!rawIcon || rType < 0) ? 'remove' : 'add',
         source: 'zalo',
@@ -234,8 +231,7 @@ async function handleZaloReaction(accountId: string, io: Server | null, reaction
         });
         logger.info(`[zalo:${accountId}] 💚 REACTION→SEEN swept ${seenUpdate.count} msg(s) ≤ anchor=${message.id} (KH ${reactorZaloUid} react ${displayEmoji})`);
         for (const r of rows) {
-          // PRIVACY 2026-06-11: scope org (metadata seen/delivered, không cross-tenant).
-          io?.to(`org:${conversation.orgId}`).emit('zalo:message-status', {
+          await emitNickEvent(io, { orgId: conversation.orgId, accountId }, 'zalo:message-status', {
             accountId,
             conversationId: r.conversationId,
             messageId: r.id,
@@ -408,12 +404,10 @@ export function attachZaloListener(ctx: ListenerContext): void {
     cachedOrgId = acc?.orgId ?? null;
     return cachedOrgId;
   }
-  /** Emit 1 event metadata theo room org (fallback bare nếu chưa resolve được orgId). */
-  async function emitOrg(event: string, payload: any): Promise<void> {
+  async function emitForAccount(event: string, payload: Record<string, unknown>): Promise<void> {
     if (!io) return;
     const orgId = await resolveOrgId();
-    if (orgId) io.to(`org:${orgId}`).emit(event, payload);
-    else io.emit(event, payload); // fallback hiếm: chưa biết org → giữ hành vi cũ
+    if (orgId) await emitNickEvent(io, { orgId, accountId }, event, payload);
   }
 
   listener.on('connected', () => {
@@ -449,7 +443,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
       logger.info(`[zalo:${accountId}] 🔵 TYPING event:`, JSON.stringify({
         threadId: typing?.threadId, type: typing?.type, data: typing?.data, isSelf: typing?.isSelf,
       }));
-      await emitOrg('zalo:typing', {
+      await emitForAccount('zalo:typing', {
         accountId,
         threadId: typing?.threadId || '',
         threadType: typing?.type === 1 ? 'group' : 'user',
@@ -505,7 +499,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
           });
           logger.info(`[zalo:${accountId}] 🟢 SEEN swept ${updated.count} msg(s) ≤ anchor=${anchorMsgId} conv=${anchor.conversationId}`);
           for (const r of rows) {
-            await emitOrg('zalo:message-status', {
+            await emitForAccount('zalo:message-status', {
               accountId,
               conversationId: r.conversationId,
               messageId: r.id,
@@ -573,7 +567,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
             });
             logger.info(`[zalo:${accountId}] 🟢 DELIVERED→SEEN merged swept ${updatedSeen.count} ≤ anchor=${anchorMsgId}`);
             for (const r of rows) {
-              await emitOrg('zalo:message-status', {
+              await emitForAccount('zalo:message-status', {
                 accountId, conversationId: r.conversationId, messageId: r.id,
                 zaloMsgId: r.zaloMsgId, deliveredAt: r.deliveredAt, seenAt: r.seenAt,
               });
@@ -600,7 +594,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
           });
           logger.info(`[zalo:${accountId}] 🟡 DELIVERED → updated=${updated.count}, emit ${rows.length} row(s), io=${!!io}`);
           for (const r of rows) {
-            await emitOrg('zalo:message-status', {
+            await emitForAccount('zalo:message-status', {
               accountId, conversationId: r.conversationId, messageId: r.id,
               zaloMsgId: r.zaloMsgId, deliveredAt: r.deliveredAt, seenAt: r.seenAt,
             });
@@ -618,7 +612,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
   // Nếu cần buffer outgoing messages giữa disconnected → reconnected, mở rộng ở đây.
   listener.on('disconnected', (code: number, reason: string) => {
     logger.warn(`[zalo:${accountId}] Listener disconnected (early): ${code} ${reason}`);
-    void emitOrg('zalo:disconnected', { accountId, code, reason, phase: 'early' });
+    void emitForAccount('zalo:disconnected', { accountId, code, reason, phase: 'early' });
   });
 
   listener.on('message', async (message: any) => {
@@ -791,7 +785,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
     // FE composable matches by zaloMsgId/messageId → update isDeleted live ở cột 3.
     const zaloMsgIdStr = globalMsgId ? String(globalMsgId) : (cliMsgIdNum ? String(cliMsgIdNum) : null);
     for (const messageId of updatedIds) {
-      await emitOrg('chat:deleted', {
+      await emitForAccount('chat:deleted', {
         accountId,
         messageId,
         zaloMsgId: zaloMsgIdStr,
@@ -799,7 +793,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
     }
     // Fallback emit bằng zaloMsgId nếu không update được row nào (FE tự match ở cache).
     if (updatedIds.length === 0 && zaloMsgIdStr) {
-      await emitOrg('chat:deleted', { accountId, zaloMsgId: zaloMsgIdStr });
+      await emitForAccount('chat:deleted', { accountId, zaloMsgId: zaloMsgIdStr });
     }
   });
 
@@ -831,7 +825,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
       }
       // Coarse event (giữ backward-compat — không ai mới subscribe nhưng cũ có thể vẫn dùng)
       // PRIVACY 2026-06-11: scope org (chặn cross-tenant).
-      await emitOrg('friend:event', { accountId, type: event.type, threadId: event.threadId });
+      await emitForAccount('friend:event', { accountId, type: event.type, threadId: event.threadId });
 
       // Granular patch event cho FE composable use-friend-socket.ts → live update
       // FriendsView + ContactsView child row mà không cần refetch.
@@ -850,7 +844,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
           },
         });
         if (friend) {
-          io?.to(`org:${friend.orgId}`).emit('friend:updated', {
+          await emitNickEvent(io, { orgId: friend.orgId, accountId }, 'friend:updated', {
             friendId: friend.id,
             contactId: friend.contactId,
             zaloAccountId: friend.zaloAccountId,
@@ -997,7 +991,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
   listener.on('closed', (code: number, reason: string) => {
     logger.warn(`[zalo:${accountId}] Listener closed: ${code} ${reason}`);
     onDisconnected(accountId);
-    void emitOrg('zalo:disconnected', { accountId, code, reason });
+    void emitForAccount('zalo:disconnected', { accountId, code, reason });
   });
 
   listener.on('error', (err: any) => {

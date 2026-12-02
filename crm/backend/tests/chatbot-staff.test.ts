@@ -18,12 +18,15 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('staff escalation and correl
     INSERT INTO conversations(id,org_id,zalo_account_id,"threadType",external_thread_id) VALUES('conv','org','nick','user','client'),('staff-conv','org','nick','user','staffuid');
     INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES('nick','org','zalo_personal','zme','nick');
     INSERT INTO chatbot_assistants(id,org_id,draft) VALUES('agent','org','{}');
+    INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+      VALUES('initial-revision','org','agent',1,'{"skillRevisionIds":[]}','owner');
+    UPDATE chatbot_assistants SET published_revision_id='initial-revision' WHERE id='agent';
     INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,config,principal_id,enabled_at)
       VALUES('bot','org','agent','Bot','auto',true,'{"permission":"full","escalatePrivate":true,"staffContact":{"accountId":"nick","chatId":"staffuid"}}','owner',now());
     INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org','nick','bot');
     INSERT INTO chatbot_threads(id,org_id,account_id,external_id,conversation_id) VALUES('thread','org','nick','client','conv');
-    INSERT INTO chatbot_runs(id,org_id,kind,principal_id,assistant_id,bot_id,account_id,thread_id,mode,permission,trigger_ids,decision,bot_revision)
-      SELECT id,'org','customer','owner','agent','bot','nick','conv','auto','full','[]','needs_staff',1 FROM unnest(ARRAY['r1','r2','r3']) id;
+    INSERT INTO chatbot_runs(id,org_id,kind,principal_id,assistant_id,revision_id,bot_id,account_id,thread_id,mode,permission,trigger_ids,decision,bot_revision)
+      SELECT id,'org','customer','owner','agent','initial-revision','bot','nick','conv','auto','full','[]','needs_staff',1 FROM unnest(ARRAY['r1','r2','r3']) id;
     `);
   }, 180000);
   afterAll(async () => {

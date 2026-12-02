@@ -103,10 +103,11 @@ async function queryMessageMetric(
     LEFT JOIN users u ON u.id = ${actor} AND u.org_id = c.org_id
       ${idsSql(Prisma.sql`u.id`, scope.userIds)}
     LEFT JOIN contacts ct ON ct.id = c.contact_id AND ct.org_id = c.org_id
-      ${idsSql(Prisma.sql`ct.id`, scope.contactIds)}
     WHERE c.org_id = ${orgId} AND m.sender_type = ${senderType}
       AND m.sent_at >= ${gte} AND m.sent_at < ${lt}
       ${idsSql(Prisma.sql`c.zalo_account_id`, scope.accountIds)}
+      ${idsSql(Prisma.sql`c.contact_id`, scope.contactIds)}
+      ${idsSql(actor, scope.userIds)}
       ${userFilter(actor, filters)} ${contactFilters(filters)}
     GROUP BY label ORDER BY label ASC`);
   return { labels: rows.map(row => row.label), data: rows.map(row => Number(row.cnt)) };

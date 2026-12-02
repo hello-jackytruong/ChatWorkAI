@@ -49,13 +49,16 @@ async function editable(v: Viewer, doc: string, tx: Tx) {
   );
 }
 export async function documentList(v: Viewer, p: Input, id?: string) {
-  manage(v);
   const assistant = field(p.assistantId, 160),
     account = field(p.accountId, 160),
     thread = field(p.threadId, 160),
     search = field(p.search, 160);
   const data = await rows<DocumentRow>(sql`SELECT ${cols} ${join} WHERE ${documentAccess(v)} AND ${notLesson}
-    AND ${id ? sql`d.id=${id}` : sql`v.revision=(SELECT max(v2.revision) FROM chatbot_document_versions v2 WHERE v2.org_id=d.org_id AND v2.document_id=d.id)`}
+    AND (${v.manager} OR (v.state='published' AND v.effective_from<=now() AND (v.effective_until IS NULL OR v.effective_until>now())
+      AND NOT EXISTS (SELECT 1 FROM chatbot_document_versions newer WHERE newer.org_id=d.org_id AND newer.document_id=d.id
+        AND newer.revision>v.revision AND newer.effective_from<=now() AND newer.state IN ('published','revoked'))))
+    AND ${id ? sql`d.id=${id}` : sql`v.revision=(SELECT max(v2.revision) FROM chatbot_document_versions v2
+      WHERE v2.org_id=d.org_id AND v2.document_id=d.id AND (${v.manager} OR (v2.effective_from<=now() AND v2.state IN ('published','revoked'))))`}
     AND (${!assistant} OR d.assistant_id=${assistant} OR d.assistant_id IS NULL)
     AND (${!account} OR d.account_id=${account} OR d.account_id IS NULL) AND (${!thread} OR d.thread_id=${thread} OR d.thread_id IS NULL)
     AND (${!search} OR strpos(lower(d.title),lower(${search}))>0 OR strpos(lower(v.filename),lower(${search}))>0)

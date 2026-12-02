@@ -98,10 +98,13 @@ export const useAuthStore = defineStore('auth', () => {
     persistTokens(res.data.token, res.data.refreshToken);
   }
 
-  async function fetchProfile() {
+  async function fetchProfile({ background = false }: { background?: boolean } = {}) {
+    const previous = user.value;
+    const startedWithToken = token.value;
     try {
       const res = await api.get('/profile');
       const data = res.data;
+      if (token.value !== startedWithToken || (previous && user.value?.id !== previous.id)) return;
       const tz = data.org?.timezone ?? '+07:00';
       user.value = {
         id: data.id,
@@ -124,7 +127,7 @@ export const useAuthStore = defineStore('auth', () => {
       };
       refreshOrgTimezone(tz);
     } catch {
-      logout();
+      if (!background && token.value === startedWithToken) logout();
     }
   }
 

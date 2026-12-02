@@ -30,6 +30,17 @@ export const RESOURCES = [
   'friend',             // Bạn bè (Zalo)       → /friends
   'conversation',       // Tin nhắn / Hội thoại→ /chat
   'customer_list',      // Tệp khách hàng      → /marketing/lists
+  'appointment',        // Lịch hẹn
+  'ai',                 // Dùng AI và quản trị cấu hình riêng
+  'ai_usage',           // Thống kê sử dụng AI
+  'chatbot_agent',      // Hồ sơ trợ lý và kỹ năng
+  'chatbot_knowledge',  // Tài liệu và bài học
+  'chatbot_publish',    // Xuất bản cấu hình dùng bởi bot
+  'chatbot',            // Bot trực
+  'chatbot_auto',       // Bật chế độ tự động
+  'chatbot_history',    // Lịch sử và phiên riêng
+  'chatbot_approval',   // Duyệt thao tác có tác động
+  'mcp',                // Kết nối và chạy công cụ MCP
   // ── Marketing / Tự động hoá (menu Marketing) ──
   'trigger',            // Mục tiêu / Trigger  → /marketing/triggers
   'sequence',           // Sequence            → /marketing/sequences
@@ -40,6 +51,7 @@ export const RESOURCES = [
   'zalo_account',       // Nick Zalo           → /settings/channels/zalo
   'media',              // Kho phương tiện     → /media
   'webhook',            // Webhook / API key   → /settings/dev/api
+  'public_api',         // Credentials for scoped integrations
   // ── Báo cáo ──
   'engagement_score',   // Engagement + Score  → /reports
 ] as const;
@@ -55,12 +67,24 @@ export const RESOURCE_ACTIONS: Record<Resource, readonly Action[]> = {
   contact: ['access', 'create', 'edit', 'delete', 'view_all'],
   friend: ['access', 'create', 'edit', 'delete', 'view_all'],
   customer_list: ['access', 'create', 'edit', 'delete', 'view_all'],
+  appointment: ['access', 'create', 'edit', 'delete'],
+  ai: ['access', 'edit'],
+  ai_usage: ['access'],
+  chatbot_agent: ['access', 'create', 'edit', 'delete'],
+  chatbot_knowledge: ['access', 'create', 'edit', 'delete'],
+  chatbot_publish: ['access'],
+  chatbot: ['access', 'create', 'edit', 'delete'],
+  chatbot_auto: ['access'],
+  chatbot_history: ['access'],
+  chatbot_approval: ['access'],
+  mcp: ['access', 'edit'],
   broadcast: ['access', 'create', 'edit', 'delete', 'view_all'],
   sequence: ['access', 'create', 'edit', 'delete', 'view_all'],
   trigger: ['access', 'create', 'edit', 'delete', 'view_all'],
   block: ['access', 'create', 'edit', 'delete', 'view_all'],
   zalo_account: ['access', 'create', 'edit', 'delete', 'view_all'],
   webhook: ['access', 'create', 'edit', 'delete'],
+  public_api: ['access', 'create', 'edit', 'delete'],
   engagement_score: ['access', 'view_all'],
   audit_log: ['access', 'view_all'],
   settings: ['access', 'create', 'edit'],
@@ -154,6 +178,7 @@ export const DEFAULT_PERMISSION_GROUPS = [
       permission_group: { access: true },
       conversation: viewAll('conversation'),
       contact: viewAll('contact'),
+      appointment: { access: true },
       friend: viewAll('friend'),
       customer_list: { access: true, view_all: true, create: true, edit: true },
       broadcast: { access: true, view_all: true, create: true, edit: true },
@@ -174,19 +199,20 @@ export const DEFAULT_PERMISSION_GROUPS = [
       // Manager full CRUD trong scope dept + sub-depts (view_all = false vì scope dept tree, không phải global)
       department: { access: true },
       user: { access: true },
-      conversation: { access: true, edit: true, delete: true, view_all: true }, // view_all trong scope dept
-      contact: fullCrud('contact'),
-      friend: fullCrud('friend'),
-      customer_list: { access: true, create: true, edit: true, delete: true, view_all: true },
-      broadcast: { access: true, create: true, edit: true, delete: true, view_all: true },
-      sequence: { access: true, create: true, edit: true, view_all: true },
-      trigger: { access: true, create: true, edit: true, view_all: true },
-      block: { access: true, create: true, edit: true, delete: true, view_all: true },
-      zalo_account: { access: true, view_all: true },
-      engagement_score: viewAll('engagement_score'),
+      conversation: { access: true, edit: true, delete: true },
+      contact: { access: true, create: true, edit: true, delete: true },
+      appointment: fullCrud('appointment'),
+      friend: { access: true, create: true, edit: true, delete: true },
+      customer_list: { access: true, create: true, edit: true, delete: true },
+      broadcast: { access: true, create: true, edit: true, delete: true },
+      sequence: { access: true, create: true, edit: true },
+      trigger: { access: true, create: true, edit: true },
+      block: { access: true, create: true, edit: true, delete: true },
+      zalo_account: { access: true },
+      engagement_score: { access: true },
       audit_log: { access: true },
       settings: { access: true },
-      media: { access: true, create: true, edit: true, delete: true, view_all: true }, // full trong scope dept
+      media: { access: true, create: true, edit: true, delete: true }, // full trong scope dept
     } as GrantsJson,
   },
   {
@@ -196,6 +222,7 @@ export const DEFAULT_PERMISSION_GROUPS = [
       // Sale Senior CRUD KH + Conversation của mình, có Xóa
       conversation: { access: true, edit: true, delete: true },
       contact: { access: true, create: true, edit: true, delete: true },
+      appointment: fullCrud('appointment'),
       friend: { access: true, create: true, edit: true },
       customer_list: { access: true, create: true, edit: true },
       broadcast: { access: true, create: true, edit: true },
@@ -215,6 +242,7 @@ export const DEFAULT_PERMISSION_GROUPS = [
       // Sale CR KH của mình, không Xóa Conversation
       conversation: { access: true, edit: true },
       contact: { access: true, create: true, edit: true },
+      appointment: { access: true, create: true, edit: true },
       friend: { access: true, create: true, edit: true },
       customer_list: { access: true },
       broadcast: { access: true },

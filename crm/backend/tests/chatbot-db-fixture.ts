@@ -26,7 +26,7 @@ export async function createChatbotDb() {
     await run('pg_ctl', ['-D', data, '-l', join(dir, 'pg.log'), '-o', options, '-w', 'start']);
     started = true;
     await run('npm', ['exec', '--offline', '--', 'prisma', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, DOTENV_CONFIG_PATH: '/dev/null' },
+      env: { ...process.env, DATABASE_URL: url, MIGRATION_DATABASE_URL: url, DOTENV_CONFIG_PATH: '/dev/null' },
       timeout: 180_000,
     });
     pool = new pg.Pool({ connectionString: url });

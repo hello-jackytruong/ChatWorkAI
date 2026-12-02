@@ -5,7 +5,11 @@ import type { Db } from './store.js';
 /** Catalog reads also work before any chatbot table exists. Recheck to pick up migrations online. */
 export async function chatbotSchemaReady(db: Pick<Db, '$queryRaw'> = prisma): Promise<boolean> {
   const [schema] = await db.$queryRaw<{ ready: boolean }[]>`
-    SELECT to_regclass('chatbot_quota_limits') IS NOT NULL AND to_regclass('chatbot_quota') IS NOT NULL
+    SELECT EXISTS (SELECT 1 FROM pg_attribute
+      WHERE attrelid=to_regclass('chatbot_deliveries') AND attname='approval_session_id' AND NOT attisdropped)
+      AND EXISTS (SELECT 1 FROM pg_attribute
+      WHERE attrelid=to_regclass('chatbot_assistance') AND attname='assistant_revision_id' AND NOT attisdropped)
+      AND to_regclass('chatbot_quota_limits') IS NOT NULL AND to_regclass('chatbot_quota') IS NOT NULL
       AND to_regclass('chatbot_conversation_aliases') IS NOT NULL AND EXISTS (
         SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_document_versions')
           AND attname='source_url' AND NOT attisdropped) AS ready`;

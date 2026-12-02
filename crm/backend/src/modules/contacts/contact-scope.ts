@@ -14,6 +14,8 @@
  * Output: `accessibleContactIds` để inject vào Prisma `where: { id: { in: ... } }`.
  * Lưu ý: org-admin trả `isOrgAdmin=true` + `accessibleContactIds=null` (caller bỏ filter).
  */
+import type { Prisma } from '@prisma/client';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 
 export interface ContactScope {
@@ -23,7 +25,7 @@ export interface ContactScope {
   visibleUserIds: Set<string>;
   /**
    * accessibleContactIds:
-   *   - null nếu isOrgAdmin = true (skip filter, see all org)
+   *   - null nếu có quyền xem toàn org
    *   - array of contact IDs nếu user là sale/manager (apply via `where: { id: { in: ids } }`)
    */
   accessibleContactIds: string[] | null;
@@ -60,7 +62,7 @@ export async function getContactScope(
         select: {
           deptRole: true,
           departmentId: true,
-          department: { select: { id: true, path: true } },
+          department: { select: { id: true, orgId: true, path: true, archivedAt: true } },
         },
       },
     },
@@ -69,12 +71,12 @@ export async function getContactScope(
   // Build visibleUserIds: self + (if leader/deputy) all members of dept subtree
   const visibleUserIds = new Set<string>([userId]);
   if (
-    me?.departmentMember &&
+    me?.departmentMember && me.departmentMember.department.orgId === orgId && !me.departmentMember.department.archivedAt &&
     (me.departmentMember.deptRole === 'leader' || me.departmentMember.deptRole === 'deputy')
   ) {
     const myDept = me.departmentMember.department;
     const subtreeDepts = await prisma.department.findMany({
-      where: { orgId, path: { startsWith: myDept.path } },
+      where: { orgId, archivedAt: null, path: { startsWith: myDept.path } },
       select: { id: true },
     });
     const subtreeDeptIds = subtreeDepts.map((d) => d.id);
@@ -93,7 +95,9 @@ export async function getContactScope(
     select: { contactId: true, userId: true, role: true },
   });
 
-  const accessibleContactIds = Array.from(new Set(accessRows.map((r) => r.contactId)));
+  // Legacy groups may already contain this grant from before contact scope used it.
+  const canViewAll = process.env.CONTACT_VIEW_ALL_ENABLED === 'true' && await userHasGrant(userId, 'contact', 'view_all');
+  const accessibleContactIds = canViewAll ? null : Array.from(new Set(accessRows.map((r) => r.contactId)));
   const primaryContactIds = new Set(
     accessRows.filter((r) => r.userId === userId && r.role === 'primary').map((r) => r.contactId),
   );
@@ -116,18 +120,11 @@ export async function assertContactVisible(args: {
   legacyRole: string;
   contactId: string;
 }): Promise<boolean> {
-  if (args.legacyRole === 'owner' || args.legacyRole === 'admin') return true;
-  // Cheap path: 1 query check ContactAccess. Manager cascade qua getContactScope path.
-  const direct = await prisma.contactAccess.findUnique({
-    where: { contactId_userId: { contactId: args.contactId, userId: args.userId } },
-    select: { id: true },
-  });
-  if (direct) return true;
-
-  // Cascade path: nếu là leader/deputy thì check Contact thuộc subordinate
+  const contact = await prisma.contact.findFirst({ where: { id: args.contactId, orgId: args.orgId }, select: { id: true } });
+  if (!contact) return false;
+  if (['owner', 'admin'].includes(args.legacyRole)) return true;
   const scope = await getContactScope(args.userId, args.orgId, args.legacyRole);
-  if (scope.accessibleContactIds === null) return true; // shouldn't happen given above branch
-  return scope.accessibleContactIds.includes(args.contactId);
+  return scope.accessibleContactIds === null || scope.accessibleContactIds.includes(args.contactId);
 }
 
 /**
@@ -218,31 +215,26 @@ export async function attachContactCollaboratorByUser(args: {
   }
 }
 
-/**
- * M55 2026-05-30: Kiểm tra user có quyền EDIT contact không.
- * Org admin/owner luôn pass. User khác phải có ContactAccess (role
- * primary hoặc collaborator). Throw 403 nếu không có quyền.
- */
-export async function assertContactEditable(args: {
-  userId: string;
-  orgId: string;
-  legacyRole: string;
-  contactId: string;
-}): Promise<void> {
-  // Org admin/owner luôn có quyền
-  if (args.legacyRole === 'owner' || args.legacyRole === 'admin') return;
+type ContactWriteScope = { userId: string; orgId: string; legacyRole: string; contactId: string };
 
-  // Check ContactAccess
-  const access = await prisma.contactAccess.findUnique({
-    where: { contactId_userId: { contactId: args.contactId, userId: args.userId } },
-    select: { role: true },
-  });
+/** Read-all grants do not extend the write scope. */
+export function contactWriteWhere(args: ContactWriteScope): Prisma.ContactWhereUniqueInput;
+export function contactWriteWhere(args: Omit<ContactWriteScope, 'contactId'>): Prisma.ContactWhereInput;
+export function contactWriteWhere(args: Omit<ContactWriteScope, 'contactId'> & { contactId?: string }): Prisma.ContactWhereInput | Prisma.ContactWhereUniqueInput {
+  return {
+    ...(args.contactId !== undefined && { id: args.contactId }),
+    orgId: args.orgId,
+    ...(!['owner', 'admin'].includes(args.legacyRole) && {
+      contactAccess: { some: { orgId: args.orgId, userId: args.userId, role: { in: ['primary', 'collaborator'] } } },
+    }),
+  } satisfies Prisma.ContactWhereInput;
+}
 
-  if (!access) {
-    const err = new Error('KH này không thuộc danh sách chăm của bạn — không thể sửa thông tin');
-    (err as any).statusCode = 403;
-    (err as any).code = 'CONTACT_EDIT_FORBIDDEN';
-    throw err;
+export async function assertContactEditable(args: ContactWriteScope): Promise<void> {
+  if (!await userHasGrant(args.userId, 'contact', 'edit') ||
+      !await prisma.contact.findFirst({ where: contactWriteWhere(args), select: { id: true } })) {
+    throw Object.assign(new Error('Bạn không có quyền sửa khách hàng này'), {
+      statusCode: 403, code: 'CONTACT_EDIT_FORBIDDEN',
+    });
   }
-  // primary + collaborator đều full-edit như nhau (M55: không phân quyền theo role)
 }

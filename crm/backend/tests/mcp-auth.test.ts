@@ -35,4 +35,12 @@ describe('private MCP credential', () => {
       expect(consume).not.toHaveBeenCalled();
     } finally { clock.mockRestore(); }
   });
+  it('accepts a stdio delegation bound to a current browser family on the stdio transport', async () => {
+    const operation = { method: 'GET', url: '/api/v1/contacts' };
+    const sid = randomUUID();
+    const token = issueCredential(key, { ...identity, sid }, operation, 'stdio', 'stdio');
+    const consume = async () => true;
+    await expect(verifyCredential(key, token, operation, consume, 'stdio')).resolves.toMatchObject({ ...identity, sid });
+    await expect(verifyCredential(key, token, operation, consume)).resolves.toBeNull();
+  });
 });

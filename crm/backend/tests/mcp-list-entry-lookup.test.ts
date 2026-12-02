@@ -44,7 +44,7 @@ vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: { findUser: fake.f
 
 const { customerListEntryRoutes } = await import('../src/modules/lists/list-entry-routes.js');
 
-const account = { id: 'own-nick', orgId: 'org-a', ownerUserId: 'seller', archivedAt: null };
+const account = { id: 'own-nick', orgId: 'org-a', ownerUserId: 'seller', archivedAt: null, privacyMode: 'sub' };
 const lists = [
   { id: 'own-list', orgId: 'org-a', createdById: 'seller', archivedAt: null },
   { id: 'peer-list', orgId: 'org-a', createdById: 'peer', archivedAt: null },
@@ -89,7 +89,8 @@ beforeEach(async () => {
   fake.nick.mockImplementation(async ({ where }) => {
     const nicks = [account, { ...account, id: 'peer-nick', ownerUserId: 'peer' },
       { ...account, id: 'foreign-nick', orgId: 'org-b' },
-      { ...account, id: 'archived-nick', archivedAt: new Date() }];
+      { ...account, id: 'archived-nick', archivedAt: new Date() },
+      { ...account, id: 'private-nick', privacyMode: 'main' }];
     return nicks.find(nick => nick.id === where.id && nick.orgId === where.orgId &&
       (!('archivedAt' in where) || where.archivedAt === nick.archivedAt)) ?? null;
   });
@@ -138,7 +139,7 @@ describe('MCP lookup for a selected customer-list entry', () => {
     expect(fake.updateEntry).not.toHaveBeenCalled();
   });
 
-  it.each(['peer-nick', 'foreign-nick', 'archived-nick'])('denies %s before calling Zalo', async (nickId) => {
+  it.each(['peer-nick', 'foreign-nick', 'archived-nick', 'private-nick'])('denies %s before calling Zalo', async (nickId) => {
     const result = await lookup('selected', 'own-list', nickId);
     expect(result.statusCode).toBe(403);
     expect(fake.findUser).not.toHaveBeenCalled();

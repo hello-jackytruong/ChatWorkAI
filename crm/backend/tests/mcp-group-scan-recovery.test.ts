@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import type { GroupScanJobData } from '../src/modules/zalo/group-scan-queue.js';
 import { createChatbotDb } from './chatbot-db-fixture.js';
+import { signFixtureAccess } from './auth-session-fixture.js';
 
 const { addJob, getJob, roster, worker } = vi.hoisted(() => ({
   addJob: vi.fn<(name: string, data: GroupScanJobData, opts: { jobId: string }) => Promise<void>>(),
@@ -60,15 +61,18 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('durable MCP Group Scan reco
       const accountId = randomUUID();
       const requesterEmail = 'scanner@example.test';
       await prisma.organization.create({ data: { id: orgId, name: 'Scan fixture' } });
+      const group = await prisma.permissionGroup.create({ data: {
+        orgId, name: 'Scanner', grants: { mcp: { access: true }, zalo_account: { access: true } },
+      } });
       await prisma.user.createMany({ data: [
         { id: ownerId, orgId, fullName: 'Owner', passwordHash: 'fixture', role: 'owner' },
-        { id: requesterId, orgId, fullName: 'Requester', passwordHash: 'fixture', role: 'member', email: requesterEmail },
+        { id: requesterId, orgId, fullName: 'Requester', passwordHash: 'fixture', role: 'member', email: requesterEmail, permissionGroupId: group.id },
       ] });
       await prisma.zaloAccount.create({ data: { id: accountId, orgId, ownerUserId: ownerId } });
       const grant = await prisma.zaloAccountAccess.create({ data: { zaloAccountId: accountId, userId: requesterId, permission: 'read' } });
 
       const headers = {
-        authorization: 'Bearer ' + app.jwt.sign({ id: requesterId, orgId, role: 'member', email: requesterEmail, tv: 0 }),
+        authorization: 'Bearer ' + await signFixtureAccess(app, fixture.pool, requesterId, orgId),
         'x-zalocrm-mcp-client': 'stdio',
       };
       const url = '/api/v1/zalo-accounts/' + accountId + '/group-scans';

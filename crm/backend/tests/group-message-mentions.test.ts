@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { mockIO, mockPrisma, mockUser, mockTransactionWithoutBotBindings } from './test-helpers.js';
 
-const db = { ...mockPrisma(), user: { findUnique: async () => ({ fullName: 'Sale' }) } };
+const db = { ...mockPrisma(), user: { findUnique: async () => ({ fullName: 'Sale', isActive: true, orgId: 'org-1', permissionGroup: { orgId: 'org-1', archivedAt: null, grants: { conversation: { edit: true } } } }) } };
 const getGroupRoster = vi.fn();
 const sendMessage = vi.fn();
 vi.mock('../src/shared/database/prisma-client.js', () => ({
@@ -34,6 +34,7 @@ afterAll(() => app.close());
 beforeEach(() => {
   vi.clearAllMocks();
   db.conversation.findFirst.mockResolvedValue(conversation);
+  db.zaloAccount.findFirst.mockResolvedValue({ ownerUserId: 'other-sale', privacyMode: 'sub', archivedAt: null });
   db.zaloAccountAccess.findFirst.mockResolvedValue({ permission: 'chat' });
   db.message.findFirst.mockResolvedValue({
     zaloMsgId: '101', senderUid: '789', content: 'Xin chào', contentType: 'text', sentAt: new Date(1),
@@ -119,6 +120,7 @@ it('rejects explicit mentions on direct chat without sending or loading any grou
 });
 
 it('checks the conversation chat grant before looking up a group member', async () => {
+  db.zaloAccount.findFirst.mockResolvedValue({ ownerUserId: 'other-sale', privacyMode: 'sub', archivedAt: null });
   db.zaloAccountAccess.findFirst.mockResolvedValue({ permission: 'read' });
   const response = await send('@Hà', [{ uid: '123', pos: 0, len: 3 }]);
   expect(response.statusCode, response.body).toBe(403);

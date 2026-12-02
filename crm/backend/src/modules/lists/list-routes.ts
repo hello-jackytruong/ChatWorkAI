@@ -22,6 +22,7 @@ import { parseAndDedup, parseRawText, detectInternalDup } from './list-import-se
 import { kickoffEnrichment } from './list-enrichment-service.js';
 import { buildMessagesFromState, type SystemMessage } from './list-system-messages.js';
 import { randomUUID } from 'node:crypto';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
 // Phase Multi-Source Lead Ads 2026-05-27 — cache invalidation khi đổi integrationKey
 import { invalidateCacheForList } from '../integrations/_shared/meta-campaign-cache.service.js';
@@ -37,6 +38,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   // ─── GET /customer-lists — list all (filter active|archived|all) ───
   app.get<{ Querystring: { status?: string; page?: string; limit?: string; search?: string; platform?: string; leadSource?: string } }>(
     '/api/v1/customer-lists',
+    { preHandler: requireGrant('customer_list', 'access') },
     async (request, reply) => {
       const user = request.user!;
       const { status = 'active', page = '1', limit = '50', search = '', platform = 'all', leadSource = '' } = request.query;
@@ -195,6 +197,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
     Body: { rawText?: string; rows?: Array<{ phone: string; name?: string | null; personalNote?: string | null }> };
   }>(
     '/api/v1/customer-lists/dry-run',
+    { preHandler: requireGrant('customer_list', 'create') },
     async (request, reply) => {
       const user = request.user!;
       const body = request.body ?? {};
@@ -240,7 +243,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
       integrationKey?: string;
       shareableToPool?: boolean;
     };
-  }>('/api/v1/customer-lists', async (request, reply) => {
+  }>('/api/v1/customer-lists', { preHandler: requireGrant('customer_list', 'create') }, async (request, reply) => {
     const user = request.user!;
     const { name, iconEmoji, sourceType = 'paste', rawText, rows, platform, integrationKey, shareableToPool } =
       request.body ?? {};
@@ -456,7 +459,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ─── GET /customer-lists/:id ───
-  app.get<{ Params: { id: string } }>('/api/v1/customer-lists/:id', async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/v1/customer-lists/:id', { preHandler: requireGrant('customer_list', 'access') }, async (request, reply) => {
     const user = request.user!;
     const { id } = request.params;
     try {
@@ -493,9 +496,12 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
       displayInlineFields?: string[] | null;
       shareableToPool?: boolean;
     };
-  }>('/api/v1/customer-lists/:id', async (request, reply) => {
+  }>('/api/v1/customer-lists/:id', { preHandler: requireGrant('customer_list', 'edit') }, async (request, reply) => {
     const user = request.user!;
     const { id } = request.params;
+    const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
+    const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
+    if (!await prisma.customerList.findFirst({ where: writeWhere, select: { id: true } })) return reply.status(404).send({ error: 'not_found' });
     const { name, iconEmoji, integrationKey, displayInlineFields, shareableToPool } = request.body ?? {};
 
     const data: {
@@ -557,7 +563,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const updated = await prisma.customerList.updateMany({
-        where: { id, orgId: user.orgId },
+        where: writeWhere,
         data: data as any, // displayInlineFields Json field
       });
       if (updated.count === 0) return reply.status(404).send({ error: 'not_found' });
@@ -576,12 +582,15 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   // ─── POST /customer-lists/:id/archive ───
   app.post<{ Params: { id: string } }>(
     '/api/v1/customer-lists/:id/archive',
+    { preHandler: requireGrant('customer_list', 'edit') },
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
+      const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
       try {
         const updated = await prisma.customerList.updateMany({
-          where: { id, orgId: user.orgId, archivedAt: null },
+          where: { ...writeWhere, archivedAt: null },
           data: { archivedAt: new Date(), status: 'archived' },
         });
         if (updated.count === 0) return reply.status(404).send({ error: 'not_found_or_already_archived' });
@@ -596,12 +605,15 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   // ─── POST /customer-lists/:id/unarchive ───
   app.post<{ Params: { id: string } }>(
     '/api/v1/customer-lists/:id/unarchive',
+    { preHandler: requireGrant('customer_list', 'edit') },
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
+      const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
       try {
         const updated = await prisma.customerList.updateMany({
-          where: { id, orgId: user.orgId, archivedAt: { not: null } },
+          where: { ...writeWhere, archivedAt: { not: null } },
           data: { archivedAt: null, status: 'done' },
         });
         if (updated.count === 0) return reply.status(404).send({ error: 'not_found_or_not_archived' });
@@ -616,12 +628,15 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   // ─── POST /customer-lists/:id/rescan-zalo ───
   app.post<{ Params: { id: string } }>(
     '/api/v1/customer-lists/:id/rescan-zalo',
+    { preHandler: requireGrant('customer_list', 'edit') },
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
+      const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
       try {
         const list = await prisma.customerList.findFirst({
-          where: { id, orgId: user.orgId },
+          where: writeWhere,
           select: { id: true },
         });
         if (!list) return reply.status(404).send({ error: 'not_found' });
@@ -638,7 +653,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
           data: { hasZalo: null, status: 'validated', enrichedAt: null },
         });
         await prisma.customerList.update({
-          where: { id },
+          where: writeWhere,
           data: {
             hasZaloEntries: 0,
             noZaloEntries: 0,
@@ -650,7 +665,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
           where: { customerListId: id, phoneValid: true },
         });
         await prisma.customerList.update({
-          where: { id },
+          where: writeWhere,
           data: { pendingLookupEntries: pending, status: 'processing' },
         });
 
@@ -666,10 +681,14 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   // ─── DELETE /customer-lists/:id ───
   app.delete<{ Params: { id: string } }>(
     '/api/v1/customer-lists/:id',
+    { preHandler: requireGrant('customer_list', 'delete') },
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params;
+      const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write' });
+      const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
       try {
+        if (!await prisma.customerList.findFirst({ where: writeWhere, select: { id: true } })) return reply.status(404).send({ error: 'not_found' });
         // Phase FB 2-tab 2026-06-10 — chặn XOÁ list khoá (FacebookFormMapping trỏ tới →
         // xoá sẽ vỡ luồng nhận lead). Phải ngắt kết nối form/page trước.
         const fbLocked = await prisma.facebookFormMapping.findFirst({
@@ -680,7 +699,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
           return reply.status(409).send({ error: 'fb_locked', message: 'Tệp khoá: tạo tự động từ Facebook Lead Form — ngắt kết nối form trước khi xoá' });
         }
         const deleted = await prisma.customerList.deleteMany({
-          where: { id, orgId: user.orgId },
+          where: writeWhere,
         });
         if (deleted.count === 0) return reply.status(404).send({ error: 'not_found' });
         return reply.status(204).send();

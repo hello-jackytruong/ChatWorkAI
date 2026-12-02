@@ -56,7 +56,7 @@
           <input v-model="form.email" type="email" placeholder="Bỏ trống nếu sale không có email" />
         </div>
 
-        <div class="cuwz-row">
+        <div v-if="canAssign" class="cuwz-row">
           <div class="cuwz-field flex1">
             <label>Phòng ban</label>
             <select v-model="form.departmentId">
@@ -217,6 +217,7 @@ interface Props {
   open: boolean;
   departments: DeptNode[];
   permissionGroups: GroupNode[];
+  canAssign: boolean;
 }
 const props = defineProps<Props>();
 const emit = defineEmits<{
@@ -293,8 +294,8 @@ async function onConfirmCreate() {
       fullName: form.fullName.trim(),
       phone: form.phone.trim(),
       email: form.email.trim() || null,
-      departmentId: form.departmentId || null,
-      permissionGroupId: form.permissionGroupId || null,
+      departmentId: props.canAssign ? form.departmentId || null : null,
+      permissionGroupId: props.canAssign ? form.permissionGroupId || null : null,
       role: 'member',
       confirmedUid: zaloCheck.result.value.preview.uid,
     });

@@ -42,15 +42,19 @@ Chạy các migration của bản phát hành trước khi khởi động ứng 
 | `CHATBOT_LIVE_SEND_ENABLED=false` | Dừng tác động qua kênh, gồm gửi tự động và gửi nháp đã duyệt. Đồng thời dừng ghi CRM qua MCP. |
 | `CHATBOT_MCP_WRITES=false` | Dừng thao tác ghi CRM qua MCP. Khi bật, vẫn cần MCP OAuth, đăng ký worker và quyền ứng với nick cùng tổ chức. |
 
+Quyền **Trợ lý**, **Tài liệu trợ lý**, **Xuất bản**, **Bot**, **Bật tự động**, **Lịch sử**, **Duyệt tác động** và **MCP** được cấp riêng trong Phân quyền. Để chạy một lượt cần thêm quyền **AI**. Nội dung hội thoại và tài liệu gắn nick chỉ xuất hiện khi nhân viên có quyền đọc hội thoại, có quyền trên nick, và đáp ứng điều kiện mở khóa đối với nick Riêng tư.
+
+Worker kiểm lại quyền của tài khoản bot, quyền trên nick và phiên bản trợ lý trước khi gửi. Với tác động do nhân viên duyệt, worker cũng kiểm tra phiên và quyền của người duyệt. Sau nâng cấp, các lượt gửi chờ duyệt từ bản cũ thiếu thông tin phiên hoặc phiên bản sẽ bị hủy khi đến lượt. Nhân viên cần tạo hoặc duyệt lại đề xuất mới sau khi kiểm tra nội dung.
+
 MCP dùng công cụ khai báo trước. Công cụ tài liệu gồm `list_documents`, `search_documents` và `read_document`. Với MCP ghi CRM, đăng ký client chuyên dụng trong cấu hình OAuth hiện có với `worker.chatbot=true`, đúng `orgId`, `userId` và scope `crm:write`. Tài khoản thực thi phải được quyền trên nick, khách và thao tác tương ứng. Trong triển khai hiện tại, đường MCP của bot cần được định tuyến về tiến trình backend đã mở lượt chạy để kiểm lại quyền theo lượt. Hai thao tác hỗ trợ là thêm ghi chú khách và tạo lịch hẹn. Nháp và chạy lại có thể hiển thị đề xuất thao tác. Phê duyệt thao tác là hành động riêng.
 
-Để kết nối MCP ngoài, quản trị viên triển khai khai báo `CHATBOT_MCP_CONNECTIONS_JSON` trên backend. Mỗi mục có `id`, `orgId`, `name`, `url` HTTPS, danh sách tên `readOnlyTools` và `token` Bearer tùy chọn. Giữ token trong cấu hình của máy chủ. Ví dụ không có token:
+Để kết nối MCP ngoài, quản trị viên triển khai khai báo `CHATBOT_MCP_CONNECTIONS_JSON` trên backend. Mỗi mục có `id`, `orgId`, `name`, `url` HTTPS, danh sách tên `readOnlyTools` và `token` Bearer tùy chọn. Thêm `"readOnlyCredentials":true` sau khi xác minh ở dịch vụ đích rằng tài khoản kết nối chỉ có quyền đọc. Giữ token trong cấu hình của máy chủ. Ví dụ không có token:
 
 ```json
-[{"id":"catalog","orgId":"<organization-id>","name":"Danh mục khóa học","url":"https://mcp.example.com/mcp","readOnlyTools":["lookup_course"]}]
+[{"id":"catalog","orgId":"<organization-id>","name":"Danh mục khóa học","url":"https://mcp.example.com/mcp","readOnlyTools":["lookup_course"],"readOnlyCredentials":true}]
 ```
 
-Chỉ đăng ký endpoint tin cậy do quản trị viên kiểm soát. Công cụ cần khai báo `readOnlyHint` và dùng tham số chuỗi, số hoặc boolean trong schema đối tượng. Các lượt thử có thể gọi công cụ được chọn. Chạy lại không gọi MCP ngoài. Kết quả công cụ ngoài không được lưu làm nguồn để tái hiện. Nếu lượt gốc đã gọi công cụ ngoài, chế độ bản gốc báo thiếu ảnh chụp nguồn. Chế độ hiện tại có thể dùng các nguồn nội bộ được phép.
+Chỉ đăng ký endpoint tin cậy do quản trị viên kiểm soát và giới hạn egress đến danh sách endpoint đã duyệt. Công cụ cần khai báo `readOnlyHint` và dùng tham số chuỗi, số hoặc boolean trong schema đối tượng. Các lượt thử có thể gọi công cụ được chọn. Chạy lại không gọi MCP ngoài. Kết quả công cụ ngoài không được lưu làm nguồn để tái hiện. Nếu lượt gốc đã gọi công cụ ngoài, chế độ bản gốc báo thiếu ảnh chụp nguồn. Chế độ hiện tại có thể dùng các nguồn nội bộ được phép.
 
 Trong **Bot**, đặt hạn mức AI dành cho bot. Mặc định bot dùng tối đa 60% trần lượt/ngày của tổ chức. Ngày tính theo múi giờ tổ chức. Thống kê chi phí dùng số token do provider trả và bảng giá do quản trị viên cấu hình trong `CHATBOT_MODEL_PRICES_JSON`. Khi thiếu bảng giá hoặc usage, chi phí hiển thị chưa xác định. PostgreSQL lưu sự kiện, bản nháp, trạng thái gửi và lịch sử. Redis báo cho worker có việc mới, worker cũng quét PostgreSQL để khôi phục khi mất thông báo.
 

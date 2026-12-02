@@ -95,6 +95,18 @@ Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release
 
 Trước khi migrate, pipeline tạo và kiểm tra backup PostgreSQL. Sau khi bật bản mới, nó xác minh HTTPS, UI và health của đúng release, cùng OAuth discovery và yêu cầu xác thực nếu MCP bật. Nếu activation thất bại, pipeline thử khôi phục image và env trước. Migration đã áp dụng cần tương thích với bản trước để app có thể chạy lại trên schema mới. Thay đổi domain, cổng hoặc thông tin DB yêu cầu cutover riêng. Lần đầu deploy và các lần cập nhật sau dùng cùng workflow.
 
+### Kiểm tra quyền trước khi phát hành
+
+Chạy `bash scripts/test-authorization.sh` từ thư mục `crm/` sau khi cài dependencies backend và MCP. Script tạo PostgreSQL biệt lập trên Unix socket, chạy migration và kiểm quyền. Fixture realtime có Redis riêng. CI chạy cùng bộ kiểm thử trước khi đóng gói.
+
+1. Lưu bản đối chiếu nhóm quyền đang dùng. Chủ tổ chức duyệt quyền lịch hẹn, AI, chatbot, MCP và Public API theo từng nhóm trước khi phát hành. Trưởng phòng mới mặc định có phạm vi theo cây phòng ban. Nhóm hiện hữu giữ cấu hình đã lưu để người quản trị đối chiếu.
+2. Để `CONTACT_VIEW_ALL_ENABLED=false` đến khi chủ tổ chức đã rà hết các nhóm có `contact.view_all`. Đây là cờ chung cho tiến trình CRM. Bật cờ sẽ áp dụng quyền xem toàn tổ chức cho mọi nhóm đã có grant đó. Quyền chỉnh sửa vẫn dùng phạm vi bản ghi được giao.
+3. Kiểm tra `ACCESS_TOKEN_TTL=15m` và luồng đăng nhập lại. Access token cũ thiếu mã phiên sẽ bị từ chối. Thử logout một thiết bị, khóa nhân viên và thu hồi ACL nick trong khi thiết bị khác đang kết nối.
+4. Nghiệm thu AI và chatbot bằng tài khoản chỉ có quyền sử dụng, tài khoản quản trị và người duyệt hành động. Nếu dùng endpoint AI tùy chỉnh, cấu hình danh sách HTTPS origin được phép qua `AI_CUSTOM_PROVIDER_ORIGINS` và khóa riêng của tổ chức cho endpoint đó. Kiểm MCP qua cả HTTP và stdio, kể cả lần gọi sau khi mất quyền.
+5. Chuyển từng tích hợp sang khóa Public API mới, giới hạn thao tác và người đại diện theo nghiệp vụ. Chạy migration trên bản sao dữ liệu trước khi cấp khóa. Kiểm tích hợp bằng dữ liệu thử của hai tổ chức và thử thu hồi khóa.
+
+Dừng rollout khi phát hiện dữ liệu vượt phạm vi, thao tác thiếu audit, lỗi phiên tăng bất thường hoặc workflow đã cấp quyền ngừng hoạt động. Tạm dừng tích hợp hoặc hành động tự động bị ảnh hưởng trong khi xử lý.
+
 ## Tính năng chính
 Chat đa nick Zalo (realtime Socket.IO), danh bạ/CRM + chấm điểm (lead scoring), lịch hẹn & nhắc hẹn,
 media (ảnh/video/audio/file qua Cloudflare R2 hoặc ổ đĩa), cầu **Zalo ↔ Telegram**, RBAC + tổ chức + audit,
@@ -250,8 +262,8 @@ docker exec zalo-crm-db psql -U crmuser -d zalocrm -tAc "SELECT count(*) FROM us
 ```
 > User cần **đăng nhập lại 1 lần** sau B6 (đúng, không phải lỗi). Đăng nhập xong vào thẳng dashboard.
 
-**B8 — Siết bảo mật SAU vài ngày (không gấp):** `.env` `CSP_MODE=enforce` sau khi `report-only` sạch;
-`SOCKET_REQUIRE_ACCESS_TYP=true` sau ~7 ngày → mỗi lần đổi chỉ cần `docker compose up -d app`.
+**B8 — Siết bảo mật sau khi kiểm tra:** Đặt `CSP_MODE=enforce` trong `.env` sau khi kiểm tra log `report-only`, rồi chạy `docker compose up -d app`.
+Socket.IO luôn yêu cầu access token của phiên đăng nhập còn hiệu lực. Tài khoản dùng token cũ cần đăng nhập lại.
 Font giao diện được phục vụ cùng origin. CSP cho phép Cloudflare Web Analytics chèn tự động
 script beacon và gửi số liệu về `/cdn-cgi/rum` trên cùng domain.
 
@@ -260,6 +272,37 @@ Sau nâng cấp, kiểm tra tab Network → WS khi mở Chat: một kết nối 
 Thử mất mạng rồi nối lại trong khi hội thoại đang mở. Chat tải bù qua API theo từng trang tới phần lịch sử đã có,
 đồng thời tiếp tục nhận sự kiện mới. Test QR riêng bằng cách mở hộp quét mã rồi ngắt và nối mạng.
 Triển khai frontend và backend cùng bản để frontend nhận xác nhận đã vào room QR và con trỏ tải bù tin nhắn.
+Kiểm tra bằng hai tài khoản cùng tổ chức với quyền nick khác nhau. Sau khi thu hồi ACL, tài khoản bị thu hồi
+ngừng nhận sự kiện của nick ngay cả khi tab vẫn mở. Với nick riêng tư, xác nhận chỉ tab của chính chủ có cookie
+mở khóa còn hiệu lực nhận được nội dung. Các thao tác mở và khóa phiên Privacy sẽ kết nối lại Socket.IO.
+
+### Kiểm tra cách ly PostgreSQL trên staging
+
+Ứng dụng lấy kết nối từ `DATABASE_URL`, do Compose cấp từ `COMPOSE_DATABASE_URL`.
+Prisma CLI ưu tiên `MIGRATION_DATABASE_URL` khi biến này có trong tiến trình chạy migration.
+Nạp DSN migration từ kho bí mật vào tiến trình migration riêng. DSN runtime dùng một role
+PostgreSQL chỉ có quyền dữ liệu, độc lập với role quản lý schema. Cấu hình Compose mặc định
+tiếp tục dùng cơ chế kết nối hiện tại.
+
+1. Trên bản sao staging, chạy đầy đủ migration bằng role schema. Cấp quyền cho role runtime đã
+   tạo qua [tenant-runtime-role.sql](../backend/prisma/rls/tenant-runtime-role.sql), truyền tên
+   role bằng `psql -v ON_ERROR_STOP=1 -v runtime_role=crm_runtime`. Chạy lại script sau migration
+   tạo bảng mới. Role runtime phải có LOGIN và quyền dữ liệu cần thiết. Script kiểm role có thể
+   nhận đặc quyền quản trị schema, quyền thay policy hoặc quyền truy cập bảng migration.
+2. Khởi động staging bằng DSN runtime, `RLS_SET_CONFIG=true` và `TENANT_GUARD_MODE=warn`.
+   Chạy các luồng đăng nhập, refresh, token lịch hẹn, worker, Chatbot, MCP, Public API và Socket.IO
+   với hai tổ chức mẫu. Kiểm tra log tenant guard và phân loại từng query thiếu scope theo nguồn.
+3. Dùng role schema chạy [tenant-rls.sql](../backend/prisma/rls/tenant-rls.sql) trên bản sao đó.
+   Script kiểm các FK trực tiếp đến dữ liệu tenant trước khi áp policy, trong cùng một transaction.
+   Nếu script báo quan hệ lệch tổ chức, sửa dữ liệu trên bản sao theo nghiệp vụ và kiểm tra lại.
+4. Chạy lại canary với `TENANT_GUARD_MODE=enforce`. Đối chiếu số bản ghi và tác vụ hợp lệ,
+   truy vấn liên tiếp qua connection pool và tình huống mất context. Lưu revision, kết quả, role
+   dùng kiểm tra và cảnh báo còn lại. Khi có hồi quy, dừng rollout và giữ bản hardened tương thích
+   với schema để kiểm lại quyền của role và luồng nghiệp vụ.
+
+Đăng nhập, tra fingerprint credential, đổi refresh token và tìm mã ngắn lịch hẹn cần truy vấn
+bootstrap trước khi biết tổ chức. Các đường này khai báo system scope trong source.
+Worker discovery chỉ lấy trường cần để xác định công việc, rồi xử lý theo scope tổ chức.
 
 ### Đổi `S3_PUBLIC_URL` trên hệ đang chạy (2 việc hay quên)
 ```bash

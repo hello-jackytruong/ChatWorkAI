@@ -23,7 +23,7 @@
             <input
               v-model="localFullName"
               class="field-input"
-              :disabled="!canEditInfo || busy"
+              :disabled="!canEditName || busy"
               @blur="saveFullName"
               @keyup.enter="saveFullName"
             />
@@ -32,7 +32,7 @@
               v-model="localEmail"
               type="email"
               class="field-input"
-              :disabled="!canEditInfo || busy"
+              :disabled="!canEditIdentity || busy"
               @blur="saveEmail"
               @keyup.enter="saveEmail"
             />
@@ -44,7 +44,7 @@
               type="tel"
               class="field-input"
               placeholder="Để trống = xoá số (giải phóng cho người khác)"
-              :disabled="!canEditInfo || busy"
+              :disabled="!canEditIdentity || busy"
               @blur="savePhone"
               @keyup.enter="savePhone"
             />
@@ -62,7 +62,7 @@
           <section class="section">
             <h3 class="section-title">Phòng ban</h3>
             <label class="field-label">Phòng ban</label>
-            <select v-model="deptIdLocal" class="field-input" :disabled="busy" @change="onDeptChange">
+            <select v-model="deptIdLocal" class="field-input" :disabled="!canManage || busy" @change="onDeptChange">
               <option value="">— Không thuộc phòng nào —</option>
               <option v-for="d in flatDepts" :key="d.id" :value="d.id">
                 {{ '— '.repeat(d._depth) }}{{ d.name }}
@@ -73,14 +73,14 @@
               v-if="deptIdLocal"
               v-model="deptRoleLocal"
               class="field-input"
-              :disabled="busy"
+              :disabled="!canManage || busy"
               @change="onDeptRoleChange"
             >
               <option value="member">👤 Nhân viên</option>
               <option value="deputy">🎖️ Phó phòng</option>
               <option value="leader">👑 Trưởng phòng</option>
             </select>
-            <p v-if="deptIdLocal" class="hint-soft">
+            <p v-if="canManage && deptIdLocal" class="hint-soft">
               <strong>Lưu ý:</strong> Mỗi phòng chỉ có 1 Trưởng phòng + 1 Phó phòng. Nếu vị trí đã có người giữ, bạn phải bỏ chức vụ của họ trước (tại trang Sơ đồ tổ chức) rồi mới gán cho người khác.
             </p>
           </section>
@@ -88,14 +88,15 @@
           <!-- ── Permission group ──────────────────── -->
           <section class="section">
             <h3 class="section-title">Nhóm quyền</h3>
-            <label class="field-label">Gán nhóm quyền</label>
-            <select v-model="pgIdLocal" class="field-input" :disabled="busy" @change="onPgChange">
+            <label v-if="canManage" class="field-label">Gán nhóm quyền</label>
+            <select v-if="canManage" v-model="pgIdLocal" class="field-input" aria-label="Gán nhóm quyền" :disabled="busy" @change="onPgChange">
               <option value="">— Chưa gán —</option>
               <option v-for="g in flatGroups" :key="g.id" :value="g.id">
                 {{ '— '.repeat(g._depth) }}{{ g.name }}{{ g.isSystem ? ' (hệ thống)' : '' }}
               </option>
             </select>
-            <div v-if="currentGroup" class="group-preview">
+            <p v-else class="hint-soft">{{ user?.permissionGroup?.name ?? 'Chưa gán nhóm quyền' }}</p>
+            <div v-if="currentGroup && canManage" class="group-preview">
               <div class="preview-head">
                 <span class="role-tag role-leader">🛡 {{ currentGroup.name }}</span>
                 <span class="preview-stat">{{ activeGrantsCount }} quyền active</span>
@@ -137,7 +138,7 @@
           <section class="section">
             <h3 class="section-title">Cấu hình Riêng tư</h3>
             <label class="field-label">Max nick riêng tư</label>
-            <select v-model="maxPrivacyLocal" class="field-input" :disabled="busy" @change="onMaxPrivacyChange">
+            <select v-model="maxPrivacyLocal" class="field-input" :disabled="!canManage || busy" @change="onMaxPrivacyChange">
               <option v-for="n in 10" :key="n" :value="n">{{ n }} nick</option>
             </select>
             <p class="hint-soft" style="margin-top:6px">
@@ -282,6 +283,7 @@
 import { ref, computed, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import {
+  canManageRbacEmployee,
   useRbacStore,
   type RbacUser,
   type DepartmentNode,
@@ -302,6 +304,7 @@ const props = defineProps<{
   user: RbacUser | null;
   currentUserId: string;
   currentUserRole: string;
+  canEditProfile?: boolean;
 }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
 
@@ -319,21 +322,18 @@ const ownedNicks = ref<OwnedNick[]>([]);
 // Phase Privacy v2 2026-05-23
 const maxPrivacyLocal = ref<number>(2);
 
-const canEditInfo = computed(() => {
-  const u = props.user;
-  if (!u) return false;
-  // Owner edits self always; owner/admin edits anyone
-  if (u.id === props.currentUserId) return true;
-  return ['owner', 'admin'].includes(props.currentUserRole);
-});
-const canDeactivate = computed(() => {
-  return props.currentUserRole === 'owner' && props.user?.id !== props.currentUserId;
-});
-
-// 2026-06-09 — admin/owner đặt lại mật khẩu cho sale khác (không cho tự reset chính mình ở đây).
-const canResetPassword = computed(() => {
-  return ['owner', 'admin'].includes(props.currentUserRole ?? '') && props.user?.id !== props.currentUserId;
-});
+const isSelf = computed(() => props.user?.id === props.currentUserId);
+const canManage = computed(() => !!props.user && canManageRbacEmployee(
+  { id: props.currentUserId, role: props.currentUserRole }, props.user,
+));
+const canEditName = computed(() => !!props.user && (
+  isSelf.value || canManage.value || (props.canEditProfile && props.user.role === 'member')
+));
+const canEditIdentity = computed(() => canManage.value || (
+  isSelf.value && props.currentUserRole === 'admin'
+));
+const canDeactivate = computed(() => props.currentUserRole === 'owner' && canManage.value && !isSelf.value);
+const canResetPassword = computed(() => canManage.value && !isSelf.value);
 const resetPwResult = ref<string | null>(null);
 const sendPwViaZalo = ref(true); // mặc định gửi pw mới qua Zalo cho tiện sale
 
@@ -394,13 +394,10 @@ function copyResetPw() {
 }
 
 // 2026-06-09 — Bàn giao khách hàng khi sale nghỉ.
-const store2 = useRbacStore();
-const canHandoff = computed(() =>
-  ['owner', 'admin'].includes(props.currentUserRole ?? '') && props.user?.id !== props.currentUserId,
-);
+const canHandoff = canResetPassword;
 // Người nhận = user active khác (loại chính người đang bàn giao).
 const handoffTargets = computed(() =>
-  (store2.users || []).filter((u) => u.id !== props.user?.id && u.isActive),
+  store.users.filter((u) => u.id !== props.user?.id && u.isActive),
 );
 const handoffToId = ref('');
 const handoffTransfer = ref({ contacts: true, nicks: true, appointments: true });
@@ -518,7 +515,7 @@ watch(
 );
 
 async function saveFullName() {
-  if (!props.user || !canEditInfo.value) return;
+  if (!props.user || !canEditName.value) return;
   const trimmed = localFullName.value.trim();
   if (!trimmed || trimmed === props.user.fullName) return;
   busy.value = true;
@@ -534,7 +531,7 @@ async function saveFullName() {
 }
 
 async function saveEmail() {
-  if (!props.user || !canEditInfo.value) return;
+  if (!props.user || !canEditIdentity.value) return;
   const trimmed = localEmail.value.trim();
   if (!trimmed || trimmed === props.user.email) return;
   busy.value = true;
@@ -551,7 +548,7 @@ async function saveEmail() {
 
 // 2026-06-09 — sửa SĐT (để trống = xoá số, giải phóng cho user khác). BE check trùng.
 async function savePhone() {
-  if (!props.user || !canEditInfo.value) return;
+  if (!props.user || !canEditIdentity.value) return;
   const trimmed = localPhone.value.trim();
   const current = (props.user as any).phone ?? '';
   if (trimmed === current) return;
@@ -568,7 +565,7 @@ async function savePhone() {
 }
 
 async function onDeptChange() {
-  if (!props.user) return;
+  if (!props.user || !canManage.value) return;
   // Empty = remove from current dept (no API support for explicit remove without endpoint).
   // Workaround: if user had a dept and selected '' → call DELETE on /departments/:old/members/:userId
   const oldDeptId = props.user.departmentMember?.departmentId;
@@ -590,7 +587,7 @@ async function onDeptChange() {
 }
 
 async function onDeptRoleChange() {
-  if (!props.user || !deptIdLocal.value) return;
+  if (!props.user || !canManage.value || !deptIdLocal.value) return;
   busy.value = true;
   try {
     await store.assignMember(deptIdLocal.value, props.user.id, deptRoleLocal.value);
@@ -603,7 +600,7 @@ async function onDeptRoleChange() {
 }
 
 async function onPgChange() {
-  if (!props.user) return;
+  if (!props.user || !canManage.value) return;
   busy.value = true;
   try {
     await store.setUserPermissionGroup(props.user.id, pgIdLocal.value || null);
@@ -617,7 +614,7 @@ async function onPgChange() {
 
 // Phase Privacy v2 2026-05-23
 async function onMaxPrivacyChange() {
-  if (!props.user) return;
+  if (!props.user || !canManage.value) return;
   busy.value = true;
   error.value = '';
   try {
@@ -632,7 +629,7 @@ async function onMaxPrivacyChange() {
 }
 
 function confirmDeactivate() {
-  if (!props.user) return;
+  if (!props.user || !canDeactivate.value) return;
   openConfirm({
     title: 'Vô hiệu hóa nhân viên',
     message: `Vô hiệu hóa "${props.user.fullName || props.user.email}"? Nhân viên sẽ không đăng nhập được. Nên bàn giao khách hàng trước.`,
@@ -642,7 +639,7 @@ function confirmDeactivate() {
   });
 }
 async function doDeactivate() {
-  if (!props.user) return;
+  if (!props.user || !canDeactivate.value) return;
   busy.value = true;
   error.value = '';
   try {
@@ -657,7 +654,7 @@ async function doDeactivate() {
 }
 
 async function confirmReactivate() {
-  if (!props.user) return;
+  if (!props.user || !canDeactivate.value) return;
   busy.value = true;
   try {
     await api.put(`/users/${props.user.id}`, { isActive: true });

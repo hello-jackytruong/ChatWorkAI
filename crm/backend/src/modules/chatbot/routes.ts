@@ -5,9 +5,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { access as accountScope, viewer } from './catalog/scope.js';
-import { accountPermission } from './channel-context.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
+import { access as accountScope, viewer, verifyScope } from './catalog/scope.js';
+import { accountPermission, actorHasGrants, approvalSession, approverCanDispatch, workerCanAct } from './channel-context.js';
+import type { Action } from '../rbac/permission-types.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -37,18 +37,17 @@ import { matchingReceipts, reconcileDelivery } from './reconciliation.js';
 
 const prefix = '/api/v1/chatbot';
 const paramId = (r: FastifyRequest) => word((r.params as { id: string }).id);
-const admin = { preHandler: requireGrant('settings', 'edit') };
-const inbox = { preHandler: requireGrant('conversation', 'access') };
-async function dutyScope(req: FastifyRequest) {
-  const { id, orgId, role } = req.user!;
-  const { accessibleIds } = await getZaloScope(id, orgId, role);
-  if (!mcpRequest(req) || !accessibleIds.length) return accessibleIds;
-  const privacy = await buildPrivacyContext(req);
-  const accounts = await prisma.zaloAccount.findMany({
-    where: { orgId, id: { in: accessibleIds } },
-    select: { id: true, ownerUserId: true, privacyMode: true },
-  });
-  return accounts.filter(zaloAccount => canSeeConversationContent({ zaloAccount }, privacy)).map(account => account.id);
+const botGrant = (action: Action = 'access') => ({ preHandler: requireGrant('chatbot', action) });
+const inbox = { preHandler: [requireGrant('chatbot', 'access'), requireGrant('conversation', 'access')] };
+const inboxChange = { preHandler: [...inbox.preHandler, requireGrant('conversation', 'edit')] };
+const approve = { preHandler: [...inboxChange.preHandler, requireGrant('chatbot_approval', 'access')] };
+async function dutyScope(request: FastifyRequest) {
+  const v = await viewer(request, ['chatbot', 'access']);
+  const accounts = await scopedSql.$queryRaw<{ account_id: string }[]>`
+    SELECT d.account_id FROM (SELECT id AS account_id, org_id FROM zalo_accounts) d
+    WHERE ${accountScope(v)}
+  `;
+  return accounts.map(account => account.account_id);
 }
 async function access(
   req: FastifyRequest,
@@ -94,20 +93,12 @@ function ids(raw: unknown): string[] {
 }
 export async function registerBotRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
-  app.addHook('preHandler', async (req, reply) => {
-    const actor = await prisma.user.findFirst({
-      where: { id: req.user.id, orgId: req.user.orgId, isActive: true },
-      select: { role: true },
-    });
-    if (!actor) return reply.code(401).send({ error: 'Tài khoản không còn hoạt động.' });
-    req.user.role = actor.role;
-  });
   app.addHook('preHandler',requireChatbotSchema);
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('Cache-Control', 'private, no-store');
     return payload;
   });
-  app.get(prefix + '/accounts', admin, async (req) => {
+  app.get(prefix + '/accounts', botGrant(), async (req) => {
     const u = req.user!,
       accessibleIds = await dutyScope(req);
     if (!accessibleIds.length)
@@ -118,22 +109,21 @@ export async function registerBotRoutes(app: FastifyInstance) {
        WHERE a.org_id=${u.orgId} AND a.archived_at IS NULL AND a.id IN (${Prisma.join(accessibleIds)}) ORDER BY a.display_name,a.id`;
     return { accounts, runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
   });
-  app.get(prefix + '/bots', admin, async (req) => {
-    const u = req.user!;
-    const bots = await listBots(scopedSql, u.orgId, await dutyScope(req));
+  app.get(prefix + '/bots', botGrant(), async (req) => {
+    const bots = await listBots(scopedSql, req.user!.orgId, await dutyScope(req));
     return { bots };
   });
-  app.get(prefix + '/bots/:id', admin, async (req) => {
+  app.get(prefix + '/bots/:id', botGrant(), async (req) => {
     const bot = await loadBot(scopedSql, req.user!.orgId, paramId(req));
     if (!bot) missing();
     await access(req, bot.accountIds, 'admin');
     return { bot };
   });
-  app.get(prefix + '/bot-options', admin, async (req) => {
+  app.get(prefix + '/bot-options', botGrant(), async (req) => {
     const q = object(req.query), u = req.user!;
     const accounts = typeof q.accounts === 'string' && q.accounts ? ids(q.accounts.split(',')) : [];
     await access(req, accounts, 'admin');
-    const v = await viewer(req);
+    const v = await viewer(req, ['chatbot', 'access']);
     const labels = accounts.length ? await scopedSql.$queryRaw`
       SELECT DISTINCT d.text AS name
       FROM (SELECT org_id,zalo_account_id AS account_id,text,synced_at FROM zalo_labels) d
@@ -145,15 +135,20 @@ export async function registerBotRoutes(app: FastifyInstance) {
     const u = req.user!,
       body = object(req.body),
       id = creating ? randomUUID() : paramId(req);
+    const v = await viewer(req, ['chatbot', creating ? 'create' : 'edit']);
     return transaction(u.orgId, async (tx) => {
       const old = creating ? undefined : await loadBot(tx, u.orgId, id, true, true);
       if (!creating && !old) missing();
       if (old && old.revision !== body.expectedRevision) stale();
       const accountIds = ids(body.accountIds ?? old?.accountIds);
-      await access(req, [...new Set([...accountIds, ...(old?.accountIds ?? [])])], 'admin', tx);
+      const affected = [...new Set([...accountIds, ...(old?.accountIds ?? [])])];
+      await access(req, affected, 'admin', tx);
+      for (const accountId of affected) await verifyScope(v, { accountId }, tx);
       const name = word(body.name ?? old?.name),
         assistant = word(body.assistantId ?? old?.assistantId);
       const mode = parseMode(body.mode ?? old?.mode);
+      if (!await actorHasGrants(tx, u.orgId, u.id, [['chatbot', creating ? 'create' : 'edit']])) inaccessible();
+      if (mode === 'auto' && !await actorHasGrants(tx, u.orgId, u.id, [['chatbot_auto', 'access']])) inaccessible();
       const changes = body.config === undefined ? {} : object(body.config);
       if (['permission', 'documentIds', 'toolIds', 'mcpToolIds', 'toolAllowlist'].some(key => key in changes))
         throw new BotError('Thiết lập quyền, tài liệu và công cụ trong Trợ lý của tổ chức.');
@@ -205,6 +200,10 @@ export async function registerBotRoutes(app: FastifyInstance) {
         throw new BotError('Đối tượng phải thuộc tài khoản đã chọn.');
       if (old?.enabled && mode === 'auto' && !sendsOn())
         throw new BotError('Tự gửi chưa được bật cho môi trường này.', 409);
+      if (old?.enabled && mode !== 'human') {
+        for (const accountId of accountIds)
+          if (!await workerCanAct(tx, u.orgId, old.principalId, accountId, mode)) inaccessible();
+      }
       const assistants = await tx.$queryRaw<
         { payload: AssistantResources }[]
       >`SELECT r.payload FROM chatbot_assistants a JOIN chatbot_assistant_revisions r
@@ -244,8 +243,8 @@ export async function registerBotRoutes(app: FastifyInstance) {
       return { bot };
     });
   }
-  app.post(prefix + '/bots', admin, (req) => save(req, true));
-  app.patch(prefix + '/bots/:id', admin, (req) => save(req, false));
+  app.post(prefix + '/bots', botGrant('create'), (req) => save(req, true));
+  app.patch(prefix + '/bots/:id', botGrant('edit'), (req) => save(req, false));
   for (const op of ['enable', 'disable', 'archive'] as const) {
     const handler = async (req: FastifyRequest) => {
       const u = req.user!,
@@ -258,7 +257,13 @@ export async function registerBotRoutes(app: FastifyInstance) {
         if (!bot) missing();
         await access(req, bot.accountIds, 'admin', tx);
         if (bot.revision !== body.expectedRevision) stale();
+        if (!await actorHasGrants(tx, u.orgId, u.id, [['chatbot', op === 'archive' ? 'delete' : 'edit']])) inaccessible();
         if (op === 'enable') {
+          if (bot.mode === 'auto' && !await actorHasGrants(tx, u.orgId, u.id, [['chatbot_auto', 'access']])) inaccessible();
+          for (const accountId of bot.accountIds)
+            if (bot.mode !== 'human' && !await workerCanAct(tx, u.orgId, bot.principalId, accountId, bot.mode)) inaccessible();
+          const current = await loadBot(tx, u.orgId, id);
+          if (!current?.assistantRevisionId) throw new BotError('Chọn một trợ lý đã xuất bản.', 409);
           if (!runtimeOn() || (bot.mode === 'auto' && !sendsOn()))
             throw new BotError('Máy chủ chưa bật chế độ trực đã chọn.', 409);
           if (bot.accountIds.some((a) => !zaloPool.getApi(a)))
@@ -287,22 +292,22 @@ export async function registerBotRoutes(app: FastifyInstance) {
         return { bot: next };
       });
     };
-    if (op === 'archive') app.delete(prefix + '/bots/:id', admin, handler);
-    else app.post(prefix + '/bots/:id/' + op, admin, handler);
+    if (op === 'archive') app.delete(prefix + '/bots/:id', botGrant('delete'), handler);
+    else app.post(prefix + '/bots/:id/' + op, botGrant('edit'), handler);
   }
-  app.get(prefix + '/bots/:id/pending', admin, async (req) => {
+  app.get(prefix + '/bots/:id/pending', botGrant(), async (req) => {
     const org = req.user!.orgId,
       bot = await loadBot(scopedSql, org, paramId(req));
     if (!bot) missing();
     await access(req, bot.accountIds, 'admin');
-    const v = await viewer(req);
+    const v = await viewer(req, ['chatbot', 'access']);
     const chats =
       await scopedSql.$queryRaw`SELECT d.account_id AS "accountId",d.chat_id AS "chatId",d.is_group AS "group",d.name,d.call_count AS count
       FROM chatbot_pending_chats d JOIN chatbot_bindings b ON b.org_id=d.org_id AND b.bot_id=d.bot_id AND b.account_id=d.account_id
       WHERE d.bot_id=${bot.id} AND ${accountScope(v)} ORDER BY d.updated_at DESC LIMIT 200`;
     return { chats };
   });
-  app.post(prefix + '/bots/:id/feedback', admin, async (req) => {
+  app.post(prefix + '/bots/:id/feedback', { preHandler: [requireGrant('chatbot', 'edit'), requireGrant('chatbot_history', 'access')] }, async (req) => {
     const org = req.user!.orgId,
       bot = await loadBot(scopedSql, org, paramId(req));
     if (!bot) missing();
@@ -360,7 +365,11 @@ function registerThreadRoutes(app: FastifyInstance) {
         confirmMcpEffect(req, body.confirmRisk);
         if (body.expectedEpoch !== thread.epoch || !Object.hasOwn(body, 'mode')) stale();
         const mode = body.mode === null ? null : parseMode(body.mode);
-        if (mode === 'auto' && !sendsOn()) throw new BotError('Máy chủ chưa cho phép tự gửi.', 409);
+        if (mode === 'auto' || (mode === null && bot.mode === 'auto')) {
+          if (!await actorHasGrants(tx, org, user.id, [['chatbot_auto', 'access']])) inaccessible();
+          if (!sendsOn()) throw new BotError('Máy chủ chưa cho phép tự gửi.', 409);
+          if (!await workerCanAct(tx, org, bot.principalId, conv.zaloAccountId, 'auto')) inaccessible();
+        }
         await humanAction(tx, thread, 'takeover', 0, user.id);
         await tx.$executeRaw`UPDATE chatbot_threads SET mode_override=${mode},hold_until=NULL,hold_owner=NULL,hold_kind=NULL
            WHERE org_id=${org} AND id=${thread.id}`;
@@ -381,7 +390,7 @@ function registerThreadRoutes(app: FastifyInstance) {
       };
     });
   };
-  app.post(prefix + '/deliveries/:id/reconcile', inbox, async (req) => {
+  app.post(prefix + '/deliveries/:id/reconcile', approve, async (req) => {
     const u = req.user!,
       id = paramId(req),
       body = object(req.body);
@@ -401,8 +410,8 @@ function registerThreadRoutes(app: FastifyInstance) {
     );
   });
   app.get(route + '/control', inbox, (req) => control(req, 'read'));
-  app.patch(route + '/control', inbox, (req) => control(req, 'change'));
-  app.post(route + '/compose-intent', inbox, (req) => control(req, 'compose'));
+  app.patch(route + '/control', inboxChange, (req) => control(req, 'change'));
+  app.post(route + '/compose-intent', inboxChange, (req) => control(req, 'compose'));
   app.get(route + '/drafts', inbox, async (req) => {
     const org = req.user!.orgId,
       conv = await conversation(req, paramId(req), 'read');
@@ -430,7 +439,7 @@ function registerThreadRoutes(app: FastifyInstance) {
     return { drafts };
   });
   for (const verb of ['approve', 'dismiss'] as const)
-    app.post(prefix + '/drafts/:id/' + verb, inbox, async (req) => {
+    app.post(prefix + '/drafts/:id/' + verb, verb === 'approve' ? approve : inboxChange, async (req) => {
       const u = req.user!,
         org = u.orgId,
         id = paramId(req),
@@ -474,6 +483,7 @@ function registerThreadRoutes(app: FastifyInstance) {
         const bot = await loadBot(tx, org, draft.bot_id);
         if (
           !bot?.enabled ||
+          !bot.assistantRevisionId ||
           bot.revision !== draft.bot_revision ||
           bot.id !== thread.botId ||
           (thread.override ?? bot.mode) === 'human'
@@ -482,11 +492,17 @@ function registerThreadRoutes(app: FastifyInstance) {
         const text = verb === 'approve' ? word(body.text ?? draft.text, 10000) : draft.text;
         if (verb === 'approve' && !sendsOn())
           throw new BotError('Đường gửi chưa được bật. Bản nháp vẫn được giữ.', 409);
+        const session = verb === 'approve' ? approvalSession(u) : null;
+        if (session && !await approverCanDispatch(tx, org, u.id, conv.zaloAccountId, {
+          approval_session_id: session.sessionId, approval_token_version: session.tokenVersion,
+        })) inaccessible();
         const status = verb === 'approve' ? 'approved' : 'dismissed';
         await tx.$executeRaw`UPDATE chatbot_drafts SET status=${status},revision=revision+1,text=${text},approved_by=${u.id} WHERE org_id=${org} AND id=${id}`;
-        if (verb === 'approve')
-          await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,approved_by)
-        VALUES(${org},${conv.id},${thread.id},${bot.id},${draft.run_id},${conv.zaloAccountId},${thread.epoch},${bot.revision},${text},${draft.message_ids}::text[],${u.id})`;
+        if (session)
+          await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,
+          approved_by,approval_session_id,approval_token_version)
+        VALUES(${org},${conv.id},${thread.id},${bot.id},${draft.run_id},${conv.zaloAccountId},${thread.epoch},${bot.revision},${text},${draft.message_ids}::text[],
+          ${u.id},${session.sessionId},${session.tokenVersion})`;
         return { status, runId: draft.run_id };
       });
     });

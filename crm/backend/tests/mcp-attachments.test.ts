@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/shared/database/prisma-client.js', async () => ({
   tenantTransaction: (await import('./test-helpers.js')).mockTransactionWithoutBotBindings,
   prisma: {
-    user: { findUnique: async () => ({ fullName: 'Sale' }) },
+    user: { findUnique: async () => ({ fullName: 'Sale', isActive: true, orgId: 'org', permissionGroup: { orgId: 'org', archivedAt: null, grants: { conversation: { edit: true } } } }) },
     message: { create: mocks.createMessage, findUnique: mocks.findMessage, update: mocks.updateMessage },
     conversation: {
       findFirst: async () => ({ id: 'c', orgId: 'org', threadType: 'group', externalThreadId: 'thread', zaloAccountId: 'nick', zaloAccount: {} }),

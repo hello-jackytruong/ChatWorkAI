@@ -30,8 +30,10 @@ vi.mock('../src/shared/event-buffer.js', () => ({ eventBuffer: eventBufferMock }
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({
   requireZaloAccess: () => async () => {},
+  checkZaloAccess: async () => 'ok',
 }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({
   zaloPool: {
@@ -212,7 +214,7 @@ describe('POST /api/v1/conversations/:id/messages/:msgId/edit', () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/messages/msg-1/edit', payload: { content: 'hello edited' } });
     expect(res.statusCode).toBe(200);
     expect(zaloOpsMock.editMessage).not.toHaveBeenCalled();
-    expect(app.io.to).toHaveBeenCalledWith('org:org-1');
+    expect(app.io.to).not.toHaveBeenCalledWith('org:org-1');
     expect(prismaMock.message.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ content: 'hello edited' }) }));
   });
 

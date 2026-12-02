@@ -14,12 +14,22 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('tenant-bound dispatch acces
       INSERT INTO users(id,org_id,full_name,password_hash,role,updated_at) VALUES
         ('manager','org','Configurator','x','member',now()),('approver','org','Sale','x','member',now()),
         ('owner','org','Owner','x','owner',now()),('foreign','foreign','Foreign owner','x','owner',now());
+      INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES
+        ('manager-policy','org','Bot operator','{"ai":{"access":true},"chatbot":{"access":true},"conversation":{"access":true}}',now()),
+        ('approver-policy','org','Approver','{"chatbot_approval":{"access":true},"conversation":{"access":true,"edit":true}}',now());
+      UPDATE users SET permission_group_id='manager-policy' WHERE id='manager';
+      UPDATE users SET permission_group_id='approver-policy' WHERE id='approver';
+      INSERT INTO refresh_tokens(id,user_id,token_hash,family_id,expires_at)
+        VALUES ('approver-token','approver','fixture-hash','approver-session',now()+interval '1 hour');
       INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ('nick','org','owner');
       INSERT INTO zalo_account_access(id,user_id,zalo_account_id,permission)
         VALUES ('admin','manager','nick','admin'),('sale','approver','nick','chat');
       INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id) VALUES ('conv','org','nick','customer');
       INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES ('nick','org','zalo_personal','nick','nick');
       INSERT INTO chatbot_assistants(id,org_id,draft) VALUES ('agent','org','{}');
+      INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+        VALUES('initial-revision','org','agent',1,'{"skillRevisionIds":[]}','owner');
+      UPDATE chatbot_assistants SET published_revision_id='initial-revision' WHERE id='agent';
       INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,config,principal_id,enabled_at)
         VALUES ('bot','org','agent','Duty','draft',true,'{}','manager',now());
       INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES ('org','nick','bot');
@@ -52,8 +62,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('tenant-bound dispatch acces
     const dispatch = async (id: string) => {
       await db.pool.query(
         `INSERT INTO chatbot_deliveries(id,org_id,thread_id,chat_thread_id,bot_id,run_id,
-        account_id,epoch,bot_revision,text,trigger_ids,approved_by)
-        VALUES($1,'org','conv','thread','bot',$1,'nick',0,1,'Approved',ARRAY['input'],'approver')`,
+        account_id,epoch,bot_revision,text,trigger_ids,approved_by,approval_session_id,approval_token_version)
+        VALUES($1,'org','conv','thread','bot',$1,'nick',0,1,'Approved',ARRAY['input'],'approver','approver-session',0)`,
         [id],
       );
       return withTenant('org', () => dispatchNext('org', 'nick', transport, async () => true));
@@ -61,9 +71,13 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('tenant-bound dispatch acces
     expect(await dispatch('valid')).toBe(true);
     await db.pool.query("UPDATE zalo_account_access SET permission='read' WHERE id='sale'");
     expect(await dispatch('revoked')).toBe(false);
+    await db.pool.query("UPDATE zalo_account_access SET permission='chat' WHERE id='sale'");
+    await db.pool.query("UPDATE refresh_tokens SET revoked_at=now() WHERE id='approver-token'");
+    expect(await dispatch('signed-out')).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
     expect((await db.pool.query('SELECT id,status FROM chatbot_deliveries ORDER BY id')).rows).toEqual([
       { id: 'revoked', status: 'cancelled' },
+      { id: 'signed-out', status: 'cancelled' },
       { id: 'valid', status: 'accepted' },
     ]);
   });

@@ -12,7 +12,7 @@ import { config } from '../../src/config/index.js';
 import {
   issueRefreshToken,
   rotateRefreshToken,
-  revokeFamily,
+  logoutByToken,
   RefreshReuseError,
   RefreshInvalidError,
 } from '../../src/modules/auth/refresh-token-service.js';
@@ -90,7 +90,7 @@ describe('refresh-token-service', () => {
 
   it('token đã revoke -> reuse -> throw', async () => {
     const t1 = await issueRefreshToken(USER_ID);
-    await revokeFamily(t1.familyId);
+    await logoutByToken(t1.token);
     await expect(rotateRefreshToken(t1.token)).rejects.toBeInstanceOf(RefreshReuseError);
   });
 
@@ -107,10 +107,10 @@ describe('refresh-token-service', () => {
     await expect(rotateRefreshToken('garbage-token')).rejects.toBeInstanceOf(RefreshInvalidError);
   });
 
-  it('revokeFamily idempotent + chặn rotate sau logout', async () => {
+  it('logoutByToken idempotent + chặn rotate sau logout', async () => {
     const t1 = await issueRefreshToken(USER_ID);
-    await revokeFamily(t1.familyId);
-    await revokeFamily(t1.familyId); // idempotent
+    await logoutByToken(t1.token);
+    await logoutByToken(t1.token); // idempotent
     await expect(rotateRefreshToken(t1.token)).rejects.toBeInstanceOf(RefreshReuseError);
   });
 

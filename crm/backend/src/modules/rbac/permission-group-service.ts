@@ -8,7 +8,8 @@
  * phải invalidate (xem D8 RBAC middleware).
  */
 import { randomUUID } from 'node:crypto';
-import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { prisma } from '../../shared/database/prisma-client.js';
+import { AdministrationError, type AdministrationTx } from './administration-policy.js';
 import { sanitizeGrants, hasGrant, type GrantsJson, type Resource, type Action } from './permission-types.js';
 
 export interface PermissionGroupNode {
@@ -94,38 +95,38 @@ export async function getPermissionGroup(orgId: string, id: string): Promise<{
   };
 }
 
-export async function createPermissionGroup(input: {
+export async function createPermissionGroup(tx: AdministrationTx, input: {
   orgId: string;
   name: string;
   parentId: string | null;
   cloneFromId?: string;
   grants?: GrantsJson;
 }): Promise<{ id: string; name: string; grants: GrantsJson }> {
-  if (!input.name?.trim()) throw new Error('Tên nhóm quyền không được trống');
+  if (typeof input.name !== 'string' || !input.name.trim()) throw new AdministrationError(400, 'Tên nhóm quyền không được trống');
 
   let grants: GrantsJson = sanitizeGrants(input.grants ?? {});
 
   // Clone từ group khác
   if (input.cloneFromId) {
-    const src = await prisma.permissionGroup.findFirst({
-      where: { id: input.cloneFromId, orgId: input.orgId },
+    const src = await tx.permissionGroup.findFirst({
+      where: { id: input.cloneFromId, orgId: input.orgId, archivedAt: null },
       select: { grants: true },
     });
-    if (!src) throw new Error('Nhóm quyền clone-from không tồn tại');
+    if (!src) throw new AdministrationError(400, 'Nhóm quyền clone-from không tồn tại');
     grants = sanitizeGrants(src.grants as object);
   }
 
   // Validate parent
   if (input.parentId) {
-    const parent = await prisma.permissionGroup.findFirst({
+    const parent = await tx.permissionGroup.findFirst({
       where: { id: input.parentId, orgId: input.orgId, archivedAt: null },
       select: { id: true },
     });
-    if (!parent) throw new Error('Nhóm quyền cha không tồn tại');
+    if (!parent) throw new AdministrationError(400, 'Nhóm quyền cha không tồn tại');
   }
 
   const id = randomUUID();
-  await prisma.permissionGroup.create({
+  await tx.permissionGroup.create({
     data: {
       id,
       orgId: input.orgId,
@@ -138,7 +139,7 @@ export async function createPermissionGroup(input: {
   return { id, name: input.name.trim(), grants };
 }
 
-export async function updatePermissionGroup(input: {
+export async function updatePermissionGroup(tx: AdministrationTx, input: {
   orgId: string;
   id: string;
   name?: string;
@@ -146,59 +147,55 @@ export async function updatePermissionGroup(input: {
   grants?: GrantsJson;
   displayOrder?: number;
 }): Promise<{ id: string; name: string; grants: GrantsJson }> {
-  const existing = await prisma.permissionGroup.findFirst({
+  const existing = await tx.permissionGroup.findFirst({
     where: { id: input.id, orgId: input.orgId, archivedAt: null },
   });
-  if (!existing) throw new Error('Nhóm quyền không tồn tại');
+  if (!existing) throw new AdministrationError(400, 'Nhóm quyền không tồn tại');
 
   // System group: chỉ cho phép grants thay đổi (anh có thể tweak Admin), KHÔNG đổi name/parent
   if (existing.isSystem) {
     if (input.name !== undefined && input.name !== existing.name) {
-      throw new Error('Không thể đổi tên nhóm quyền hệ thống');
+      throw new AdministrationError(400, 'Không thể đổi tên nhóm quyền hệ thống');
     }
     if (input.parentId !== undefined && input.parentId !== existing.parentId) {
-      throw new Error('Không thể đổi vị trí nhóm quyền hệ thống');
+      throw new AdministrationError(400, 'Không thể đổi vị trí nhóm quyền hệ thống');
     }
   }
 
-  if (input.name !== undefined && !input.name?.trim()) {
-    throw new Error('Tên nhóm quyền không được trống');
+  if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) {
+    throw new AdministrationError(400, 'Tên nhóm quyền không được trống');
   }
   if (input.parentId === input.id) {
-    throw new Error('Nhóm quyền không thể là cha của chính nó');
+    throw new AdministrationError(400, 'Nhóm quyền không thể là cha của chính nó');
   }
 
-  // FIX codex review #5: validate parent thuộc đúng org + active TRƯỚC khi anti-cycle.
-  // FIX codex review #2: wrap check + update trong 1 tx atomic.
-  return await tenantTransaction(async (tx) => {
-    if (input.parentId !== undefined && input.parentId !== null) {
-      const parent = await tx.permissionGroup.findFirst({
-        where: { id: input.parentId, orgId: input.orgId, archivedAt: null },
-        select: { id: true },
-      });
-      if (!parent) throw new Error('Nhóm quyền cha không tồn tại (hoặc khác tổ chức)');
-      const isDescendant = await checkIsDescendant(input.orgId, input.parentId, input.id, tx);
-      if (isDescendant) {
-        throw new Error('Không thể move nhóm quyền vào trong nhánh con của chính nó');
-      }
-    }
-
-    const data: Record<string, unknown> = {};
-    if (input.name !== undefined) data.name = input.name.trim();
-    if (input.parentId !== undefined) data.parentId = input.parentId;
-    if (input.displayOrder !== undefined) data.displayOrder = input.displayOrder;
-    if (input.grants !== undefined) data.grants = sanitizeGrants(input.grants) as object;
-
-    const updated = await tx.permissionGroup.update({
-      where: { id: input.id },
-      data,
+  if (input.parentId !== undefined && input.parentId !== null) {
+    const parent = await tx.permissionGroup.findFirst({
+      where: { id: input.parentId, orgId: input.orgId, archivedAt: null },
+      select: { id: true },
     });
-    return {
-      id: updated.id,
-      name: updated.name,
-      grants: (updated.grants ?? {}) as GrantsJson,
-    };
+    if (!parent) throw new AdministrationError(400, 'Nhóm quyền cha không tồn tại (hoặc khác tổ chức)');
+    const isDescendant = await checkIsDescendant(input.orgId, input.parentId, input.id, tx);
+    if (isDescendant) {
+      throw new AdministrationError(400, 'Không thể move nhóm quyền vào trong nhánh con của chính nó');
+    }
+  }
+
+  const data: Record<string, unknown> = {};
+  if (input.name !== undefined) data.name = input.name.trim();
+  if (input.parentId !== undefined) data.parentId = input.parentId;
+  if (input.displayOrder !== undefined) data.displayOrder = input.displayOrder;
+  if (input.grants !== undefined) data.grants = sanitizeGrants(input.grants) as object;
+
+  const updated = await tx.permissionGroup.update({
+    where: { id: input.id },
+    data,
   });
+  return {
+    id: updated.id,
+    name: updated.name,
+    grants: (updated.grants ?? {}) as GrantsJson,
+  };
 }
 
 /**
@@ -209,13 +206,13 @@ async function checkIsDescendant(
   orgId: string,
   descendantId: string,
   ancestorId: string,
-  client: typeof prisma | Parameters<Parameters<typeof prisma.$transaction>[0]>[0] = prisma,
+  client: AdministrationTx,
 ): Promise<boolean> {
   let currentId: string | null = descendantId;
   let hops = 0;
   while (currentId && hops < 20) {
     if (currentId === ancestorId) return true;
-    const parent: { parentId: string | null } | null = await (client as any).permissionGroup.findFirst({
+    const parent: { parentId: string | null } | null = await client.permissionGroup.findFirst({
       where: { id: currentId, orgId },
       select: { parentId: true },
     });
@@ -226,31 +223,28 @@ async function checkIsDescendant(
   return false;
 }
 
-export async function archivePermissionGroup(orgId: string, id: string): Promise<void> {
-  // FIX codex review #7: wrap count + archive trong 1 tx, lock group row → tránh race.
-  await tenantTransaction(async (tx) => {
-    const rows = await tx.$queryRawUnsafe<Array<{ id: string; is_system: boolean }>>(
-      `SELECT id, is_system FROM permission_groups
-       WHERE id = $1 AND org_id = $2 AND archived_at IS NULL FOR UPDATE`,
-      id,
-      orgId,
-    );
-    if (rows.length === 0) throw new Error('Nhóm quyền không tồn tại');
-    if (rows[0].is_system) throw new Error('Không thể xóa nhóm quyền hệ thống');
+export async function archivePermissionGroup(tx: AdministrationTx, orgId: string, id: string): Promise<void> {
+  const rows = await tx.$queryRawUnsafe<Array<{ id: string; is_system: boolean }>>(
+    `SELECT id, is_system FROM permission_groups
+     WHERE id = $1 AND org_id = $2 AND archived_at IS NULL FOR UPDATE`,
+    id,
+    orgId,
+  );
+  if (rows.length === 0) throw new AdministrationError(400, 'Nhóm quyền không tồn tại');
+  if (rows[0].is_system) throw new AdministrationError(400, 'Không thể xóa nhóm quyền hệ thống');
 
-    const memberCount = await tx.user.count({ where: { orgId, permissionGroupId: id } });
-    if (memberCount > 0) {
-      throw new Error(`Nhóm quyền còn ${memberCount} user — chuyển hết user sang nhóm khác trước khi xóa`);
-    }
-    const childCount = await tx.permissionGroup.count({
-      where: { parentId: id, archivedAt: null },
-    });
-    if (childCount > 0) {
-      throw new Error(`Nhóm quyền còn ${childCount} nhóm con — xóa hoặc move các nhóm con trước`);
-    }
-
-    await tx.permissionGroup.update({ where: { id }, data: { archivedAt: new Date() } });
+  const memberCount = await tx.user.count({ where: { orgId, permissionGroupId: id } });
+  if (memberCount > 0) {
+    throw new AdministrationError(400, `Nhóm quyền còn ${memberCount} user — chuyển hết user sang nhóm khác trước khi xóa`);
+  }
+  const childCount = await tx.permissionGroup.count({
+    where: { orgId, parentId: id, archivedAt: null },
   });
+  if (childCount > 0) {
+    throw new AdministrationError(400, `Nhóm quyền còn ${childCount} nhóm con — xóa hoặc move các nhóm con trước`);
+  }
+
+  await tx.permissionGroup.update({ where: { id }, data: { archivedAt: new Date() } });
 }
 
 /**
@@ -265,15 +259,16 @@ export async function userHasGrant(
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
-      permissionGroupId: true,
-      permissionGroup: { select: { grants: true, archivedAt: true } },
+      orgId: true,
+      permissionGroup: { select: { orgId: true, grants: true, archivedAt: true } },
       role: true, // legacy fallback
+      isActive: true,
     },
   });
-  if (!user) return false;
+  if (!user?.isActive) return false;
 
   // Permission group active
-  if (user.permissionGroup && !user.permissionGroup.archivedAt) {
+  if (user.permissionGroup && user.permissionGroup.orgId === user.orgId && !user.permissionGroup.archivedAt) {
     const grants = (user.permissionGroup.grants ?? {}) as GrantsJson;
     if (hasGrant(grants, resource, action)) return true;
   }

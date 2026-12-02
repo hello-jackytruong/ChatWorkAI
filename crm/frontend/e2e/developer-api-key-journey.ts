@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createChatbotDb } from '../../backend/tests/chatbot-db-fixture.js';
+import { signFixtureAccess } from '../../backend/tests/auth-session-fixture.js';
 
 const backend = createRequire(new URL('../../backend/package.json', import.meta.url));
 const fastify = backend('fastify');
@@ -24,11 +25,13 @@ try {
     const viewer = randomUUID();
     const group = randomUUID();
     const admin = randomUUID();
+    const approvedContact = randomUUID();
+    const otherContact = randomUUID();
     const oldKey = 'zcrm_' + 'a'.repeat(48);
     await db.pool.query("INSERT INTO organizations(id,name,updated_at) VALUES($1,'API fixture',now())", [org]);
     await db.pool.query(
       "INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES($1,$2,'API viewer',$3,now())",
-      [group, org, JSON.stringify({ webhook: { access: true } })],
+      [group, org, JSON.stringify({ public_api: { access: true }, webhook: { access: true } })],
     );
     await db.pool.query(
       "INSERT INTO users(id,org_id,email,password_hash,full_name,role,password_changed_at,updated_at,permission_group_id) VALUES" +
@@ -41,6 +44,8 @@ try {
       "INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES($1,$2,'public_api_key',$3,now())",
       [randomUUID(), org, oldKey],
     );
+    await db.pool.query('INSERT INTO contacts(id,org_id,full_name,updated_at) VALUES($1,$3,$1,now()),($2,$3,$2,now())',
+      [approvedContact, otherContact, org]);
     const app = fastify();
     try {
       await app.register(backend('@fastify/jwt'), { secret: process.env.JWT_SECRET });
@@ -67,9 +72,9 @@ try {
           : reply.sendFile('index.html'),
       );
       const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-      const ownerToken = app.jwt.sign({ id: owner, orgId: org, role: 'owner', typ: 'access' });
-      const viewerToken = app.jwt.sign({ id: viewer, orgId: org, role: 'member', typ: 'access' });
-      const adminToken = app.jwt.sign({ id: admin, orgId: org, role: 'admin', typ: 'access' });
+      const ownerToken = await signFixtureAccess(app, db.pool, owner, org);
+      const viewerToken = await signFixtureAccess(app, db.pool, viewer, org);
+      const adminToken = await signFixtureAccess(app, db.pool, admin, org);
       const webHeaders = { authorization: 'Bearer ' + ownerToken };
       const stdioHeaders = { ...webHeaders, 'x-zalocrm-mcp-client': 'stdio' };
       const contacts = (key: string) => app.inject({ url: '/api/public/contacts', headers: { 'x-api-key': key } });
@@ -81,15 +86,15 @@ try {
       assert.equal(pref.statusCode, 200, pref.body);
       assert.equal(pref.json().value, null);
       const viewerPrefs = await app.inject({
-        url: '/api/v1/me/preferences', headers: { authorization: 'Bearer ' + viewerToken, 'x-zalocrm-mcp-client': 'stdio' },
+        url: '/api/v1/me/preferences', headers: { authorization: 'Bearer ' + viewerToken },
       });
       assert.deepEqual(viewerPrefs.json(), { preferences: {} });
-      assert.equal((await contacts(oldKey)).statusCode, 200);
+      assert.equal((await contacts(oldKey)).statusCode, 401);
       const handoff = await app.inject({ url: '/api/v1/settings/api-key/rotation-handoff', headers: stdioHeaders });
-      assert.equal(handoff.statusCode, 200, handoff.body);
+      assert.equal(handoff.statusCode, 200, 'Scoped Public API status requires the credential schema');
       assert.equal(handoff.json().status, 'requires_web');
+      assert.equal(handoff.json().configured, false);
       assert.equal(handoff.body.includes(oldKey), false);
-      assert.equal((await contacts(oldKey)).statusCode, 200);
 
       const browser = await chromium.launch({ headless: true });
       try {
@@ -99,11 +104,11 @@ try {
           await context.addInitScript((jwt) => localStorage.setItem('token', jwt), token);
           const page = await context.newPage();
           await page.goto(origin + handoff.json().settingsPath);
-          await page.getByLabel('API Key', { exact: true }).waitFor();
+          await page.getByText('Khóa Public API', { exact: true }).waitFor();
           return { context, page };
         }
         const denied = await visit(viewerToken);
-        assert.equal(await denied.page.getByRole('button', { name: 'Tạo key mới' }).count(), 0);
+        assert.equal(await denied.page.getByRole('button', { name: 'Cấp khóa', exact: true }).count(), 0);
         const invalidRotation = await app.inject({
           method: 'POST', url: '/api/v1/settings/api-key/generate', headers: { authorization: 'Bearer ' + viewerToken },
         });
@@ -111,23 +116,52 @@ try {
         await denied.context.close();
 
         const { context, page } = await visit(ownerToken);
-        const rotation = page.waitForResponse((response) => response.url().endsWith('/settings/api-key/generate'));
-        await page.getByRole('button', { name: 'Tạo key mới' }).click();
-        const result = await rotation;
-        assert.equal(result.status(), 200);
-        const { key } = await result.json();
-        assert.match(key, /^zcrm_[a-f0-9]{48}$/);
-        const keyInput = page.getByLabel('API Key', { exact: true });
-        await keyInput.locator('xpath=self::input').waitFor();
-        await page.waitForFunction(() => [...document.querySelectorAll('input')].some((input) => /^zcrm_[a-f0-9]{48}$/.test(input.value)));
+        await page.getByLabel('Tên tích hợp', { exact: true }).fill('Khóa đọc danh bạ');
+        await page.getByLabel('Thao tác được phép', { exact: true }).press('ArrowDown');
+        await page.getByRole('option', { name: 'Đọc khách hàng', exact: true }).click();
+        await page.keyboard.press('Escape');
+        await page.getByLabel('ID khách hàng', { exact: true }).fill(approvedContact);
+        await page.getByLabel('Thời điểm hết hạn', { exact: true }).fill('2099-01-01T00:00');
+        const issuance = page.waitForResponse((response) => response.url().endsWith('/settings/api-key/generate'));
+        await page.getByRole('button', { name: 'Cấp khóa', exact: true }).click();
+        const result = await issuance;
+        assert.equal(result.status(), 201);
+        const { key, credential } = await result.json();
+        assert.match(key, /^zcrm_[a-f0-9]{64}$/);
+        const keyInput = page.getByLabel('Khóa API', { exact: true });
+        await keyInput.waitFor();
         assert.equal(await keyInput.inputValue(), key);
-        assert.equal((await contacts(key)).statusCode, 200);
+        const visible = await contacts(key);
+        assert.equal(visible.statusCode, 200);
+        assert(visible.body.includes(approvedContact));
+        assert.equal(visible.body.includes(otherContact), false);
         assert.equal((await contacts(oldKey)).statusCode, 401);
         const state = await app.inject({ url: '/api/v1/settings/api-key', headers: stdioHeaders });
         assert.equal(state.statusCode, 200, state.body);
         assert.equal(state.json().configured, true);
         assert.notEqual(state.json().updatedAt, handoff.json().updatedAt);
         assert.equal(state.body.includes(key), false);
+
+        await page.getByRole('button', { name: 'Đóng', exact: true }).click();
+        await page.getByRole('button', { name: 'Xoay khóa', exact: true }).click();
+        const rotation = page.waitForResponse(response => response.url().endsWith(`/settings/api-key/${credential.id}/rotate`));
+        await page.getByRole('dialog').getByRole('button', { name: 'Xoay khóa', exact: true }).click();
+        const rotated = await rotation;
+        assert.equal(rotated.status(), 200);
+        const replacement = (await rotated.json()).key;
+        assert.equal((await contacts(key)).statusCode, 401);
+        assert.equal((await contacts(replacement)).statusCode, 200);
+        await page.getByRole('button', { name: 'Đóng', exact: true }).click();
+
+        await page.getByRole('button', { name: 'Thu hồi', exact: true }).click();
+        const revocation = page.waitForResponse(response => response.request().method() === 'DELETE' &&
+          response.url().endsWith(`/settings/api-key/${credential.id}`));
+        await page.getByRole('dialog').getByRole('button', { name: 'Thu hồi', exact: true }).click();
+        assert.equal((await revocation).status(), 204);
+        assert.equal((await contacts(replacement)).statusCode, 401);
+        const inactive = await app.inject({ url: '/api/v1/settings/api-key', headers: stdioHeaders });
+        assert.equal(inactive.statusCode, 200);
+        assert.deepEqual(inactive.json(), { configured: false, updatedAt: null });
 
         const copied = await app.inject({ url: '/api/v1/users/creation-handoff', headers: stdioHeaders });
         assert.equal(copied.statusCode, 200, copied.body);
@@ -167,7 +201,7 @@ try {
         assert.equal(member.statusCode, 200, member.body);
         const archive = await app.inject({ method: 'DELETE', url: '/api/v1/departments/' + departmentId, headers: stdioHeaders });
         assert.equal(archive.statusCode, 400);
-        assert.match(archive.json().error, /còn 1 thành viên/);
+        assert.match(archive.json().message, /còn 1 thành viên/);
         const audit = await app.inject({
           url: '/api/v1/audit-logs?action=user.create&actorId=' + owner + '&limit=1',
           headers: stdioHeaders,
@@ -186,6 +220,7 @@ try {
         assert.equal(stale.statusCode, 401);
         assert.equal(stale.json().code, 'token_revoked');
         await context.close();
+        console.log('Browser verified Public API issuance, contact scope, rotation, revocation, and employee handoffs.');
       } finally {
         await browser.close();
       }

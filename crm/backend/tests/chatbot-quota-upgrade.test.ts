@@ -1,7 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Server } from 'socket.io';
 import { createChatbotDb } from './chatbot-db-fixture.js';
 
 const provider = vi.hoisted(() => vi.fn(async () => 'Fixture reply'));
@@ -9,12 +8,14 @@ vi.mock('../src/modules/ai/providers/openai-compat.js', () => ({ generateWithOpe
 
 describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota migration', () => {
   const orgId = 'quota-upgrade';
+  const sessionMigration = '20261202000900_bind_refresh_token_version';
   const engineMigration = '20261202000300_chatbot_engine';
   let db: Awaited<ReturnType<typeof createChatbotDb>>;
   let pool: pg.Pool;
   let ai: typeof import('../src/modules/ai/ai-service.js');
   let virtual: typeof import('../src/modules/ai/ai-virtual-chat-service.js');
   let quota: typeof import('../src/modules/chatbot/engine/quota.js');
+  let session: { id: string; orgId: string; sid: string; tv: number };
   let disconnect: (() => Promise<void>) | undefined;
 
   async function applyMigration(name: string) {
@@ -35,6 +36,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota 
       .map((entry) => entry.name)
       .sort();
     for (const migration of migrations) await applyMigration(migration);
+    await applyMigration(sessionMigration);
     await pool.query("INSERT INTO organizations(id,name,timezone,updated_at) VALUES ($1,$1,'UTC',now())", [
       orgId,
     ]);
@@ -43,7 +45,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota 
       [orgId],
     );
     await pool.query(
-      "INSERT INTO users(id,org_id,email,password_hash,full_name,updated_at) VALUES ('owner',$1,'owner@test.invalid','fixture','Owner',now())",
+      "INSERT INTO users(id,org_id,email,password_hash,full_name,role,updated_at) VALUES ('owner',$1,'owner@test.invalid','fixture','Owner','owner',now())",
       [orgId],
     );
     await pool.query("INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ('account',$1,'owner')", [
@@ -61,6 +63,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota 
     quota = await import('../src/modules/chatbot/engine/quota.js');
     const { prisma } = await import('../src/shared/database/prisma-client.js');
     disconnect = () => prisma.$disconnect();
+    const { issueRefreshToken } = await import('../src/modules/auth/refresh-token-service.js');
+    const refresh = await issueRefreshToken('owner');
+    session = { id: 'owner', orgId, sid: refresh.familyId, tv: refresh.tokenVersion };
   }, 180_000);
   afterAll(async () => {
     try {
@@ -77,19 +82,17 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota 
     expect(await ai.getAiUsage(orgId)).toEqual({ usedToday: 0, remaining: 2, maxDaily: 2, enabled: true });
     await expect(suggest()).resolves.toMatchObject({ content: 'Fixture reply' });
     await virtual.triggerVirtualChatAiReply(
-      { orgId, conversationId: 'thread', triggerMessageId: 'one' },
+      { orgId, conversationId: 'thread', triggerMessageId: 'one', actor: session },
       null,
     );
     expect(await ai.getAiUsage(orgId)).toMatchObject({ usedToday: 2, remaining: 0 });
     await expect(suggest()).rejects.toThrow('AI daily quota exceeded');
     await pool.query('UPDATE ai_configs SET max_daily=1 WHERE org_id=$1', [orgId]);
-    const emit = vi.fn();
-    const to = vi.fn(() => ({ emit }));
-    await virtual.triggerVirtualChatAiReply({ orgId, conversationId: 'other', triggerMessageId: 'two' }, {
-      to,
-    } as unknown as Server);
-    expect(to).toHaveBeenCalledWith('org:' + orgId);
-    expect(emit).toHaveBeenCalledWith('chat:ai-quota-exhausted', { orgId, usedToday: 2, maxDaily: 1 });
+    await virtual.triggerVirtualChatAiReply(
+      { orgId, conversationId: 'other', triggerMessageId: 'two', actor: session },
+      null,
+    );
+    expect(await ai.getAiUsage(orgId)).toMatchObject({ usedToday: 2, remaining: 0 });
     expect(provider).toHaveBeenCalledTimes(2);
     await expect(quota.reserve(orgId, 'bot')).rejects.toThrow();
 
@@ -116,7 +119,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('legacy AI during the quota 
     }
     await oldBinaryWrite('during-rollout');
     for (const entry of (await readdir('prisma/migrations')).sort()) {
-      if (entry > engineMigration && entry.startsWith('20261202')) await applyMigration(entry);
+      if (entry > engineMigration && entry !== sessionMigration && entry.startsWith('20261202')) await applyMigration(entry);
     }
     release.resolve('Late fixture reply');
     await inFlight;

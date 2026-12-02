@@ -22,7 +22,7 @@
         </RouterLink>
 
         <!-- Trợ lý AI dropdown — cấu trúc đồng bộ với menu Báo cáo -->
-        <v-menu v-if="authStore.canAccess('conversation')" v-model="assistantsMenu" :offset="6" :close-on-content-click="true">
+        <v-menu v-if="visibleAssistantPages.length" v-model="assistantsMenu" :offset="6" :close-on-content-click="true">
           <template #activator="{ props: act }">
             <button type="button" class="nav-tab" :class="{ active: isAssistantsActive }" v-bind="act">
               <v-icon icon="mdi-robot-outline" size="16" class="ic-svg" />
@@ -32,14 +32,14 @@
           </template>
           <v-list density="compact" min-width="236">
             <v-list-subheader>Trợ lý AI</v-list-subheader>
-            <v-list-item v-if="canManageAssistants" to="/assistants/profiles"  :active="isAssistantSubActive('profiles')"  title="Danh sách trợ lý" prepend-icon="mdi-account-cog-outline" />
-            <v-list-item v-if="canManageAssistants" to="/assistants/bots"      :active="isAssistantSubActive('bots')"      title="Bot trực"          prepend-icon="mdi-robot-happy-outline" />
-            <v-list-item v-if="canManageAssistants" to="/assistants/skills"    :active="isAssistantSubActive('skills')"    title="Kỹ năng"           prepend-icon="mdi-lightning-bolt-outline" />
-            <v-list-item                             to="/assistants/documents" :active="isAssistantSubActive('documents')" title="Tài liệu"          prepend-icon="mdi-file-document-outline" />
-            <v-list-item v-if="canManageAssistants" to="/assistants/lessons"   :active="isAssistantSubActive('lessons')"   title="Bài học đã học"    prepend-icon="mdi-book-open-page-variant-outline" />
-            <v-divider v-if="canManageAssistants" />
-            <v-list-item                             to="/assistants/sessions"  :active="isAssistantSubActive('sessions')"  title="Chat riêng"        prepend-icon="mdi-chat-processing-outline" />
-            <v-list-item                             to="/assistants/history"   :active="isAssistantSubActive('history')"   title="Lịch sử AI"        prepend-icon="mdi-history" />
+            <v-list-item
+              v-for="page in visibleAssistantPages"
+              :key="page.path"
+              :to="'/assistants/' + page.path"
+              :active="isAssistantSubActive(page.path)"
+              :title="page.label"
+              :prepend-icon="page.icon"
+            />
           </v-list>
         </v-menu>
 
@@ -186,6 +186,7 @@ import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { useAppTheme } from '@/composables/use-app-theme';
 import { useRoute, RouterLink } from 'vue-router';
+import { allowedAssistantPages } from '@/router/chatbot-access';
 import { useAuthStore } from '@/stores/auth';
 import { isExtension } from '@ee/edition';
 import { useRouter } from 'vue-router';
@@ -325,7 +326,7 @@ const primaryTabs: NavTab[] = [
   { path: '/chat',                   label: 'Tin nhắn',    icon: 'mdi-message-text-outline', resource: 'conversation' },
   { path: '/friends',                label: 'Bạn bè',      icon: 'mdi-account-multiple-outline', resource: 'friend' },
   { path: '/contacts',               label: 'Khách hàng',  icon: 'mdi-account-outline', resource: 'contact' },
-  { path: '/appointments',           label: 'Lịch hẹn',    icon: 'mdi-calendar-outline' },
+  { path: '/appointments',           label: 'Lịch hẹn',    icon: 'mdi-calendar-outline', resource: 'appointment' },
   { path: '/media',                  label: 'Kho ảnh',     icon: 'mdi-image-multiple-outline', resource: 'media' },
 ];
 
@@ -378,7 +379,7 @@ function isActive(tab: NavTab): boolean {
   }
   return route.path === tab.path || route.path.startsWith(tab.path + '/');
 }
-const canManageAssistants = computed(() => authStore.canAccess('settings', 'edit'));
+const visibleAssistantPages = computed(() => allowedAssistantPages(authStore.canAccess));
 const isAssistantsActive = computed(
   () => route.path === '/assistants' || route.path.startsWith('/assistants/'),
 );

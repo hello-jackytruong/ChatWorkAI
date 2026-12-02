@@ -113,6 +113,15 @@ function createConnection() {
     socket,
     consumers,
     get status() { return status; },
+    reconnect() {
+      if (closed || healing || !localStorage.getItem('token')) return;
+      clearTimeout(recoveryTimer);
+      authRetries = 0;
+      socket.disconnect();
+      socket.sendBuffer.length = 0;
+      updateStatus('reconnecting');
+      socket.connect();
+    },
     close() {
       closed = true;
       clearTimeout(recoveryTimer);
@@ -167,4 +176,9 @@ export function closeAppSocket() {
   const shared = connection;
   connection = undefined;
   shared?.close();
+}
+
+/** Bind the authenticated transport to the current HttpOnly Privacy session. */
+export function reconnectAppSocket() {
+  connection?.reconnect();
 }

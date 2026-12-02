@@ -1,293 +1,233 @@
+import { Prisma } from '@prisma/client';
+import type { FastifyInstance } from 'fastify';
 import { beforeExternalSend } from '../chatbot/store.js';
-/**
- * public-api-routes.ts — External REST API authenticated via API key (X-Api-Key header).
- * Provides read/write access to contacts, conversations, appointments, and message sending.
- * All routes prefixed /api/public/ — no JWT required, orgId injected from API key lookup.
- */
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { nickSendBlockReason } from '../zalo/zalo-scope.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import {
+  canUsePublicScope, findPublicAppointments, publicApiAuth, publicContactWhere,
+  publicConversationWhere, requirePublicScope,
+} from './public-api-access.js';
 
-// ── API key auth middleware ────────────────────────────────────────────────────
+const contactFields = ['fullName', 'phone', 'email', 'source', 'status', 'notes'] as const;
+const contactSelect = {
+  id: true, fullName: true, phone: true, email: true, source: true, status: true,
+  notes: true, tags: true, createdAt: true, updatedAt: true,
+} as const satisfies Prisma.ContactSelect;
+type Query = Record<string, string>;
+type Id = { id: string };
 
-async function apiKeyAuth(request: FastifyRequest, reply: FastifyReply) {
-  const apiKey = request.headers['x-api-key'] as string;
-  if (!apiKey) return reply.status(401).send({ error: 'API key required' });
-
-  const setting = await prisma.appSetting.findFirst({
-    where: { settingKey: 'public_api_key', valuePlain: apiKey },
-  });
-  if (!setting) return reply.status(401).send({ error: 'Invalid API key' });
-
-  (request as any).orgId = setting.orgId;
+function parseContactFields(body: Record<string, unknown> | undefined) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const data: Partial<Record<(typeof contactFields)[number], string | null>> & { tags?: string[] } = {};
+  for (const key of contactFields) {
+    const value = body[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' && value !== null) return null;
+    data[key] = value;
+  }
+  if (body.tags !== undefined) {
+    if (!Array.isArray(body.tags) || !body.tags.every((tag) => typeof tag === 'string')) return null;
+    data.tags = body.tags;
+  }
+  return data;
 }
 
-// ── Route registration ────────────────────────────────────────────────────────
+function limit(value: string | undefined, fallback: number, max: number) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? Math.min(parsed, max) : fallback;
+}
+
+function parseDate(value: unknown) {
+  if (typeof value !== 'string' || !value) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
 
 export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', apiKeyAuth);
-
-  // ── Contacts ─────────────────────────────────────────────────────────────
-
-  app.get('/api/public/contacts', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { search = '', status = '', limit = '20' } = request.query as Record<string, string>;
-
-      const where: any = { orgId };
-      if (status) where.status = status;
-      if (search) {
-        where.OR = [
-          { fullName: { contains: search, mode: 'insensitive' } },
-          { phone: { contains: search } },
-          { email: { contains: search, mode: 'insensitive' } },
-        ];
-      }
-
-      const contacts = await prisma.contact.findMany({
-        where,
-        select: {
-          id: true, fullName: true, phone: true, email: true,
-          source: true, status: true, notes: true, tags: true,
-          createdAt: true, updatedAt: true,
-        },
-        orderBy: { updatedAt: 'desc' },
-        take: Math.min(parseInt(limit) || 20, 100),
-      });
-
-      return { contacts };
-    } catch (err) {
-      logger.error('[public-api] GET /contacts error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch contacts' });
+  app.decorateRequest('publicApiAccess', null);
+  app.addHook('preHandler', publicApiAuth);
+  app.setErrorHandler((error: Error & { statusCode?: number }, _request, reply) => {
+    if (error.statusCode && error.statusCode < 500) {
+      return reply.status(error.statusCode).send({ error: 'Invalid request' });
     }
+    logger.error('[public-api] Request failed');
+    return reply.status(500).send({ error: 'Public API request failed' });
   });
 
-  app.get('/api/public/contacts/:id', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { id } = request.params as { id: string };
-
-      const contact = await prisma.contact.findFirst({
-        where: { id, orgId },
-        include: {
-          appointments: { orderBy: { appointmentDate: 'desc' }, take: 5 },
-          _count: { select: { conversations: true } },
-        },
-      });
-
-      if (!contact) return reply.status(404).send({ error: 'Contact not found' });
-      return contact;
-    } catch (err) {
-      logger.error('[public-api] GET /contacts/:id error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch contact' });
+  app.get<{ Querystring: Query }>('/api/public/contacts', { preHandler: requirePublicScope('contacts:read') }, async (request) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const where = await publicContactWhere(credential, delegate);
+    const { search, status } = request.query;
+    if (typeof status === 'string' && status) where.status = status;
+    if (typeof search === 'string' && search) {
+      where.OR = [
+        { fullName: { contains: search, mode: 'insensitive' } },
+        { phone: { contains: search } },
+        { email: { contains: search, mode: 'insensitive' } },
+      ];
     }
+    const contacts = await prisma.contact.findMany({
+      where, select: contactSelect, orderBy: { updatedAt: 'desc' }, take: limit(request.query.limit, 20, 100),
+    });
+    return { contacts };
   });
 
-  app.post('/api/public/contacts', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const body = request.body as Record<string, any>;
+  app.get<{ Params: Id }>('/api/public/contacts/:id', { preHandler: requirePublicScope('contacts:read') }, async (request, reply) => {
+    const access = request.publicApiAccess!;
+    const { credential, delegate } = access;
+    const { id } = request.params;
+    const contact = await prisma.contact.findFirst({
+      where: { AND: [{ id }, await publicContactWhere(credential, delegate)] }, select: contactSelect,
+    });
+    if (!contact) return reply.status(404).send({ error: 'Contact not found' });
 
-      if (!body?.fullName && !body?.phone) {
-        return reply.status(400).send({ error: 'fullName or phone is required' });
-      }
+    const [appointments, conversations] = await Promise.all([
+      canUsePublicScope(access, 'appointments:read').then(async (allowed) =>
+        allowed ? findPublicAppointments(credential, delegate, { contactId: id }, 5, 'desc') : []),
+      canUsePublicScope(access, 'conversations:read').then(async (allowed) =>
+        allowed ? prisma.conversation.count({
+          where: { ...await publicConversationWhere(credential, delegate), contactId: id },
+        }) : 0),
+    ]);
+    return { ...contact, appointments, _count: { conversations } };
+  });
 
-      const contact = await prisma.contact.create({
+  app.post<{ Body: Record<string, unknown> }>('/api/public/contacts', { preHandler: requirePublicScope('contacts:create') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const data = parseContactFields(request.body);
+    if (!data || (!data.fullName && !data.phone)) {
+      return reply.status(400).send({ error: 'Valid contact data and fullName or phone are required' });
+    }
+    const contact = await tenantTransaction(async (tx) => {
+      const created = await tx.contact.create({
         data: {
-          orgId,
-          fullName: body.fullName,
-          phone: body.phone,
-          email: body.email,
-          source: body.source,
-          status: body.status ?? 'new',
-          notes: body.notes,
-          tags: body.tags ?? [],
+          ...data, orgId: credential.orgId, status: data.status ?? 'new', tags: data.tags ?? [],
+          assignedUserId: delegate?.id,
         },
+        select: contactSelect,
       });
+      if (delegate) {
+        await tx.contactAccess.create({
+          data: { orgId: credential.orgId, contactId: created.id, userId: delegate.id, role: 'primary', source: 'manual' },
+        });
+      }
+      return created;
+    });
+    return reply.status(201).send(contact);
+  });
 
-      return reply.status(201).send(contact);
-    } catch (err) {
-      logger.error('[public-api] POST /contacts error:', err);
-      return reply.status(500).send({ error: 'Failed to create contact' });
+  app.put<{ Params: Id; Body: Record<string, unknown> }>('/api/public/contacts/:id', { preHandler: requirePublicScope('contacts:edit') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const data = parseContactFields(request.body);
+    if (!data) return reply.status(400).send({ error: 'Valid contact data is required' });
+    try {
+      return await prisma.contact.update({
+        where: { id: request.params.id, AND: [await publicContactWhere(credential, delegate, true)] },
+        data, select: contactSelect,
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        return reply.status(404).send({ error: 'Contact not found' });
+      }
+      throw error;
     }
   });
 
-  app.put('/api/public/contacts/:id', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { id } = request.params as { id: string };
-      const body = request.body as Record<string, any>;
+  app.get<{ Querystring: Query }>('/api/public/conversations', { preHandler: requirePublicScope('conversations:read') }, async (request) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const conversations = await prisma.conversation.findMany({
+      where: await publicConversationWhere(credential, delegate),
+      select: {
+        id: true, threadType: true, externalThreadId: true, lastMessageAt: true, unreadCount: true, isReplied: true,
+        contact: { select: { id: true, fullName: true, phone: true, avatarUrl: true } },
+      },
+      orderBy: { lastMessageAt: 'desc' },
+      take: limit(request.query.limit, 20, 100),
+    });
+    return { conversations };
+  });
 
-      const existing = await prisma.contact.findFirst({ where: { id, orgId }, select: { id: true } });
-      if (!existing) return reply.status(404).send({ error: 'Contact not found' });
+  app.get<{ Params: Id; Querystring: Query }>('/api/public/conversations/:id/messages', { preHandler: requirePublicScope('messages:read') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const conversation = { AND: [{ id: request.params.id }, await publicConversationWhere(credential, delegate)] };
+    if (!(await prisma.conversation.findFirst({ where: conversation, select: { id: true } }))) {
+      return reply.status(404).send({ error: 'Conversation not found' });
+    }
+    const messages = await prisma.message.findMany({
+      where: { conversation, isDeleted: false },
+      orderBy: { sentAt: 'desc' },
+      take: limit(request.query.limit, 50, 200),
+      select: { id: true, senderType: true, senderName: true, content: true, contentType: true, sentAt: true, attachments: true },
+    });
+    return { messages };
+  });
 
-      const updated = await prisma.contact.update({
-        where: { id },
+  app.get<{ Querystring: Query }>('/api/public/appointments', { preHandler: requirePublicScope('appointments:read') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const { from, to } = request.query;
+    const gte = parseDate(from);
+    const lte = parseDate(to);
+    if ((from !== undefined && !gte) || (to !== undefined && !lte)) {
+      return reply.status(400).send({ error: 'Valid from and to dates are required when provided' });
+    }
+    const appointments = await findPublicAppointments(credential, delegate, {
+      appointmentDate: { gte: gte ?? undefined, lte: lte ?? undefined },
+    });
+    return { appointments };
+  });
+
+  app.post<{ Body: Record<string, unknown> }>('/api/public/appointments', { preHandler: requirePublicScope('appointments:create') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const { contactId, appointmentDate, appointmentTime, type, notes } = request.body ?? {};
+    const date = parseDate(appointmentDate);
+    if (typeof contactId !== 'string' || !contactId || !date ||
+        ![appointmentTime, type, notes].every((field) => field === undefined || field === null || typeof field === 'string')) {
+      return reply.status(400).send({ error: 'Valid contactId and appointmentDate are required' });
+    }
+    const where = { AND: [{ id: contactId }, await publicContactWhere(credential, delegate)] };
+    const appointment = await tenantTransaction(async (tx) => {
+      if (!(await tx.contact.findFirst({ where, select: { id: true } }))) return null;
+      return tx.appointment.create({
         data: {
-          fullName: body.fullName,
-          phone: body.phone,
-          email: body.email,
-          source: body.source,
-          status: body.status,
-          notes: body.notes,
-          tags: body.tags,
+          orgId: credential.orgId, contactId, appointmentDate: date,
+          assignedUserId: delegate?.id,
+          appointmentTime: appointmentTime as string | null | undefined,
+          type: type as string | null | undefined,
+          notes: notes as string | null | undefined,
         },
       });
-
-      return updated;
-    } catch (err) {
-      logger.error('[public-api] PUT /contacts/:id error:', err);
-      return reply.status(500).send({ error: 'Failed to update contact' });
-    }
+    });
+    if (!appointment) return reply.status(404).send({ error: 'Contact not found' });
+    return reply.status(201).send(appointment);
   });
 
-  // ── Conversations ─────────────────────────────────────────────────────────
-
-  app.get('/api/public/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { limit = '20' } = request.query as Record<string, string>;
-
-      const conversations = await prisma.conversation.findMany({
-        where: { orgId, deletedAt: null },
-        select: {
-          id: true, threadType: true, externalThreadId: true,
-          lastMessageAt: true, unreadCount: true, isReplied: true,
-          contact: { select: { id: true, fullName: true, phone: true, avatarUrl: true } },
-        },
-        orderBy: { lastMessageAt: 'desc' },
-        take: Math.min(parseInt(limit) || 20, 100),
-      });
-
-      return { conversations };
-    } catch (err) {
-      logger.error('[public-api] GET /conversations error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch conversations' });
+  app.post<{ Body: Record<string, unknown> }>('/api/public/messages/send', { preHandler: requirePublicScope('messages:send') }, async (request, reply) => {
+    const { credential, delegate } = request.publicApiAccess!;
+    const { zaloAccountId, threadId, content, threadType = 'user' } = request.body ?? {};
+    if (typeof zaloAccountId !== 'string' || !zaloAccountId || typeof threadId !== 'string' || !threadId ||
+        typeof content !== 'string' || !content.trim() || (threadType !== 'user' && threadType !== 'group')) {
+      return reply.status(400).send({ error: 'Valid zaloAccountId, threadId and content are required' });
     }
-  });
 
-  app.get('/api/public/conversations/:id/messages', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { id } = request.params as { id: string };
-      const { limit = '50' } = request.query as Record<string, string>;
+    const conversation = await prisma.conversation.findFirst({
+      where: {
+        ...await publicConversationWhere(credential, delegate, true),
+        zaloAccountId, externalThreadId: threadId, threadType,
+      },
+      select: { zaloAccount: { select: { archivedAt: true, status: true } } },
+    });
+    if (!conversation) return reply.status(404).send({ error: 'Conversation not found' });
 
-      const conv = await prisma.conversation.findFirst({ where: { id, orgId }, select: { id: true } });
-      if (!conv) return reply.status(404).send({ error: 'Conversation not found' });
-
-      const messages = await prisma.message.findMany({
-        where: { conversationId: id, isDeleted: false },
-        orderBy: { sentAt: 'desc' },
-        take: Math.min(parseInt(limit) || 50, 200),
-        select: {
-          id: true, senderType: true, senderName: true,
-          content: true, contentType: true, sentAt: true, attachments: true,
-        },
-      });
-
-      return { messages };
-    } catch (err) {
-      logger.error('[public-api] GET /conversations/:id/messages error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch messages' });
+    const block = nickSendBlockReason(conversation.zaloAccount);
+    if (block) {
+      return reply.status(block.code === 'NICK_ARCHIVED' ? 409 : 422).send({ error: block.message, code: block.code });
     }
-  });
-
-  // ── Appointments ──────────────────────────────────────────────────────────
-
-  app.get('/api/public/appointments', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const { from, to } = request.query as Record<string, string>;
-
-      const where: any = { orgId };
-      if (from || to) {
-        where.appointmentDate = {};
-        if (from) where.appointmentDate.gte = new Date(from);
-        if (to) where.appointmentDate.lte = new Date(to);
-      }
-
-      const appointments = await prisma.appointment.findMany({
-        where,
-        include: { contact: { select: { id: true, fullName: true, phone: true } } },
-        orderBy: { appointmentDate: 'asc' },
-        take: 100,
-      });
-
-      return { appointments };
-    } catch (err) {
-      logger.error('[public-api] GET /appointments error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch appointments' });
-    }
-  });
-
-  app.post('/api/public/appointments', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const body = request.body as Record<string, any>;
-
-      if (!body?.contactId || !body?.appointmentDate) {
-        return reply.status(400).send({ error: 'contactId and appointmentDate are required' });
-      }
-
-      const contact = await prisma.contact.findFirst({ where: { id: body.contactId, orgId }, select: { id: true } });
-      if (!contact) return reply.status(404).send({ error: 'Contact not found' });
-
-      const appointment = await prisma.appointment.create({
-        data: {
-          orgId,
-          contactId: body.contactId,
-          appointmentDate: new Date(body.appointmentDate),
-          appointmentTime: body.appointmentTime,
-          type: body.type,
-          notes: body.notes,
-        },
-      });
-
-      return reply.status(201).send(appointment);
-    } catch (err) {
-      logger.error('[public-api] POST /appointments error:', err);
-      return reply.status(500).send({ error: 'Failed to create appointment' });
-    }
-  });
-
-  // ── Messages send ─────────────────────────────────────────────────────────
-
-  app.post('/api/public/messages/send', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const orgId = (request as any).orgId as string;
-      const body = request.body as Record<string, any>;
-
-      if (!body?.zaloAccountId || !body?.threadId || !body?.content) {
-        return reply.status(400).send({ error: 'zaloAccountId, threadId, and content are required' });
-      }
-
-      // Verify account belongs to org
-      const account = await prisma.zaloAccount.findFirst({
-        where: { id: body.zaloAccountId, orgId },
-        select: { id: true, status: true, archivedAt: true },
-      });
-      if (!account) return reply.status(404).send({ error: 'Zalo account not found' });
-      // T7b (YC2 2026-06-20): nick ĐÃ XÓA (archivedAt) → 409, trước check kết nối.
-      if (account.archivedAt) {
-        return reply.status(409).send({ error: 'Nick này đã bị xóa — không gửi được. Kết nối lại nick để tiếp tục.', code: 'NICK_ARCHIVED' });
-      }
-      if (account.status !== 'connected') {
-        return reply.status(422).send({ error: 'Zalo account is not connected' });
-      }
-
-      // Dynamically import zaloPool to avoid circular deps
-      const { zaloPool } = await import('../zalo/zalo-pool.js');
-      const api = zaloPool.getApi(body.zaloAccountId);
-      if (!api) return reply.status(422).send({ error: 'Zalo account not active in pool' });
-
-      const threadType = body.threadType === 'group' ? 1 : 0;
-      await beforeExternalSend(orgId,body.zaloAccountId,body.threadId,null);
-      await api.sendMessage(body.content, body.threadId, threadType);
-
-      return { success: true };
-    } catch (err) {
-      logger.error('[public-api] POST /messages/send error:', err);
-      return reply.status(500).send({ error: 'Failed to send message' });
-    }
+    const { zaloPool } = await import('../zalo/zalo-pool.js');
+    const api = zaloPool.getApi(zaloAccountId);
+    if (!api) return reply.status(422).send({ error: 'Zalo account not active in pool' });
+    await beforeExternalSend(credential.orgId, zaloAccountId, threadId, delegate?.id ?? null);
+    await api.sendMessage(content, threadId, threadType === 'group' ? 1 : 0);
+    return { success: true };
   });
 }

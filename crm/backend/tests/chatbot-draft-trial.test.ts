@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import jwt from '@fastify/jwt';
 import { createChatbotDb } from './chatbot-db-fixture.js';
+import { signFixtureAccess } from './auth-session-fixture.js';
 
 const provider = vi.hoisted(() => ({
   messages: [] as Array<{ messages: unknown[]; tools: unknown[] }>,
@@ -31,10 +32,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
     skillRevisionIds: ['b-skill'], toolAllowlist: ['search_documents', 'add_contact_note'],
     permission: 'full', documentIds: selected, mcpToolIds: ['mcp:external/lookup'],
   };
-  function call(method: 'POST' | 'GET', path: string, payload?: object, actor = 'manager', orgId = org) {
+  async function call(method: 'POST' | 'GET', path: string, payload?: object, actor = 'manager', orgId = org) {
     return app.inject({
       method, url: '/api/v1/chatbot' + path, payload,
-      headers: { authorization: 'Bearer ' + app.jwt.sign({ id: actor, orgId, role: 'owner', typ: 'access' }) },
+      headers: { authorization: 'Bearer ' + await signFixtureAccess(app, db.pool, actor, orgId) },
     });
   }
   function enqueue(expectedRevision: number, idempotencyKey: string, actor = 'manager', orgId = org) {
@@ -48,7 +49,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
     vi.stubEnv('DATABASE_URL', db.url);
     vi.stubEnv('CHATBOT_ENABLED', 'true');
     vi.stubEnv('CHATBOT_MCP_CONNECTIONS_JSON', JSON.stringify([{
-      orgId: org, id: 'external', name: 'Fixture', url: 'https://tools.example.test/mcp', readOnlyTools: ['lookup'],
+      orgId: org, id: 'external', name: 'Fixture', url: 'https://tools.example.test/mcp', readOnlyTools: ['lookup'], readOnlyCredentials: true,
     }]));
     await db.pool.query(`INSERT INTO organizations(id,name,updated_at) VALUES('trial-org','Fixture',now()),('else-org','Else',now());
       INSERT INTO users(id,org_id,password_hash,full_name,role,updated_at)
@@ -205,9 +206,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
 
 
   it('round-trips duty policy settings with server-side confirmations and private nick filtering', async () => {
+    const token = await signFixtureAccess(app, db.pool, 'manager', org);
     const configure = (expectedRevision: number, config: object, confirmRisk?: true) => app.inject({
       method: 'PATCH', url: '/api/v1/chatbot/bots/duty',
-      headers: { authorization: 'Bearer ' + app.jwt.sign({ id: 'manager', orgId: org, role: 'owner', typ: 'access' }),
+      headers: { authorization: 'Bearer ' + token,
         'x-zalocrm-mcp-client': 'stdio' },
       payload: { expectedRevision, config, confirmRisk },
     });
@@ -241,7 +243,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('versioned assistant draft t
     await db.pool.query("UPDATE zalo_accounts SET privacy_mode='main' WHERE id='nick'");
     try {
       const headers = {
-        authorization: 'Bearer ' + app.jwt.sign({ id: 'manager', orgId: org, role: 'owner', typ: 'access' }),
+        authorization: 'Bearer ' + token,
         'x-zalocrm-mcp-client': 'stdio',
       };
       const listing = await app.inject({ method: 'GET', url: '/api/v1/chatbot/bots', headers });

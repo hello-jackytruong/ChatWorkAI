@@ -45,6 +45,16 @@
       "key": "API_KEY",
       "value": "",
       "type": "string"
+    },
+    {
+      "key": "API_CREDENTIAL_ID",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "API_CREDENTIAL_EXPIRY",
+      "value": "2027-06-01T00:00:00Z",
+      "type": "string"
     }
   ],
   "item": [
@@ -2723,41 +2733,6 @@
           }
         },
         {
-          "name": "POST /api/v1/admin/rbac/create-test-users",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{TOKEN}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{BASE_URL}}/api/v1/admin/rbac/create-test-users",
-              "host": [
-                "{{BASE_URL}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "admin",
-                "rbac",
-                "create-test-users"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          }
-        },
-        {
           "name": "POST /api/v1/admin/rbac/migrate-legacy-users",
           "request": {
             "method": "POST",
@@ -2783,7 +2758,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{}",
+              "raw": "{\"dryRun\":true}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3949,6 +3924,7 @@
         {
           "name": "GET /api/v1/settings/api-key",
           "request": {
+            "description": "Lists credential fingerprints and scopes and indicates whether a legacy setting exists. Grant: public_api.access.",
             "method": "GET",
             "header": [
               {
@@ -4024,11 +4000,17 @@
         {
           "name": "POST /api/v1/settings/api-key/generate",
           "request": {
+            "description": "Issues a scoped credential from a signed-in CRM session. Store the key returned once by this request. Grant: public_api.create.",
             "method": "POST",
             "header": [
               {
                 "key": "Authorization",
                 "value": "Bearer {{TOKEN}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
                 "type": "text"
               }
             ],
@@ -4047,12 +4029,50 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{}",
+              "raw": "{\n  \"name\": \"Reporting integration\",\n  \"scopes\": [\"contacts:read\"],\n  \"contactIds\": [\"{{CONTACT_ID}}\"],\n  \"expiresAt\": \"{{API_CREDENTIAL_EXPIRY}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/settings/api-key/:id/rotate",
+          "request": {
+            "method": "POST",
+            "description": "Issues a replacement key and immediately invalidates the previous one. Grant: public_api.edit.",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{TOKEN}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BASE_URL}}/api/v1/settings/api-key/{{API_CREDENTIAL_ID}}/rotate",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "v1", "settings", "api-key", "{{API_CREDENTIAL_ID}}", "rotate"]
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/v1/settings/api-key/:id",
+          "request": {
+            "method": "DELETE",
+            "description": "Revokes a single credential. Grant: public_api.delete.",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{TOKEN}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BASE_URL}}/api/v1/settings/api-key/{{API_CREDENTIAL_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "v1", "settings", "api-key", "{{API_CREDENTIAL_ID}}"]
             }
           }
         },

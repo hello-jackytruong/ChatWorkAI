@@ -10,7 +10,7 @@ const { db, grant, visible, redact, storage, getApi, nickAccess, nickScope } = v
     note: { findFirst: vi.fn(), delete: vi.fn() },
     activityLog: { findMany: vi.fn() },
     contactEngagementDaily: { findMany: vi.fn() },
-    message: { findFirst: vi.fn() },
+    message: { findFirst: vi.fn(), findMany: vi.fn() },
     mediaAsset: { findFirst: vi.fn(), findMany: vi.fn() },
     friend: { findFirst: vi.fn(), count: vi.fn() },
     zaloAccount: { findFirst: vi.fn(), findMany: vi.fn() },
@@ -29,10 +29,12 @@ vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   },
 }));
 vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: grant }));
-vi.mock('../src/modules/contacts/contact-scope.js', () => ({
+vi.mock('../src/modules/contacts/contact-scope.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/contacts/contact-scope.js')>(),
   assertContactVisible: visible, assertContactEditable: vi.fn(), getContactScope: vi.fn(async () => ({ accessibleContactIds: [] })),
 }));
-vi.mock('../src/modules/privacy/redact.js', () => ({
+vi.mock('../src/modules/privacy/redact.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/privacy/redact.js')>(),
   buildPrivacyContext: vi.fn(async () => ({ privacyUnlocked: false })), buildOffendingContactIds: redact,
   PRIVACY_BLUR_TOKEN: 'masked',
 }));
@@ -44,7 +46,9 @@ vi.mock('../src/modules/zalo/zalo-scope.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/modules/zalo/zalo-scope.js')>(), getZaloScope: nickScope,
 }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: { getApi, getInstance: getApi } }));
-vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({ checkZaloAccess: nickAccess }));
+vi.mock('../src/modules/zalo/zalo-access-middleware.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/zalo/zalo-access-middleware.js')>(), checkZaloAccess: nickAccess,
+}));
 import { registerEngagementRoutes } from '../src/modules/engagement/engagement-routes.js';
 import { folderRoutes } from '../src/modules/chat/folder-routes.js';
 import { presetRoutes } from '../src/modules/chat/preset-routes.js';
@@ -102,8 +106,12 @@ it('does not look up notes, appointments or conversation links on unseen custome
   expect(db.conversation.findFirst).not.toHaveBeenCalled();
   expect((await app.inject('/api/v1/contacts/contact/appointments')).statusCode).toBe(404);
   expect(db.appointment.findMany).not.toHaveBeenCalled();
+  db.appointment.findFirst.mockResolvedValueOnce(null);
   expect((await app.inject({ method: 'DELETE', url: '/api/v1/appointments/appointment' })).statusCode).toBe(404);
   expect(db.appointment.delete).not.toHaveBeenCalled();
+  expect(db.appointment.findFirst.mock.lastCall?.[0].where.contact).toMatchObject({
+    orgId: 'org', contactAccess: { some: { userId: 'member' } },
+  });
 });
 
 it('authorizes assets by tenant and owner or public visibility before resolving bytes', async () => {
@@ -129,9 +137,15 @@ it('authorizes assets by tenant and owner or public visibility before resolving 
 
 it('checks conversation nick permissions before an album send can resolve SDK or storage', async () => {
   db.mediaAsset.findMany.mockResolvedValue([{ id: 'asset', blobs: [] }]);
-  db.conversation.findFirst.mockResolvedValueOnce({ id: 'conv', zaloAccountId: 'other', zaloAccount: { archivedAt: null } });
+  db.conversation.findFirst.mockResolvedValueOnce(null);
   const res = await app.inject({ method: 'POST', url: '/api/v1/media/album/send', payload: { assetIds: ['asset'], conversationId: 'conv' } });
-  expect(res.statusCode).toBe(403);
+  expect(res.statusCode).toBe(404);
+  expect(db.conversation.findFirst.mock.lastCall?.[0].where.zaloAccount).toMatchObject({
+    orgId: 'org', OR: [{ ownerUserId: 'member' }, {
+      access: { some: { userId: 'member', permission: { in: ['chat', 'admin'] } } },
+    }],
+  });
+  expect(db.mediaAsset.findMany).not.toHaveBeenCalled();
   expect(getApi).not.toHaveBeenCalled();
   expect(storage).not.toHaveBeenCalled();
 });
@@ -192,23 +206,36 @@ it('keeps engagement scoped by contact and organization and fills the requested 
   expect(db.contactEngagementDaily.findMany.mock.lastCall?.[0].where).toMatchObject({ orgId: 'org', contactId: 'contact' });
 });
 
-it('reports each save-from-chat result and blocks an unauthorized nick before reading storage', async () => {
-  db.message.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
-    content: JSON.stringify({ href: 'https://photo.zdn.vn/example.png' }),
-    contentType: 'image',
-    conversation: { zaloAccountId: 'other-nick', zaloAccount: { id: 'other-nick', privacyMode: 'normal' } },
-  });
+it('rejects a save-from-chat batch containing an inaccessible message before reading storage', async () => {
+  db.message.findMany.mockResolvedValueOnce([{ id: 'allowed' }]);
   const res = await app.inject({
     method: 'POST', url: '/api/v1/media/save-from-chat-batch',
-    payload: { messageIds: ['missing', 'private', 'private'], visibility: 'private' },
+    payload: { messageIds: ['allowed', 'private', 'private'], visibility: 'private' },
+  });
+  expect(res.statusCode).toBe(404);
+  expect(db.message.findMany.mock.lastCall?.[0].where).toMatchObject({
+    id: { in: ['allowed', 'private'] },
+    conversation: { orgId: 'org', zaloAccount: { orgId: 'org' } },
+  });
+  expect(storage).not.toHaveBeenCalled();
+});
+
+it('keeps per-item results for authorized entries in the save-from-chat batch', async () => {
+  db.message.findMany.mockResolvedValueOnce([{
+    id: 'ordinary', contentType: 'text', conversation: { zaloAccount: { id: 'my-nick', privacyMode: 'sub' } },
+  }]);
+  const res = await app.inject({
+    method: 'POST', url: '/api/v1/media/save-from-chat-batch',
+    payload: { messageIds: ['ordinary', 'ordinary'], visibility: 'private' },
   });
   expect(res.statusCode).toBe(200);
-  expect(res.json().results.map((item: { status: string }) => item.status)).toEqual(['error', 'blocked']);
+  expect(res.json().results).toEqual([{ messageId: 'ordinary', status: 'skipped', reason: expect.any(String) }]);
   expect(storage).not.toHaveBeenCalled();
 });
 
 it('resolves per-nick Zalo UIDs from Friend records and hides links through inaccessible nicks', async () => {
   visible.mockResolvedValue(true);
+  db.zaloAccount.findFirst.mockResolvedValueOnce({ id: 'my-nick' }).mockResolvedValueOnce(null);
   db.conversation.findFirst.mockResolvedValue({ id: 'visible-conversation' });
   const allowed = await app.inject('/api/v1/contacts/by-zalo-uid/same-uid?accountId=my-nick');
   expect(allowed.statusCode).toBe(200);
@@ -226,7 +253,10 @@ it('resolves per-nick Zalo UIDs from Friend records and hides links through inac
 it('continues past one activity when several records share its timestamp', async () => {
   visible.mockResolvedValue(true);
   const date = new Date('2026-11-01T00:00:00Z');
-  db.activityLog.findMany.mockResolvedValue([{ id: 'b', createdAt: date }, { id: 'a', createdAt: date }]);
+  db.activityLog.findMany.mockResolvedValue([
+    { id: 'b', createdAt: date, action: 'contact_update', details: {} },
+    { id: 'a', createdAt: date, action: 'contact_update', details: {} },
+  ]);
   const first = await app.inject('/api/v1/customers/contact/activity-log?limit=1');
   expect(first.json()).toMatchObject({ items: [{ id: 'b' }], nextCursor: date.toISOString(), nextCursorId: 'b' });
   await app.inject('/api/v1/customers/contact/activity-log?limit=1&cursor=' + encodeURIComponent(date.toISOString()) + '&cursorId=b');
@@ -236,7 +266,9 @@ it('continues past one activity when several records share its timestamp', async
 });
 
 it('uses only the explicitly requested authorized nick to look up sticker metadata', async () => {
-  db.zaloAccount.findFirst.mockResolvedValue({ id: 'my-nick', orgId: 'org', ownerUserId: 'member' });
+  db.zaloAccount.findFirst
+    .mockResolvedValueOnce({ id: 'my-nick' }).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ id: 'my-nick' }).mockResolvedValueOnce({ privacyMode: 'sub', ownerUserId: 'member' });
   const getStickersDetail = vi.fn(async () => [{
     id: 123, cateId: 4, type: 7, stickerUrl: 'https://photo.zdn.vn/sticker.png',
     stickerSpriteUrl: 'https://photo.zdn.vn/sprite.png', totalFrames: 3, duration: 100,
@@ -245,7 +277,6 @@ it('uses only the explicitly requested authorized nick to look up sticker metada
   expect((await app.inject('/api/v1/zalo-accounts/my-nick/stickers/123')).statusCode).toBe(403);
   expect(getApi).not.toHaveBeenCalled();
 
-  nickAccess.mockResolvedValue('ok');
   const result = await app.inject('/api/v1/zalo-accounts/my-nick/stickers/123');
   expect(result.statusCode).toBe(200);
   expect(getApi).toHaveBeenCalledWith('my-nick');

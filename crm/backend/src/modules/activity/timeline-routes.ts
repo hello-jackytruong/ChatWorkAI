@@ -22,6 +22,8 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { assertContactVisible } from '../contacts/contact-scope.js';
+import { readableReportAccountIds } from '../analytics/report-access.js';
+import { reportPeriod } from '../analytics/report-period.js';
 
 const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const maxInlineBytes = 512 * 1024;
@@ -31,6 +33,52 @@ async function canReadActivity(request: FastifyRequest, contactId: string) {
   if (!(await assertContactVisible({ userId: id, orgId, legacyRole: role, contactId }))) return 404;
   const privacyCtx = await buildPrivacyContext(request);
   return (await buildOffendingContactIds([contactId], privacyCtx)).has(contactId) ? 403 : 200;
+}
+
+function detailsObject(details: Prisma.JsonValue): Prisma.JsonObject {
+  return details && typeof details === 'object' && !Array.isArray(details) ? details : {};
+}
+
+async function protectActivityDetails<T extends { action: string; details: Prisma.JsonValue }>(
+  request: FastifyRequest, contactId: string, rows: T[],
+): Promise<T[]> {
+  const refs = rows.map(row => {
+    const details = detailsObject(row.details);
+    const message = typeof details.messageId === 'string' ? details.messageId : null;
+    const friend = typeof details.friendId === 'string' ? details.friendId : null;
+    const nicks = [details.accountId, details.zaloAccountId, details.nickId].filter((id): id is string => typeof id === 'string');
+    const linked = !!message || !!friend || nicks.length > 0 || 'preview' in details || 'contentPreview' in details
+      || row.action === 'first_inbound' || row.action === 'first_outbound'
+      || row.action.startsWith('friend_') || row.action.endsWith('_zalo');
+    return { message, friend, nicks, linked };
+  });
+  if (!refs.some(ref => ref.linked)) return rows;
+
+  const { orgId } = request.user!;
+  const accountIds = await readableReportAccountIds(request);
+  const messages = refs.flatMap(ref => ref.message ?? []);
+  const friends = refs.flatMap(ref => ref.friend ?? []);
+  const [visibleMessages, visibleFriends] = await Promise.all([
+    messages.length ? prisma.message.findMany({
+      where: { id: { in: messages }, conversation: { orgId, contactId, zaloAccountId: { in: accountIds } } },
+      select: { id: true },
+    }) : [],
+    friends.length ? prisma.friend.findMany({
+      where: { id: { in: friends }, orgId, contactId, zaloAccountId: { in: accountIds } },
+      select: { id: true },
+    }) : [],
+  ]);
+  const readableMessages = new Set(visibleMessages.map(row => row.id));
+  const readableFriends = new Set(visibleFriends.map(row => row.id));
+  const readableNicks = new Set(accountIds);
+  return rows.map((row, index) => {
+    const { message, friend, nicks, linked } = refs[index];
+    const verified = (!!message || !!friend || nicks.length > 0)
+      && (!message || readableMessages.has(message))
+      && (!friend || readableFriends.has(friend))
+      && nicks.every(nick => readableNicks.has(nick));
+    return linked && !verified ? { ...row, details: {} } : row;
+  });
 }
 
 type TimelineSource = 'note' | 'activity';
@@ -122,6 +170,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
                   select: { emoji: true, userId: true, user: { select: { fullName: true } } },
                 },
                 replies: {
+                  where: { orgId: user.orgId, contactId },
                   include: { author: { select: { id: true, fullName: true } } },
                   orderBy: { createdAt: 'asc' },
                 },
@@ -151,10 +200,10 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
           : Promise.resolve([]),
       ]);
 
-      // Merge sort DESC by createdAt
+      const safeActivities = await protectActivityDetails(request, contactId, activities);
       const merged: TimelineItem[] = [
         ...notes.map(n => ({ type: 'note' as const, createdAt: n.createdAt, data: n })),
-        ...activities.map(a => ({ type: 'activity' as const, createdAt: a.createdAt, data: a })),
+        ...safeActivities.map(a => ({ type: 'activity' as const, createdAt: a.createdAt, data: a })),
       ].sort(compareTimeline);
       const last = merged.length > limit ? merged[limit - 1] : undefined;
       return {
@@ -226,12 +275,6 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       if (actorUserIds.length) actorConditions.push({ userId: { in: actorUserIds } });
       if (actorTypes.size) actorConditions.push({ actorType: { in: [...actorTypes] } });
       if (actorConditions.length) conditions.push({ OR: actorConditions });
-      if (search) {
-        conditions.push({ OR: [
-          { action: { contains: search, mode: 'insensitive' } },
-          { details: { string_contains: search } },
-        ] });
-      }
       if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(request.query.to ?? '')) toDate.setUTCHours(23, 59, 59, 999);
       const gte = fromDate && !Number.isNaN(+fromDate) ? fromDate : undefined;
       const lte = toDate && !Number.isNaN(+toDate) ? toDate : undefined;
@@ -250,8 +293,13 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       });
 
       const last = activities.length > limit ? activities[limit - 1] : undefined;
+      const safeActivities = await protectActivityDetails(request, contactId, activities.slice(0, limit));
+      const needle = search.toLowerCase();
+      const items = needle ? safeActivities.filter(activity =>
+        activity.action.toLowerCase().includes(needle) || JSON.stringify(activity.details).toLowerCase().includes(needle)
+      ) : safeActivities;
       return {
-        items: activities.slice(0, limit),
+        items,
         nextCursor: last?.createdAt.toISOString() ?? null,
         nextCursorId: last?.id ?? null,
       };
@@ -289,12 +337,11 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
 
       const fromDate = from ? new Date(from) : null;
       const toDate = to ? new Date(to) : null;
-      if (format === 'base64' && (!fromDate || !toDate || !/^\d{4}-\d{2}-\d{2}$/.test(from ?? '')
-          || !/^\d{4}-\d{2}-\d{2}$/.test(to ?? '') || !Number.isFinite(fromDate.getTime())
-          || !Number.isFinite(toDate.getTime()) || toDate < fromDate || +toDate - +fromDate >= 366 * 86_400_000)) {
+      const period = format === 'base64' ? reportPeriod({ from, to }, false) : undefined;
+      if (format === 'base64' && !period) {
         return reply.status(400).send({ error: 'Use an inclusive UTC date range of at most 366 days' });
       }
-      if (format === 'base64') toDate!.setUTCHours(23, 59, 59, 999);
+      if (!period && toDate && /^\d{4}-\d{2}-\d{2}$/.test(to ?? '')) toDate.setUTCHours(23, 59, 59, 999);
       const categoriesArr = categories ? categories.split(',').map(s => s.trim()).filter(Boolean) : null;
 
       const where: Record<string, unknown> = {
@@ -306,7 +353,8 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const dateConditions: Record<string, Date> = {};
       if (fromDate && !Number.isNaN(fromDate.getTime())) dateConditions.gte = fromDate;
       if (toDate && !Number.isNaN(toDate.getTime())) dateConditions.lte = toDate;
-      if (Object.keys(dateConditions).length) where.createdAt = dateConditions;
+      if (period) where.createdAt = { gte: period.start, lt: period.end };
+      else if (Object.keys(dateConditions).length) where.createdAt = dateConditions;
 
       // Cap export 10K rows to prevent runaway
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -325,7 +373,8 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
         instruction: 'Open the contact in authenticated CRM and export its activity log.',
       };
       if (format === 'base64' && rows.length > maxRows) return handoff;
-      const values = rows.map(r => {
+      const safeRows = await protectActivityDetails(request, customerId, rows);
+      const values = safeRows.map(r => {
         const actorName = r.actorType === 'user'
           ? (r.user?.fullName || r.user?.email || '—')
           : r.actorType === 'bot' ? (r.botName || 'Bot')

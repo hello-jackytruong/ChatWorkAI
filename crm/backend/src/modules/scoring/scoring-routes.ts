@@ -20,11 +20,12 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { canEditFriendRecord } from '../contacts/contact-route-access.js';
-import { getContactScope } from '../contacts/contact-scope.js';
-import { getZaloScope } from '../zalo/zalo-scope.js';
-import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
-import { requireAnyGrant, requireGrant } from '../rbac/rbac-middleware.js';
+import { assertContactVisible, getContactScope } from '../contacts/contact-scope.js';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
+import { buildPrivacyContext } from '../privacy/redact.js';
+import { visibleZaloContentWhere } from '../zalo/zalo-access-middleware.js';
+import { checkAccess } from '../zalo/zalo-route-helpers.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { logActivity } from '../activity/activity-logger.js';
@@ -37,6 +38,26 @@ import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
 import { formatMessage } from '../../shared/text-formatter.js';
 import { renderMessageTemplate } from '../../shared/templating/template-renderer.js';
 import { randomUUID } from 'node:crypto';
+
+async function scopedFriendWhere(request: FastifyRequest) {
+  const user = request.user;
+  const privacy = await buildPrivacyContext(request);
+  return {
+    orgId: user.orgId,
+    zaloAccount: { orgId: user.orgId, archivedAt: null, ...visibleZaloContentWhere(user.id, privacy.privacyUnlocked) },
+  };
+}
+
+async function requireWritableFriend(request: FastifyRequest, reply: FastifyReply, id: string) {
+  const friend = await prisma.friend.findFirst({
+    where: { id, orgId: request.user.orgId }, select: { zaloAccountId: true },
+  });
+  if (!friend) {
+    reply.code(404).send({ error: 'friend_not_found' });
+    return false;
+  }
+  return checkAccess(request, reply, friend.zaloAccountId, 'chat');
+}
 
 export async function scoringRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -198,7 +219,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   // ──── Stage Transitions + Stuck Thresholds + NBA (read-only for now) ──
 
-  app.get('/api/v1/scoring/stage-transitions', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
+  app.get('/api/v1/scoring/stage-transitions', { preHandler: requireGrant('engagement_score', 'access') }, async (request, reply) => {
     const user = request.user!;
     const rules = await prisma.stageTransitionRule.findMany({
       where: { orgId: user.orgId },
@@ -207,7 +228,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     return rules;
   });
 
-  app.get('/api/v1/scoring/stuck-thresholds', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
+  app.get('/api/v1/scoring/stuck-thresholds', { preHandler: requireGrant('engagement_score', 'access') }, async (request, reply) => {
     const user = request.user!;
     const t = await prisma.stuckThreshold.findMany({
       where: { orgId: user.orgId },
@@ -216,7 +237,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     return t;
   });
 
-  app.get('/api/v1/scoring/nba-templates', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
+  app.get('/api/v1/scoring/nba-templates', { preHandler: requireGrant('engagement_score', 'access') }, async (request, reply) => {
     const user = request.user!;
     const tpl = await prisma.nbaTemplate.findMany({
       where: { orgId: user.orgId },
@@ -245,16 +266,14 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   app.get<{ Params: { id: string } }>(
     '/api/v1/friends/:id/score-breakdown',
-    { preHandler: requireAnyGrant(['contact', 'access'], ['friend', 'access']) },
+    { preHandler: requireGrant('engagement_score', 'access') },
     async (request, reply) => {
-      const user = request.user!;
-      const friend = await prisma.friend.findUnique({
-        where: { id: request.params.id, orgId: user.orgId },
+      const friend = await prisma.friend.findFirst({
+        where: { id: request.params.id, ...await scopedFriendWhere(request) },
         select: {
           id: true,
           orgId: true,
           zaloAccountId: true,
-          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
           leadScore: true,
           scoreBreakdown: true,
           scoreUpdatedAt: true,
@@ -268,24 +287,17 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
               fullName: true,
               crmName: true,
               leadScore: true,
-              aggregateBreakdown: true,
             },
           },
         },
       });
       if (!friend) return reply.status(404).send({ error: 'friend_not_found' });
-      const scope = await getZaloScope(user.id, user.orgId, user.role);
-      if (!scope.isOrgAdmin && !scope.displayableIds.includes(friend.zaloAccountId)) {
-        return reply.status(404).send({ error: 'friend_not_found' });
+
+      const { id: userId, orgId, role: legacyRole } = request.user;
+      if (friend.contact && !await assertContactVisible({ userId, orgId, legacyRole, contactId: friend.contact.id })) {
+        return { ...friend, contact: null };
       }
-      const { zaloAccount, ...result } = friend;
-      if (!canSeeConversationContent({ zaloAccount }, await buildPrivacyContext(request))) {
-        return { ...result, scoreBreakdown: null, contact: result.contact ? {
-          id: result.contact.id, fullName: result.contact.fullName, crmName: result.contact.crmName,
-          leadScore: result.contact.leadScore,
-        } : null, redacted: true };
-      }
-      return result;
+      return friend;
     }
   );
 
@@ -293,7 +305,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/v1/friends/:id/promote',
-    { preHandler: requireAnyGrant(['contact', 'edit'], ['friend', 'edit']) },
+    { preHandler: requireGrant('friend', 'edit') },
     async (request, reply) => {
       const user = request.user!;
       const body = request.body as { statusId: string; reason?: string };
@@ -302,12 +314,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'statusId_required' });
       }
 
-      const friend = await prisma.friend.findFirst({
-        where: { id: request.params.id, orgId: user.orgId }, select: { zaloAccountId: true },
-      });
-      if (!friend || !(await canEditFriendRecord(user, friend.zaloAccountId))) {
-        return reply.status(404).send({ error: 'friend_not_found' });
-      }
+      if (!await requireWritableFriend(request, reply, request.params.id)) return;
       const result = await manualPromote(
         user.orgId,
         user.id,
@@ -327,16 +334,9 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/v1/friends/:id/evaluate-promote',
+    { preHandler: [requireGrant('settings', 'edit'), requireGrant('friend', 'edit')] },
     async (request, reply) => {
-      const user = request.user!;
-      if (!['owner', 'admin'].includes(user.role)) return reply.status(403).send({ error: 'forbidden' });
-      const friend = await prisma.friend.findFirst({
-        where: { id: request.params.id, orgId: user.orgId },
-        select: { zaloAccountId: true },
-      });
-      if (!friend || !(await canEditFriendRecord(user, friend.zaloAccountId))) {
-        return reply.status(404).send({ error: 'friend_not_found' });
-      }
+      if (!await requireWritableFriend(request, reply, request.params.id)) return;
       const result = await evaluateAndPromote(request.params.id);
       return result;
     }
@@ -357,7 +357,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
    *     ]
    *   }
    */
-  app.get('/api/v1/leads/stuck', { preHandler: requireGrant('contact', 'access') }, async (request, reply) => {
+  app.get('/api/v1/leads/stuck', { preHandler: requireGrant('engagement_score', 'access') }, async (request, reply) => {
     const user = request.user!;
     try {
       const thresholds = await prisma.stuckThreshold.findMany({
@@ -365,15 +365,12 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
         orderBy: { stage: 'asc' },
       });
 
-      const [contacts, nicks] = await Promise.all([
-        getContactScope(user.id, user.orgId, user.role), getZaloScope(user.id, user.orgId, user.role),
-      ]);
+      const contacts = await getContactScope(user.id, user.orgId, user.role);
       const stuckFriends = await prisma.friend.findMany({
         where: {
-          orgId: user.orgId,
+          ...await scopedFriendWhere(request),
           stuckSince: { not: null },
           ...(contacts.accessibleContactIds !== null ? { contactId: { in: contacts.accessibleContactIds } } : {}),
-          ...(!nicks.isOrgAdmin ? { zaloAccountId: { in: nicks.accessibleIds } } : {}),
         },
         select: {
           id: true,
@@ -521,6 +518,8 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     const { friendId, templateKey, overrideContent } = request.body;
     if (!friendId) return reply.status(400).send({ error: 'friendId required' });
 
+    if (!await requireWritableFriend(request, reply, friendId)) return;
+
     try {
       const friend = await prisma.friend.findFirst({
         where: { id: friendId, orgId: user.orgId },
@@ -531,9 +530,12 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!friend) return reply.status(404).send({ error: 'friend_not_found' });
 
-      if (!(await canEditFriendRecord(user, friend.zaloAccountId))) {
+      if (!(await canEditFriendRecord(request, friend.zaloAccountId))) {
         return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
       }
+      if (friend.contact && !await assertContactVisible({
+        userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId: friend.contact.id,
+      })) return reply.code(404).send({ error: 'contact_not_found' });
 
       const conv = await prisma.conversation.findFirst({
         where: {

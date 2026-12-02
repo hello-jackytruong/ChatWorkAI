@@ -8,16 +8,17 @@
  * webhook ...) đều có canonical phone, dedup chính xác cross-format. KHÔNG cần
  * 16 call sites tự nhớ set phoneNormalized.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { normalizePhone } from '../utils/phone.js';
 import { checkTenantGuard } from '../tenant/tenant-guard.js';
-import { getTenantContext, runWithRlsApplied } from '../tenant/tenant-context.js';
+import { getTenantContext, requireTenantContext, type TenantContext } from '../tenant/tenant-context.js';
 import { config } from '../../config/index.js';
 
 // $extends() returns a structurally-different type — alias to host extended client.
-type ExtendedPrisma = ReturnType<typeof createPrismaClient>;
-const globalForPrisma = globalThis as unknown as { prisma: ExtendedPrisma };
+type DatabaseClients = ReturnType<typeof createPrismaClients>;
+const globalForPrisma = globalThis as unknown as { zcrmDatabaseClients?: DatabaseClients };
 const prismaNullValues = new Set<unknown>([Prisma.JsonNull, Prisma.DbNull, Prisma.AnyNull]);
 
 function deriveContactPhoneNormalized<T extends Record<string, unknown>>(data: T): T {
@@ -54,7 +55,7 @@ function stripNullBytes<T>(value: T, depth = 0): T {
   return out as T;
 }
 
-function createPrismaClient() {
+function createPrismaClients() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error('DATABASE_URL environment variable is not set');
@@ -70,7 +71,7 @@ function createPrismaClient() {
         : ['error'],
   });
 
-  return base.$extends({
+  const transactions = base.$extends({
     // Lưới chặn NULL byte cho MỌI model + MỌI thao tác ghi. Chạy trước extension khác.
     name: 'strip-null-bytes',
     query: {
@@ -115,80 +116,84 @@ function createPrismaClient() {
     // Biên giới CHÍNH là Postgres RLS (migration riêng).
     name: 'tenant-guard',
     query: {
-      $allModels: {
-        async $allOperations({ model, operation, args, query }) {
-          checkTenantGuard(model, operation);
-          return query(args);
-        },
-      },
-    },
-  }).$extends({
-    // Phase 1a RLS connection-binding 2026-06-09 (Giai đoạn 0).
-    // Gắn `app.current_org` (hoặc `app.bypass_rls`) vào connection để Postgres RLS đọc
-    // được tenant. Gated bởi config.rlsSetConfig — mặc định OFF → return query thẳng,
-    // ZERO overhead/đổi hành vi. Khi ON: wrap mỗi op auto-commit trong $transaction
-    // dạng MẢNG [setConfig, query] → cả 2 chạy CÙNG 1 connection/transaction (SET LOCAL
-    // mới có hiệu lực). Bỏ qua khi đã ở trong tenantTransaction (rlsConfigApplied) để
-    // tránh LỒNG transaction. Query ngoài mọi context (ctx undefined) → không set →
-    // RLS sẽ chặn (fail-safe; warn-mode/tenant-guard bắt các chỗ này trước).
-    name: 'tenant-rls-setconfig',
-    query: {
-      $allModels: {
-        async $allOperations({ args, query }): Promise<unknown> {
-          if (!config.rlsSetConfig) return query(args);
-          const ctx = getTenantContext();
-          if (!ctx || ctx.rlsConfigApplied) return query(args);
-          // Dùng `base` (PrismaClient cụ thể, chưa $extends) cho raw + transaction để
-          // tránh vòng lặp type khi tham chiếu client đã-extend trong chính định nghĩa nó.
-          const setStmt =
-            ctx.bypassTenantGuard || ctx.orgId === '*'
-              ? base.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`
-              : base.$executeRaw`SELECT set_config('app.current_org', ${ctx.orgId}, true)`;
-          const [, result] = await base.$transaction([setStmt, query(args)]);
-          return result;
-        },
+      async $allOperations({ model, operation, args, query }) {
+        checkTenantGuard(model, operation);
+        assertTransactionScope(getTenantContext());
+        return query(args);
       },
     },
   });
+
+  const application = transactions.$extends({
+    name: 'tenant-binding',
+    query: {
+      async $allOperations({ args, query }): Promise<unknown> {
+        if (!config.rlsSetConfig) return query(args);
+        const context = getTenantContext();
+        if (!context) return query(args);
+
+        // Keep the settings and operation on the same checked-out connection.
+        const [, result] = await base.$transaction([bindTenant(base, context), query(args)]);
+        return result;
+      },
+    },
+  });
+
+  return { application, transactions, health: () => base.$queryRaw`SELECT 1` };
 }
 
-/**
- * tenantTransaction — interactive transaction CÓ gắn tenant cho RLS (Giai đoạn 0).
- *
- * Thay cho `prisma.$transaction(async (tx) => ...)` ở MỌI call-site org-scoped: set
- * `app.current_org`/`app.bypass_rls` MỘT LẦN trên connection của tx (SET LOCAL), rồi
- * chạy callback với `tx`. Đánh dấu rlsConfigApplied=true để op bên trong KHÔNG bị
- * RLS-setconfig extension wrap lồng transaction.
- *
- * Khi config.rlsSetConfig=OFF → hành xử y hệt prisma.$transaction (không set gì).
- */
-export function tenantTransaction<T>(
+function bindTenant(db: Pick<PrismaClient, '$executeRaw'>, context: TenantContext) {
+  const system = context.bypassTenantGuard === true;
+  return db.$executeRaw`
+    SELECT set_config('app.current_org', ${system ? '' : context.orgId}, true),
+           set_config('app.bypass_rls', ${system ? 'on' : 'off'}, true)
+  `;
+}
+
+const clients = globalForPrisma.zcrmDatabaseClients ?? createPrismaClients();
+if (process.env.NODE_ENV !== 'production') globalForPrisma.zcrmDatabaseClients = clients;
+export const prisma = clients.application;
+
+/** Fixed non-tenant database readiness probe. */
+export const checkDatabaseConnection = clients.health;
+
+// Use the client whose operations already run on the interactive transaction connection.
+type InteractiveTxFn = Extract<Parameters<typeof prisma.$transaction>[0], (...a: never[]) => unknown>;
+export type TxClient = Parameters<InteractiveTxFn>[0];
+
+const activeTransactions = new AsyncLocalStorage<{ tx: TxClient; context: TenantContext | undefined; active: boolean }>();
+
+function assertTransactionScope(context: TenantContext | undefined) {
+  const existing = activeTransactions.getStore();
+  if (!existing?.active) return;
+  if (context?.orgId !== existing.context?.orgId || context?.bypassTenantGuard !== existing.context?.bypassTenantGuard) {
+    throw new Error('[tenant] Cannot change tenant context inside a transaction');
+  }
+  return existing;
+}
+
+/** Run a scoped interactive transaction. Nested helpers share the outer connection and scope. */
+export async function tenantTransaction<T>(
   fn: (tx: TxClient) => Promise<T>,
   opts?: { maxWait?: number; timeout?: number; isolationLevel?: unknown },
 ): Promise<T> {
-  const ctx = getTenantContext();
-  return (prisma.$transaction as any)(async (tx: TxClient) => {
-    if (config.rlsSetConfig && ctx) {
-      if (ctx.bypassTenantGuard || ctx.orgId === '*') {
-        await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
-      } else {
-        await tx.$executeRaw`SELECT set_config('app.current_org', ${ctx.orgId}, true)`;
-      }
+  const context = config.tenantGuardMode === 'enforce' ? requireTenantContext() : getTenantContext();
+  const existing = assertTransactionScope(context);
+  if (existing) {
+    if (opts) throw new Error('[tenant] Nested transaction options belong on the outer transaction');
+    return fn(existing.tx);
+  }
+
+  return (clients.transactions.$transaction as any)(async (tx: TxClient) => {
+    if (config.rlsSetConfig && context) await bindTenant(tx, context);
+    const transaction = { tx, context, active: true };
+    try {
+      return await activeTransactions.run(transaction, () => fn(tx));
+    } finally {
+      transaction.active = false;
     }
-    return runWithRlsApplied(() => fn(tx));
   }, opts);
 }
-
-// Transaction client trong callback $transaction của client ĐÃ-extend — giữ nguyên type
-// như `prisma.$transaction(async (tx) => ...)` để call-site không mất type của tx.x.*.
-// Extract overload dạng-callback rồi lấy param đầu (tx). Ở ngoài createPrismaClient nên
-// không gây vòng lặp type.
-type InteractiveTxFn = Extract<Parameters<typeof prisma.$transaction>[0], (...a: never[]) => unknown>;
-type TxClient = Parameters<InteractiveTxFn>[0];
-
-export const prisma = globalForPrisma.prisma || createPrismaClient();
-
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
 
 // (XÓA 2026-06-12) AutomationTask monkey-patch stub — model đã DROP (migration
 // 20260601182155_marketing_bullmq_rebuild), runtime giờ là BullMQ. Mọi caller
