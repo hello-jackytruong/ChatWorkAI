@@ -83,6 +83,10 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 | `STORAGE_DRIVER`, `S3_*` | Với R2, đặt `STORAGE_DRIVER=r2` và dùng bucket/key riêng của CRM. |
 | `MCP_OAUTH_*` | OAuth tự bật khi có khoá và client. Đặt `MCP_OAUTH_ENABLED=false` để tắt OAuth. [Thiết lập client OAuth](../mcp/README.md#https-và-oauth-nội-bộ) |
 | `MCP_PAT_ENABLED` | Token MCP bật mặc định. Để tắt hoàn toàn HTTP MCP, đặt biến này và `MCP_OAUTH_ENABLED` thành `false`. [Thiết lập token MCP](../mcp/README.md#token-mcp-cho-codex-và-workflow) |
+| `MCP_PAT_INBOX_ENABLED` | Nhóm token MCP mở rộng cho Inbox, nhãn, báo cáo và sức khỏe nick bật mặc định. Đặt `false` để tắt riêng nhóm mở rộng. |
+| `MCP_PAT_ASSISTANT_ENABLED` | Nhóm token cho Trợ lý, AI nội bộ, chatbot, tài liệu, lịch sử và replay bật mặc định. Đặt `false` để dừng các nhóm này. |
+| `MCP_PAT_ORGANIZATION_ENABLED` | Nhóm token cho quản trị tổ chức, CRM, Inbox và kho phương tiện bật mặc định. Đặt `false` để dừng các nhóm này. |
+| `MCP_PAT_ZALO_ENABLED` | Nhóm token cho nick, nhóm Zalo và Marketing bật mặc định. Đặt `false` để dừng các nhóm này. |
 | `ZALO_LABEL_SYNC_ENABLED`, `ZALO_PRESENCE_SYNC_ENABLED`, `ZALO_FRIEND_SYNC_ENABLED` | Mặc định bật. Đặt từng biến thành `false` để tắt tác vụ đồng bộ nền tương ứng. |
 
 ### Mỗi lần merge hoặc push vào crm
