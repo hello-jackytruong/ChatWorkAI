@@ -73,9 +73,10 @@ export async function loadBot(db: Db, org: string, id: string, lock = false, for
   const { resources, ...row } = bot;
   return { ...row, config: assistantPolicy(parseConfig(bot.config), resources) };
 }
-export async function listBots(db: Db, org: string, accountIds: string[]) {
+export async function listBots(db: Db, org: string, accountIds: string[], requireBinding = false) {
   if (!accountIds.length) return [];
   const rows = await db.$queryRaw<Bot[]>`${botSelect()} WHERE b.org_id=${org} AND NOT b.archived
+    ${requireBinding ? Prisma.sql`AND EXISTS(SELECT 1 FROM chatbot_bindings bound WHERE bound.org_id=b.org_id AND bound.bot_id=b.id)` : Prisma.empty}
     AND NOT EXISTS(SELECT 1 FROM chatbot_bindings excluded WHERE excluded.org_id=b.org_id AND excluded.bot_id=b.id
       AND excluded.account_id NOT IN (${Prisma.join(accountIds)})) ORDER BY b.updated_at DESC,b.id`;
   return rows.map((bot) => ({ ...bot, config: parseConfig(bot.config) }));

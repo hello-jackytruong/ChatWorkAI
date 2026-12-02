@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createClient, createToolAttempt, CrmAuthorizationDenied, mcpScopes, mcpToolAttempt, toolAuditResult,
@@ -39,7 +39,7 @@ type Options = {
   resource: string;
   issuer?: string;
   crmUrl: string;
-  exchange: (token: string, operation?: Operation) => Promise<ExchangeResult | null>;
+  exchange: (token: string, operation?: Operation, preflight?: boolean) => Promise<ExchangeResult | null>;
   uploadRoot?: string;
   bridgeSecret: string;
   chatbotGrant?:(secret:string,auth:ExchangeResult)=>Promise<ChatbotGrant|null>;
@@ -132,13 +132,13 @@ function respond(res: ServerResponse, status: number, body: object, headers: Rec
   res.end(JSON.stringify(body));
 }
 
-async function privateUploadDirectory(root: string | undefined, userId: string | undefined) {
+export async function privateUploadDirectory(root: string | undefined, userId: string | undefined) {
   if (!root || !userId || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(userId)) return undefined;
   try {
     const parent = await realpath(root);
     const expected = join(parent, userId);
     const directory = await realpath(expected);
-    if (directory === expected && dirname(directory) === parent) return directory;
+    if (directory === expected && dirname(directory) === parent && (await stat(directory)).isDirectory()) return directory;
   } catch { /* No upload directory provisioned for this identity. */ }
   return undefined;
 }
@@ -207,15 +207,23 @@ export function createMcpHttpHandler(options: Options) {
     const restricted=auth.chatbot || header!==undefined;
     const grant=!auth.denied && restricted && auth.chatbot && typeof header==='string' ? await options.chatbotGrant?.(header,auth) : null;
     const audit = auditWriter(options, auth, grant?.assistantRunId);
+    const caller = auth;
+    function checkDelegation(delegated: ExchangeResult | null) {
+      if (!delegated || delegated.denied || delegated.userId !== caller.userId || delegated.orgId !== caller.orgId ||
+        (caller.actor === 'pat' && delegated.connectionId !== caller.connectionId) ||
+        caller.scopes.some((scope) => !delegated.scopes.includes(scope))) {
+        throw new CrmAuthorizationDenied('CRM authorization changed. Reconnect your ZaloCRM account.');
+      }
+    }
     const crm = createClient(options.crmUrl, async (operation, recordOperation) => {
       const delegated = await options.exchange(token, operation);
       recordOperation(delegated?.operation);
-      if (delegated?.denied || !delegated?.crmToken || delegated.userId !== auth.userId || delegated.orgId !== auth.orgId ||
-        auth.scopes.some((scope) => !delegated.scopes.includes(scope))) {
-        throw new CrmAuthorizationDenied('CRM authorization changed. Reconnect your ZaloCRM account.');
-      }
+      checkDelegation(delegated);
+      if (!delegated?.crmToken) throw new CrmAuthorizationDenied('CRM authorization changed. Reconnect your ZaloCRM account.');
       return { 'X-ZaloCRM-MCP-Credential': delegated.crmToken, 'X-ZaloCRM-MCP-Bridge': options.bridgeSecret };
-    });
+    }, undefined, auth.actor === 'pat' ? async (operation: Operation) => {
+      checkDelegation(await options.exchange(token, operation, true));
+    } : undefined);
     const toolScopes = new Map<string, McpScope>();
     const scopes = new Set(auth.scopes);
     const server = grant ? chatbotServer(grant,crm) : createMcpServer(crm, {

@@ -12,10 +12,12 @@ import Fastify, { FastifyInstance } from 'fastify';
 
 // Auth middleware mock — flip behaviour per test via `authShouldPass`.
 let authShouldPass = true;
+let patScope: string[] | undefined;
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any, reply: any) => {
     if (authShouldPass) {
       req.user = { id: 'user-1', orgId: 'org-1', role: 'admin', email: 't@x' };
+      req.mcpPatNickScope = patScope;
       return;
     }
     reply.status(401).send({ error: 'Unauthorized' });
@@ -38,6 +40,8 @@ vi.mock('../src/modules/zalo/zalo-pool.js', () => ({
 }));
 
 const { zinstantProxyRoutes } = await import('../src/modules/contacts/zinstant-proxy-routes.js');
+const { prisma } = await import('../src/shared/database/prisma-client.js');
+const { zaloPool } = await import('../src/modules/zalo/zalo-pool.js');
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
@@ -49,6 +53,8 @@ async function buildApp(): Promise<FastifyInstance> {
 describe('zinstant-proxy-routes auth gate', () => {
   beforeEach(() => {
     authShouldPass = true;
+    patScope = undefined;
+    vi.clearAllMocks();
   });
 
   it('returns 401 on POST /zalo-user-info/batch when unauthenticated', async () => {
@@ -106,5 +112,22 @@ describe('zinstant-proxy-routes auth gate', () => {
     const body = res.json() as { users: Record<string, unknown> };
     expect(Object.keys(body.users).length).toBeLessThanOrEqual(50);
     await app.close();
+  });
+
+  it('selects a connected non-private nick only from the PAT scope before reading stickers', async () => {
+    patScope = ['selected'];
+    vi.mocked(prisma.zaloAccount.findMany).mockResolvedValueOnce([
+      { id: 'selected', archivedAt: null }, { id: 'other', archivedAt: null },
+    ] as never);
+    const app = await buildApp();
+    try {
+      expect((await app.inject('/api/v1/zalo-sticker-list?keyword=fixture')).statusCode).toBe(503);
+      expect(prisma.zaloAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+        orgId: 'org-1', status: 'connected', id: { in: ['selected'] }, archivedAt: null, privacyMode: 'sub',
+      } }));
+      expect(zaloPool.getInstance).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 });

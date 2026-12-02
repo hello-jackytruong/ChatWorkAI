@@ -3,7 +3,7 @@
  * Account resolution, permission checking, and error handling.
  */
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { ZaloOpError } from '../../shared/zalo-operations.js';
+import { zaloOps, ZaloOpError } from '../../shared/zalo-operations.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { zaloContentWhere } from './zalo-access-middleware.js';
 import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
@@ -22,8 +22,14 @@ export async function resolveAccount(accountId: string, orgId: string) {
 /** Check user has sufficient permission on the Zalo account. Returns false and sends reply if denied. */
 export async function checkAccess(request: FastifyRequest, reply: FastifyReply, accountId: string, minPermission: Permission): Promise<boolean> {
   const user = request.user!;
+  const isPat = request.mcpProvenance?.source === 'pat';
+  if (isPat && !request.mcpPatNickScope?.includes(accountId)) {
+    reply.code(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này' });
+    return false;
+  }
   const account = await prisma.zaloAccount.findFirst({
-    where: { id: accountId, orgId: user.orgId, ...zaloContentWhere(user.id, minPermission) },
+    where: { id: accountId, orgId: user.orgId, ...zaloContentWhere(user.id, minPermission),
+      ...(isPat && { archivedAt: null, privacyMode: 'sub' }) },
     select: { ownerUserId: true, privacyMode: true, archivedAt: true },
   });
   if (!account) {
@@ -39,6 +45,32 @@ export async function checkAccess(request: FastifyRequest, reply: FastifyReply, 
     return false;
   }
   return true;
+}
+
+export async function currentZaloGroupIds(accountId: string): Promise<Set<string>> {
+  const groups = await zaloOps.getAllGroups(accountId) as {
+    gridVerMap?: Record<string, unknown>; gridInfoMap?: Record<string, unknown>;
+  } | null;
+  return new Set(Object.keys(groups?.gridVerMap ?? groups?.gridInfoMap ?? {}));
+}
+
+export async function requirePatGroupMembership(reply: FastifyReply, accountId: string, groupId: string) {
+  if ((await currentZaloGroupIds(accountId)).has(groupId)) return true;
+  reply.code(404).send({ code: 'ZALO_GROUP_NOT_FOUND', error: 'Group not found on the selected nick' });
+  return false;
+}
+
+export async function requirePatKnownFriend(
+  request: FastifyRequest, reply: FastifyReply, accountId: string, uid: string,
+) {
+  if (request.mcpProvenance?.source !== 'pat') return true;
+  const friend = /^\d{1,30}$/.test(uid) && await prisma.friend.findFirst({
+    where: { orgId: request.user!.orgId, zaloAccountId: accountId, zaloUidInNick: uid, removedAt: null },
+    select: { id: true },
+  });
+  if (friend) return true;
+  reply.code(404).send({ code: 'ZALO_FRIEND_NOT_FOUND', error: 'Zalo user not found on the selected nick' });
+  return false;
 }
 
 export async function getAccessibleZaloAccountIds(user: { id: string; orgId: string; role: string }): Promise<string[]> {

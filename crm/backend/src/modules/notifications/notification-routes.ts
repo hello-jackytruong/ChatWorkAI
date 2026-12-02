@@ -10,6 +10,8 @@ import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { getZaloScope } from '../zalo/zalo-scope.js';
 import { getContactScope } from '../contacts/contact-scope.js';
+import { patConversationContactWhere, patContactReadWhere } from '../chat/chat-pat-read.js';
+import { patCrmNickWhere, patCrmContactPrivacyWhere } from '../contacts/pat-crm-scope.js';
 
 interface NotificationItem {
   id: string;
@@ -32,12 +34,14 @@ export async function notificationRoutes(app: FastifyInstance) {
       getZaloScope(user.id, user.orgId, user.role),
       getContactScope(user.id, user.orgId, user.role),
     ]);
-    const convScope: any = zScope.isOrgAdmin ? {} : { zaloAccountId: { in: zScope.accessibleIds } };
-    const apptScope: any =
-      !cScope.isOrgAdmin && cScope.accessibleContactIds !== null
-        ? { contactId: { in: cScope.accessibleContactIds } }
-        : {};
-    const accountScope: any = zScope.isOrgAdmin ? {} : { id: { in: zScope.accessibleIds } };
+    const patNick = patCrmNickWhere(request);
+    const convScope = patNick ? { zaloAccount: patNick, AND: [patConversationContactWhere(await patContactReadWhere(user))] } :
+      zScope.isOrgAdmin ? {} : { zaloAccountId: { in: zScope.accessibleIds } };
+    const apptScope = {
+      ...(!cScope.isOrgAdmin && cScope.accessibleContactIds !== null && { contactId: { in: cScope.accessibleContactIds } }),
+      ...(patNick && { source: 'manual', zaloMessageId: null, contact: patCrmContactPrivacyWhere(request) }),
+    };
+    const accountScope = patNick ?? (zScope.isOrgAdmin ? {} : { id: { in: zScope.accessibleIds } });
 
     // 1. Unreplied conversations > 30 min
     const thirtyMinAgo = new Date(Date.now() - 30 * 60000);
@@ -125,7 +129,7 @@ export async function notificationRoutes(app: FastifyInstance) {
       }
     }
 
-    if (isChatbotEnabled() && await chatbotSchemaReady()) {
+    if (!patNick && isChatbotEnabled() && await chatbotSchemaReady()) {
       const { tenantTransaction } = await import('../../shared/database/prisma-client.js');
       const gaps = await tenantTransaction(tx => tx.$queryRaw<{ id: string; created_at: Date }[]>`
         SELECT d.id,d.created_at FROM chatbot_assistance d JOIN zalo_accounts a ON a.id=d.account_id AND a.org_id=d.org_id

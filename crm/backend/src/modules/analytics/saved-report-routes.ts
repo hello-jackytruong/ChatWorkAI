@@ -7,10 +7,10 @@ import { prisma, tenantTransaction } from '../../shared/database/prisma-client.j
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
+import { approvalEffectFailure, WorkspaceApprovalError } from '../mcp-auth/workspace-approvals.js';
 import { getConversionFunnel, getTeamPerformance, getResponseTimeAnalysis, executeCustomReport } from './analytics-service.js';
 import { canFilterReportUser, invalidReportConfig, reportUserForbidden } from './analytics-routes.js';
-import { authorizedReportScope } from './report-access.js';
+import { authorizedReportScope, savedReportOwnerWhere } from './report-access.js';
 import { record, validReportConfig, validSavedReportType } from './report-config.js';
 import { invalidReportPeriod, periodMetadata, reportPeriod } from './report-period.js';
 
@@ -24,8 +24,7 @@ const notFound = { error: 'Report not found' };
 
 async function ownedReports(request: FastifyRequest, purpose: 'read' | 'write' = 'read') {
   const { orgId, id: userId, role } = request.user!;
-  const scope = await getOwnerScope({ orgId, userId, legacyRole: role, purpose });
-  return { orgId, ...applyOwnerScope(scope, 'createdBy') };
+  return savedReportOwnerWhere(orgId, userId, role, purpose);
 }
 
 function nameIsValid(name: unknown): name is string {
@@ -127,8 +126,20 @@ export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.delete('/api/v1/saved-reports/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (request.mcpProvenance) {
+      if (!request.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+      try {
+        await request.mcpApprovalBeforeEffect(undefined, async (tx, ids) => {
+          if (ids.length !== 1 || ids[0] !== id) throw new WorkspaceApprovalError(403, 'MCP_APPROVAL_SCOPE_DENIED');
+          await tx.savedReport.delete({ where: { id, orgId: request.user.orgId } });
+        });
+        return { success: true };
+      } catch (err) {
+        return approvalEffectFailure(reply, err);
+      }
+    }
     try {
-      const { id } = request.params as { id: string };
       await prisma.savedReport.delete({ where: { id, ...await ownedReports(request, 'write') } });
       return { success: true };
     } catch (err) {

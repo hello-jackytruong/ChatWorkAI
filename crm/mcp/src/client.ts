@@ -132,9 +132,10 @@ export async function executeMcpTool<T>(name: string, execute: () => Promise<T>,
       if (current) {
         const observations = attempt.rest;
         if (observations.length === 0) {
-          const reason = error instanceof Error && ['grant_denied', 'scope_revoked', 'writes_disabled'].includes(error.message)
-            ? 'run_grant_denied' : 'tool_failed';
-          attempt.result = { outcome: reason === 'run_grant_denied' ? 'denied' : 'failed', reason };
+          const reason = error instanceof CrmAuthorizationDenied ? 'authorization_changed'
+            : error instanceof Error && ['grant_denied', 'scope_revoked', 'writes_disabled'].includes(error.message)
+              ? 'run_grant_denied' : 'tool_failed';
+          attempt.result = { outcome: reason === 'tool_failed' ? 'failed' : 'denied', reason };
         } else if (observations.every(observation => observation.outcome === 'success')) {
           attempt.result = { outcome: mutating ? 'unknown' : 'failed', reason: 'tool_failed' };
         }
@@ -144,19 +145,27 @@ export async function executeMcpTool<T>(name: string, execute: () => Promise<T>,
   });
 }
 
-export function createClient(base: string, authorization: CrmAuthorization, fetcher = fetch) {
+export function createClient(
+  base: string, authorization: CrmAuthorization, fetcher = fetch,
+  preflight?: (operation: CrmOperation) => Promise<void>,
+) {
   const origin = new URL(base);
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash) {
     throw new Error('Set ZALOCRM_URL to the CRM base URL.');
   }
   if (typeof authorization === 'string' && !authorization.trim()) throw new Error('Set ZALOCRM_TOKEN to a CRM access token.');
 
-  return async (path: string, { query, method, body, idempotencyKey }: Request = {}) => {
+  const crmUrl = (path: string, query: Query = {}) => {
     const url = new URL(origin);
     url.pathname = origin.pathname.replace(/\/$/, '') + '/api/v1' + path;
-    for (const [key, value] of Object.entries(query ?? {})) {
+    for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
+    return url;
+  };
+
+  const call = async (path: string, { query, method, body, idempotencyKey }: Request = {}) => {
+    const url = crmUrl(path, query);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (method && idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const attempt = mcpToolAttempt.getStore();
@@ -212,6 +221,14 @@ export function createClient(base: string, authorization: CrmAuthorization, fetc
         approval.approvalId === approval.operationId) throw new CrmApprovalResult(approval);
     return result;
   };
+  return Object.assign(call, preflight ? {
+    preflight: async (path: string, { method, query }: Pick<Request, 'method' | 'query'> = {}) => {
+      const url = crmUrl(path, query);
+      const attempt = mcpToolAttempt.getStore();
+      await preflight({ method: method ?? 'GET', url: url.pathname + url.search,
+        ...(attempt && { traceId: attempt.traceId, tool: attempt.tool }) });
+    },
+  } : {});
 }
 
 export type CrmClient = ReturnType<typeof createClient>;

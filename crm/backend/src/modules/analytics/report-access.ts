@@ -1,9 +1,10 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, type TxClient } from '../../shared/database/prisma-client.js';
 import { getContactScope } from '../contacts/contact-scope.js';
 import { buildPrivacyContext } from '../privacy/redact.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
+import { applyOwnerScope, getOwnerScope } from '../rbac/owner-scope.js';
 import { visibleZaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
 
@@ -18,6 +19,13 @@ type ReportKind = 'team' | 'analytics';
 export const organizationReportScope: ReportScope = {
   userIds: null, contactIds: null, accountIds: [],
 };
+
+export async function savedReportOwnerWhere(
+  orgId: string, userId: string, role: string, purpose: 'read' | 'write', tx?: TxClient,
+): Promise<Pick<Prisma.SavedReportWhereInput, 'orgId' | 'createdBy'>> {
+  const scope = await getOwnerScope({ orgId, userId, legacyRole: role, purpose, tx });
+  return { orgId, ...applyOwnerScope(scope, 'createdBy') };
+}
 
 export function idFilter(ids: string[] | null) {
   return ids === null ? undefined : { in: ids };

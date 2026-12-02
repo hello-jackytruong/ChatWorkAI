@@ -12,7 +12,7 @@
  * Trả về Prisma `where` fragment để caller spread vào query. Skip filter
  * nếu user có grant `<resource>.view_all` qua permission group RBAC.
  */
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, type TxClient } from '../../shared/database/prisma-client.js';
 import { userHasGrant } from './permission-group-service.js';
 import type { Resource } from './permission-types.js';
 
@@ -34,8 +34,10 @@ export async function getOwnerScope(args: {
   /** Resource for view_all grant check. Optional — skip nếu resource chưa có trong RBAC matrix. */
   resource?: Resource;
   purpose?: 'read' | 'write';
+  tx?: TxClient;
 }): Promise<OwnerScope> {
-  const { userId, orgId, legacyRole, resource } = args;
+  const { userId, orgId, legacyRole, resource, tx } = args;
+  const db = tx ?? prisma;
 
   // Org admin/owner → view all
   if (legacyRole === 'owner' || legacyRole === 'admin') {
@@ -44,14 +46,14 @@ export async function getOwnerScope(args: {
 
   // Check grant view_all qua permission group RBAC nếu resource cung cấp
   if (resource && args.purpose !== 'write') {
-    const hasViewAll = await userHasGrant(userId, resource, 'view_all').catch(() => false);
+    const hasViewAll = await userHasGrant(userId, resource, 'view_all', tx ? { orgId, tx } : undefined).catch(() => false);
     if (hasViewAll) {
       return { canViewAll: true, visibleUserIds: [] };
     }
   }
 
   // Load dept-membership để cascade
-  const me = await prisma.user.findFirst({
+  const me = await db.user.findFirst({
     where: { id: userId, orgId },
     select: {
       departmentMember: {
@@ -69,12 +71,12 @@ export async function getOwnerScope(args: {
     (me.departmentMember.deptRole === 'leader' || me.departmentMember.deptRole === 'deputy')
   ) {
     const myPath = me.departmentMember.department.path;
-    const subtreeDepts = await prisma.department.findMany({
+    const subtreeDepts = await db.department.findMany({
       where: { orgId, archivedAt: null, path: { startsWith: myPath } },
       select: { id: true },
     });
     const subtreeDeptIds = subtreeDepts.map((d) => d.id);
-    const subtreeMembers = await prisma.departmentMember.findMany({
+    const subtreeMembers = await db.departmentMember.findMany({
       where: { departmentId: { in: subtreeDeptIds } },
       select: { userId: true },
     });

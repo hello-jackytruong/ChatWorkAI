@@ -41,12 +41,21 @@ interface ResolvedMessageRefs {
   sentAt: Date;
 }
 
-async function resolveMessageRefs(conversationId: string, messageId: string, userOrgId: string): Promise<ResolvedMessageRefs | null> {
+function patEditableMessageWhere(conversationId: string, accountId: string, orgId: string) {
+  return { conversationId, isDeleted: false, contentType: 'text', conversation: {
+    orgId, deletedAt: null, isVirtual: false, zaloAccountId: accountId,
+    zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub' },
+  } };
+}
+
+async function resolveMessageRefs(conversationId: string, messageId: string, userOrgId: string,
+  where?: ReturnType<typeof patEditableMessageWhere>): Promise<ResolvedMessageRefs | null> {
   const message = await prisma.message.findFirst({
     where: {
       id: messageId,
       conversationId,
       conversation: { orgId: userOrgId },
+      ...where,
     },
     select: {
       id: true, zaloMsgId: true, zaloCliMsgId: true, senderUid: true, senderType: true,
@@ -431,14 +440,19 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
   app.post('/api/v1/conversations/:id/messages/:msgId/edit', chatAccess, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id, msgId } = request.params as { id: string; msgId: string };
-    const { content } = request.body as { content: string };
+    const { content } = (request.body ?? {}) as { content?: string };
+    const patNickIds = request.mcpPatNickScope;
 
-    if (!content?.trim()) return reply.status(400).send({ error: 'content required' });
+    if (typeof content !== 'string' || !content.trim() || (patNickIds && content.trim().length > 10_000)) {
+      return reply.status(400).send({ error: 'content required' });
+    }
 
     const conv = await getWritableConversation(id, user, reply);
     if (!conv) return;
+    if (patNickIds && !patNickIds.includes(conv.zaloAccountId)) return reply.code(404).send({ error: 'Conversation not found' });
+    const scopedWhere = patNickIds && patEditableMessageWhere(id, conv.zaloAccountId, user.orgId);
 
-    const refs = await resolveMessageRefs(id, msgId, user.orgId);
+    const refs = await resolveMessageRefs(id, msgId, user.orgId, scopedWhere);
     if (!refs) return reply.status(404).send({ error: 'Message not found' });
 
     try {
@@ -448,12 +462,15 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       if (refs.senderType !== 'self') return reply.status(403).send({ error: 'Chỉ sửa được tin do bạn gửi' });
 
       const existing = await prisma.message.findUnique({
-        where: { id: refs.messageId },
+        where: { id: refs.messageId, ...(scopedWhere && { ...scopedWhere, senderType: 'self' }) },
         select: { content: true, originalContent: true },
       });
+      if (scopedWhere && !existing) return reply.code(404).send({ error: 'Message not found' });
 
       const updated = await prisma.message.update({
-        where: { id: refs.messageId },
+        where: { id: refs.messageId, ...(scopedWhere && {
+          ...scopedWhere, senderType: 'self', content: existing!.content, originalContent: existing!.originalContent,
+        }) },
         data: {
           content: content.trim(),
           // Chỉ set originalContent lần ĐẦU sửa (giữ snapshot gốc).
@@ -480,7 +497,12 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
         notice: 'Chỉ sửa trên CRM — KH ở Zalo vẫn thấy nội dung gốc',
         message: updated,
       };
-    } catch (err) { return handleError(err, reply); }
+    } catch (err) {
+      if (scopedWhere && (err as { code?: string })?.code === 'P2025') {
+        return reply.code(409).send({ error: 'Message changed before the edit' });
+      }
+      return handleError(err, reply);
+    }
   });
 
   // ── POST /forward ────────────────────────────────────────────────────────────

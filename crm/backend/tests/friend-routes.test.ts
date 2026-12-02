@@ -31,7 +31,8 @@ vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
-vi.mock('../src/modules/zalo/zalo-route-helpers.js', () => ({
+vi.mock('../src/modules/zalo/zalo-route-helpers.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/zalo/zalo-route-helpers.js')>(),
   resolveAccount: vi.fn().mockResolvedValue({ id: 'za-1', orgId: 'org-1' }),
   checkAccess: vi.fn().mockResolvedValue(true),
   handleError: vi.fn().mockImplementation((reply: any, err: any) => {

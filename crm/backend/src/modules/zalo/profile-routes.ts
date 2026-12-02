@@ -10,7 +10,7 @@ import { imageSize } from 'image-size';
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
-import { resolveAccount, checkAccess, handleError } from './zalo-route-helpers.js';
+import { resolveAccount, checkAccess, handleError, requirePatKnownFriend } from './zalo-route-helpers.js';
 import { updateProfile, listAvatars, deleteAvatar, reuseAvatar } from './profile-operations.js';
 import type { Gender } from './profile-operations.js';
 
@@ -60,6 +60,7 @@ export async function profileRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, orgId);
       if (!await checkAccess(request, reply, accountId, 'read')) return;
+      if (!await requirePatKnownFriend(request, reply, accountId, userId)) return;
       const { getPresence } = await import('./presence-service.js');
       const entry = await getPresence(accountId, userId);
       if (!entry) {

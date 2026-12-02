@@ -13,6 +13,7 @@
  * động import lại). Dedup check là level entry, KHÔNG block toàn list.
  */
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { normalizeVnMobile } from '../../shared/utils/phone.js';
 import type { ParsedLine, ImportResult, InvalidReason, MappedRow } from './types.js';
@@ -332,6 +333,7 @@ export async function detectCrossListDup(
   lines: ParsedLine[],
   orgId: string,
   excludeListId?: string,
+  listScope?: Prisma.CustomerListWhereInput,
 ): Promise<Map<number, { dupListId: string; dupEntryId: string }>> {
   const validPhones = lines
     .filter((l) => l.valid && l.phoneE164)
@@ -341,7 +343,7 @@ export async function detectCrossListDup(
   const existing = await prisma.customerListEntry.findMany({
     where: {
       phoneE164: { in: validPhones },
-      customerList: { orgId, archivedAt: null, ...(excludeListId && { id: { not: excludeListId } }) },
+      customerList: { ...listScope, orgId, archivedAt: null, ...(excludeListId && { id: { not: excludeListId } }) },
     },
     select: {
       id: true,
@@ -379,6 +381,7 @@ export async function detectCrossListDup(
 export async function detectCrmContactDup(
   lines: ParsedLine[],
   orgId: string,
+  contactScope?: Prisma.ContactWhereInput,
 ): Promise<Map<number, string>> {
   // Contact.phoneNormalized stores "84xxx" (no leading +)
   const phonesNoPlus = lines
@@ -388,7 +391,7 @@ export async function detectCrmContactDup(
 
   const contacts = await prisma.contact.findMany({
     where: {
-      orgId,
+      ...contactScope, orgId,
       phoneNormalized: { in: phonesNoPlus },
     },
     select: { id: true, phoneNormalized: true },
@@ -416,6 +419,7 @@ export async function detectCrmContactDup(
 export async function parseAndDedup(
   rawTextOrRows: string | MappedRow[],
   orgId: string,
+  scopes?: { list: Prisma.CustomerListWhereInput; contact: Prisma.ContactWhereInput },
 ): Promise<{
   lines: ParsedLine[];
   internalDup: Map<number, number>;
@@ -428,8 +432,8 @@ export async function parseAndDedup(
       : parseMappedRows(rawTextOrRows);
   const internalDup = detectInternalDup(lines);
   const [crossListDup, crmContactDup] = await Promise.all([
-    detectCrossListDup(lines, orgId),
-    detectCrmContactDup(lines, orgId),
+    detectCrossListDup(lines, orgId, undefined, scopes?.list),
+    detectCrmContactDup(lines, orgId, scopes?.contact),
   ]);
   return { lines, internalDup, crossListDup, crmContactDup };
 }

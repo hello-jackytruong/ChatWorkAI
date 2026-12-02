@@ -1,11 +1,12 @@
 import { confirmMcpEffect, mcpRequest } from './mcp-confirmation.js';
+import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
 import {requireChatbotSchema} from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { access as accountScope, viewer, verifyScope } from './catalog/scope.js';
+import { access as accountScope, chatbotPatNickScope, viewer, verifyScope } from './catalog/scope.js';
 import { accountPermission, actorHasGrants, approvalSession, approverCanDispatch, workerCanAct } from './channel-context.js';
 import type { Action } from '../rbac/permission-types.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
@@ -55,6 +56,8 @@ async function access(
   action: 'admin' | 'chat' | 'read',
   db: Db = scopedSql,
 ) {
+  const patScope = chatbotPatNickScope(req);
+  if (patScope && (!ids.length || ids.some(id => !patScope.includes(id)))) missing();
   if (!ids.length) return;
   const u = req.user!;
   const owned = await db.$queryRaw<{ id: string; ownerUserId: string | null; privacyMode: string }[]>`
@@ -110,14 +113,16 @@ export async function registerBotRoutes(app: FastifyInstance) {
     return { accounts, runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
   });
   app.get(prefix + '/bots', botGrant(), async (req) => {
-    const bots = await listBots(scopedSql, req.user!.orgId, await dutyScope(req));
+    const bots = await listBots(scopedSql, req.user!.orgId, await dutyScope(req), chatbotPatNickScope(req) !== undefined);
     return { bots };
   });
   app.get(prefix + '/bots/:id', botGrant(), async (req) => {
     const bot = await loadBot(scopedSql, req.user!.orgId, paramId(req));
     if (!bot) missing();
     await access(req, bot.accountIds, 'admin');
-    return { bot };
+    return { bot: chatbotPatNickScope(req) ? { ...bot, config: {
+      ...bot.config, documentIds: undefined, toolIds: undefined,
+    } } : bot };
   });
   app.get(prefix + '/bot-options', botGrant(), async (req) => {
     const q = object(req.query), u = req.user!;
@@ -140,9 +145,11 @@ export async function registerBotRoutes(app: FastifyInstance) {
       const old = creating ? undefined : await loadBot(tx, u.orgId, id, true, true);
       if (!creating && !old) missing();
       if (old && old.revision !== body.expectedRevision) stale();
+      const patScope = chatbotPatNickScope(req);
       const accountIds = ids(body.accountIds ?? old?.accountIds);
       const affected = [...new Set([...accountIds, ...(old?.accountIds ?? [])])];
       await access(req, affected, 'admin', tx);
+      if (patScope && old?.enabled) throw new BotError('Tạm dừng bot hoặc đổi cấu hình trong CRM.', 403);
       for (const accountId of affected) await verifyScope(v, { accountId }, tx);
       const name = word(body.name ?? old?.name),
         assistant = word(body.assistantId ?? old?.assistantId);
@@ -171,6 +178,8 @@ export async function registerBotRoutes(app: FastifyInstance) {
       if (changes.automateGroups === undefined && (settings.audience !== 'all' || settings.replyWhen !== 'auto'))
         settings.automateGroups = false;
       const config = parseConfig(settings);
+      if (patScope && (mode === 'auto' || config.acceptFriends))
+        throw new BotError('Cấu hình gửi tự động và kết bạn được quản lý trong CRM.', 403);
       const avatar =
         body.avatar === undefined ? (old?.avatar ?? null) : body.avatar ? word(body.avatar, 2048) : null;
       if (
@@ -208,7 +217,7 @@ export async function registerBotRoutes(app: FastifyInstance) {
         { payload: AssistantResources }[]
       >`SELECT r.payload FROM chatbot_assistants a JOIN chatbot_assistant_revisions r
         ON r.org_id=a.org_id AND r.id=a.published_revision_id
-        WHERE a.org_id=${u.orgId} AND a.id=${assistant} AND NOT a.archived`;
+        WHERE a.org_id=${u.orgId} AND a.id=${assistant} AND NOT a.archived FOR UPDATE OF a`;
       if (!assistants.length) throw new BotError('Chọn một trợ lý đã xuất bản.');
       const resources = assistants[0].payload;
       const { permission, documentIds, toolIds, ...channelConfig } = config;
@@ -246,19 +255,21 @@ export async function registerBotRoutes(app: FastifyInstance) {
   app.post(prefix + '/bots', botGrant('create'), (req) => save(req, true));
   app.patch(prefix + '/bots/:id', botGrant('edit'), (req) => save(req, false));
   for (const op of ['enable', 'disable', 'archive'] as const) {
-    const handler = async (req: FastifyRequest) => {
+    const handler = async (req: FastifyRequest, reply: FastifyReply) => {
       const u = req.user!,
         id = paramId(req),
         body = object(req.body ?? {});
       if (op === 'enable') confirmMcpEffect(req, body.confirmRisk);
       if (op === 'archive') confirmMcpEffect(req, body.confirmArchive);
-      return transaction(u.orgId, async (tx) => {
+      const mutate = async (tx: Db) => {
         const bot = await loadBot(tx, u.orgId, id, true, true);
         if (!bot) missing();
         await access(req, bot.accountIds, 'admin', tx);
         if (bot.revision !== body.expectedRevision) stale();
         if (!await actorHasGrants(tx, u.orgId, u.id, [['chatbot', op === 'archive' ? 'delete' : 'edit']])) inaccessible();
         if (op === 'enable') {
+          // Share the assistant row lock with publication before reading its live revision.
+          await tx.$queryRaw`SELECT id FROM chatbot_assistants WHERE org_id=${u.orgId} AND id=${bot.assistantId} FOR UPDATE`;
           if (bot.mode === 'auto' && !await actorHasGrants(tx, u.orgId, u.id, [['chatbot_auto', 'access']])) inaccessible();
           for (const accountId of bot.accountIds)
             if (bot.mode !== 'human' && !await workerCanAct(tx, u.orgId, bot.principalId, accountId, bot.mode)) inaccessible();
@@ -290,7 +301,18 @@ export async function registerBotRoutes(app: FastifyInstance) {
         };
         await snapshot(tx, next);
         return { bot: next };
-      });
+      };
+      if (req.mcpProvenance?.source === 'pat') {
+        if (!req.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+        try {
+          let result: Awaited<ReturnType<typeof mutate>> | undefined;
+          await req.mcpApprovalBeforeEffect(undefined, async tx => { result = await mutate(tx); });
+          return result;
+        } catch (err) {
+          return approvalEffectFailure(reply, err);
+        }
+      }
+      return transaction(u.orgId, mutate);
     };
     if (op === 'archive') app.delete(prefix + '/bots/:id', botGrant('delete'), handler);
     else app.post(prefix + '/bots/:id/' + op, botGrant('edit'), handler);

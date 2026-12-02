@@ -270,8 +270,10 @@ export function registerReportTools(server: McpServer, crm: CrmClient) {
     return crm('/saved-reports/' + segment(reportId), { method: 'PUT', body: { name, config } });
   }, false);
 
-  tool(server, 'delete_saved_report', 'Delete a saved report within your ownership scope.', { reportId: id },
-    ({ reportId }) => crm('/saved-reports/' + segment(reportId), { method: 'DELETE' }), false, true);
+  tool(server, 'delete_saved_report', 'Request CRM approval to delete a saved report within your ownership scope.', {
+    reportId: id,
+    idempotencyKey: id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.'),
+  }, ({ reportId, idempotencyKey }) => crm('/saved-reports/' + segment(reportId), { method: 'DELETE', idempotencyKey }), false, true);
 
   tool(server, 'run_saved_report', 'Run a saved report using your current dataset and analytics permissions.', {
     reportId: id, ...reportPaging,

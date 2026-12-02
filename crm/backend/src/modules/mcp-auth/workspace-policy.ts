@@ -66,7 +66,9 @@ export function updateMcpWorkspacePolicy(actor: { orgId: string; id: string }, e
   }));
 }
 
-async function dispatchDenial(provenance: McpProvenance, tx?: TxClient): Promise<McpDenial | null> {
+type NickScopeReceiver = (accountIds: readonly string[]) => void;
+
+async function dispatchDenial(provenance: McpProvenance, tx?: TxClient, onNickScope?: NickScopeReceiver): Promise<McpDenial | null> {
   const { orgId, actorId, connectionId, generation, tv, sid, source } = provenance;
   if (!(await userHasGrant(actorId, 'mcp', 'access', { orgId, tx }))) return 'MCP_ACCESS_DENIED';
   const db = tx ?? prisma;
@@ -80,7 +82,7 @@ async function dispatchDenial(provenance: McpProvenance, tx?: TxClient): Promise
   if (source === 'pat') {
     const operation = provenance.operation === 'GET /api/v1/mcp/approvals/:id' ? undefined : provenance.operation;
     if (!isMcpPatEnabled() || !connectionId || generation === undefined ||
-        !await validateMcpPatDispatch({ ...provenance, connectionId, generation, operation }, tx)) return 'MCP_CONNECTION_REVOKED';
+        !await validateMcpPatDispatch({ ...provenance, connectionId, generation, operation }, tx, onNickScope)) return 'MCP_CONNECTION_REVOKED';
     return null;
   }
   if (connectionId) {
@@ -93,12 +95,12 @@ async function dispatchDenial(provenance: McpProvenance, tx?: TxClient): Promise
   return null;
 }
 
-export function authorizeMcpDispatch(provenance: McpProvenance, serialize = true) {
+export function authorizeMcpDispatch(provenance: McpProvenance, serialize = true, onNickScope?: NickScopeReceiver) {
   return withTenant(provenance.orgId, () => {
-    if (!serialize) return dispatchDenial(provenance);
+    if (!serialize) return dispatchDenial(provenance, undefined, onNickScope);
     return tenantTransaction(async tx => {
       await lockMcpWorkspace(tx, provenance.orgId);
-      return dispatchDenial(provenance, tx);
+      return dispatchDenial(provenance, tx, onNickScope);
     });
   });
 }

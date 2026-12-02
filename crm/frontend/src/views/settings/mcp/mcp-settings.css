@@ -75,6 +75,21 @@
 .mcp-settings .mcp-check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
 .mcp-settings .mcp-check input { min-height: 0; width: 17px; height: 17px; padding: 0; margin: 0; flex-shrink: 0; }
 .mcp-settings .mcp-check small { font-weight: 400; }
+.mcp-settings .mcp-token-draft { width: 100%; padding: 0; margin: 0; border: 0; }
+.mcp-settings .mcp-picker { width: min(100%, 720px); padding-bottom: 10px; }
+.mcp-settings .mcp-picker-heading { padding: 2px 0 6px; }
+.mcp-settings .mcp-picker-heading label { display: grid; gap: 4px; font-weight: 600; }
+.mcp-settings .mcp-tool-group { border-top: 1px solid var(--line, #e7eaf0); }
+.mcp-settings .mcp-tool-group summary { min-height: 36px; padding: 7px 2px; font-weight: 600; }
+.mcp-settings .mcp-tool-group summary small { font-weight: 400; }
+.mcp-settings .mcp-tool-group > :is(p, div) { margin-bottom: 5px; }
+.mcp-settings .mcp-tool-list { list-style: none; margin: 0; padding: 0; }
+.mcp-settings .mcp-tool-list li { padding: 2px 0 8px; }
+.mcp-settings .mcp-tool-check { align-items: baseline; min-height: 0; padding-top: 5px; }
+.mcp-settings .mcp-tool-check input { align-self: center; }
+.mcp-settings .mcp-tool-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; margin: 3px 0 0 25px; }
+.mcp-settings .mcp-tool-notes a { font-size: 0.85em; }
+.mcp-settings .mcp-token-review { width: min(100%, 720px); }
 .mcp-settings .mcp-config pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mcp-settings .mcp-preview p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mcp-settings .mcp-secret { user-select: all; }

@@ -38,14 +38,14 @@ export interface DepartmentNode {
  * Single query strategy: pull all departments + members, build tree in-memory.
  * Scale assumption: < 500 dept per org (HS = ~10-30).
  */
-export async function getOrgDepartmentTree(orgId: string): Promise<DepartmentNode[]> {
+export async function getOrgDepartmentTree(orgId: string, visibleUserIds?: string[]): Promise<DepartmentNode[]> {
   const [depts, members] = await Promise.all([
     prisma.department.findMany({
-      where: { orgId, archivedAt: null },
+      where: { orgId, archivedAt: null, ...(visibleUserIds && { members: { some: { userId: { in: visibleUserIds } } } }) },
       orderBy: [{ depth: 'asc' }, { displayOrder: 'asc' }, { name: 'asc' }],
     }),
     prisma.departmentMember.findMany({
-      where: { department: { orgId } },
+      where: { department: { orgId }, ...(visibleUserIds && { userId: { in: visibleUserIds } }) },
       select: { departmentId: true, userId: true, deptRole: true },
     }),
   ]);
@@ -339,12 +339,12 @@ export async function removeUserFromDepartment(tx: AdministrationTx, orgId: stri
  * Get users trực thuộc 1 dept + tất cả sub-depts (theo materialized path).
  * Dùng trong RBAC scope check: leader xem được KH của ai dưới quyền.
  */
-export async function getUsersUnderDepartment(orgId: string, deptId: string): Promise<string[]> {
+export async function getUsersUnderDepartment(orgId: string, deptId: string, visibleUserIds?: string[]): Promise<string[]> {
   const subtreeIds = await getDepartmentSubtree(orgId, deptId);
   if (subtreeIds.length === 0) return [];
 
   const members = await prisma.departmentMember.findMany({
-    where: { departmentId: { in: subtreeIds } },
+    where: { departmentId: { in: subtreeIds }, ...(visibleUserIds && { userId: { in: visibleUserIds } }) },
     select: { userId: true },
   });
   return members.map((m) => m.userId);

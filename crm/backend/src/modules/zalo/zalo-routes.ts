@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloPool } from './zalo-pool.js';
+import { checkAccess } from './zalo-route-helpers.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { startSavedReconnect } from './saved-reconnect.js';
 import { getZaloScope, canManageAccount, requireAccountManagement, requireAccountVisible } from './zalo-scope.js';
@@ -18,6 +19,14 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
   // RBAC scoped 2026-05-22: chỉ trả nicks user được phép xem (xem getZaloScope).
   app.get('/api/v1/zalo-accounts', async (request) => {
     const user = request.user!;
+    if (request.mcpProvenance?.source === 'pat') {
+      const accounts = await prisma.zaloAccount.findMany({
+        where: { orgId: user.orgId, id: { in: [...(request.mcpPatNickScope ?? [])] }, archivedAt: null, privacyMode: 'sub' },
+        select: { id: true, displayName: true, status: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      return accounts.map(({ id, displayName, status }) => ({ id, displayName, status, liveStatus: zaloPool.getStatus(id) }));
+    }
     const userId = (user as any).userId ?? user.id;
     const scope = await getZaloScope(userId, user.orgId, user.role, 'management');
     // 2026-06-09: mặc định ẩn nick đã xóa mềm. ?includeArchived=true → admin xem lại để khôi phục.
@@ -485,6 +494,7 @@ export async function zaloRoutes(app: FastifyInstance): Promise<void> {
     '/api/v1/zalo-accounts/:id/metadata', async (request, reply) => {
       const { id } = request.params;
       if (!await requireAccountManagement(request, reply, id, true)) return;
+      if (request.mcpProvenance?.source === 'pat' && !await checkAccess(request, reply, id, 'admin')) return;
       const name = request.body?.displayName;
       if (typeof name !== 'string' || !name.trim() || name.trim().length > 160) {
         return reply.code(400).send({ error: 'Provide a display name of 1 to 160 characters' });

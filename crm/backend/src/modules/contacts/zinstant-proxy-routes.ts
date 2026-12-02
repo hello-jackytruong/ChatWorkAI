@@ -272,11 +272,13 @@ export async function zinstantProxyRoutes(app: FastifyInstance): Promise<void> {
     // Phase Zalo Account Mutation Gate 2026-05-27: scope org + accessible
     const user = request.user!;
     const scope = await getZaloScope(user.id, user.orgId, user.role);
+    const patNickIds = request.mcpPatNickScope;
     const account = await prisma.zaloAccount.findFirst({
       where: {
         orgId: user.orgId,
         status: 'connected',
-        ...(scope.isOrgAdmin ? {} : { id: { in: scope.accessibleIds } }),
+        ...(patNickIds ? { id: { in: scope.accessibleIds.filter(id => patNickIds.includes(id)) }, archivedAt: null, privacyMode: 'sub' }
+          : scope.isOrgAdmin ? {} : { id: { in: scope.accessibleIds } }),
       },
       select: { id: true, displayName: true },
     });

@@ -1,4 +1,4 @@
-import { getGroupRoster } from './group-roster.js';
+import { getGroupRoster, groupsWithVisibleRosters, type GroupInfoResult } from './group-roster.js';
 /**
  * group-routes.ts — Group info, CRUD, and membership management.
  * Routes: /api/v1/zalo-accounts/:accountId/groups
@@ -6,7 +6,7 @@ import { getGroupRoster } from './group-roster.js';
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
-import { resolveAccount, checkAccess, handleError } from './zalo-route-helpers.js';
+import { resolveAccount, checkAccess, handleError, requirePatGroupMembership } from './zalo-route-helpers.js';
 
 export async function groupRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
@@ -15,8 +15,10 @@ export async function groupRoutes(app: FastifyInstance) {
 
   // ── Group Info ──────────────────────────────────────────────────────────────
 
-  app.get<{ Params: { accountId: string } }>(BASE, async (request, reply) => {
+  app.get<{ Params: { accountId: string }; Querystring: { search?: string; page?: string; limit?: string } }>(BASE, async (request, reply) => {
     const { accountId } = request.params;
+    const { search, page, limit } = request.query;
+    if (search !== undefined && (typeof search !== 'string' || search.length > 160)) return reply.code(400).send({ error: 'Invalid group search' });
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
@@ -54,7 +56,13 @@ export async function groupRoutes(app: FastifyInstance) {
             g.totalMember ?? g.memberCount ?? (Array.isArray(g.memVerList) ? g.memVerList.length : 0),
         };
       });
-      return { groups };
+      if (search === undefined && page === undefined && limit === undefined) return { groups };
+      const query = search?.trim().toLocaleLowerCase('vi') ?? '';
+      const matching = groups.filter(group => group.name.toLocaleLowerCase('vi').includes(query) || group.id.includes(query))
+        .sort((left, right) => left.name.localeCompare(right.name, 'vi') || left.id.localeCompare(right.id));
+      const pageNum = Math.max(1, Number.parseInt(page ?? '', 10) || 1);
+      const limitNum = Math.min(100, Math.max(1, Number.parseInt(limit ?? '', 10) || 20));
+      return { groups: matching.slice((pageNum - 1) * limitNum, pageNum * limitNum), total: matching.length, page: pageNum, limit: limitNum };
     } catch (err) { return handleError(reply, err, 'getAllGroups'); }
   });
 
@@ -63,15 +71,29 @@ export async function groupRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
-      return { group: await zaloOps.getGroupInfo(accountId, groupId) };
+      const isPat = request.mcpProvenance?.source === 'pat';
+      if (isPat && !await requirePatGroupMembership(reply, accountId, groupId)) return;
+      const result = await zaloOps.getGroupInfo(accountId, groupId) as GroupInfoResult;
+      if (!isPat) return { group: result };
+      const group = result.gridInfoMap?.[groupId];
+      if (!group || (group.groupId && group.groupId !== groupId) || result.removedsGroup?.includes(groupId)) {
+        return reply.code(404).send({ code: 'ZALO_GROUP_NOT_FOUND', error: 'Group not found on the selected nick' });
+      }
+      return { group: { id: groupId, name: group.name ?? group.groupName, totalMember: group.totalMember,
+        avatar: group.avt ?? group.fullAvt, settings: group.setting } };
     } catch (err) { return handleError(reply, err, 'getGroupInfo'); }
   });
 
   app.get<{ Params: { accountId: string; groupId: string } }>(`${BASE}/:groupId/members`, async (request, reply) => {
     const { accountId, groupId } = request.params;
     try {
-      await resolveAccount(accountId, request.user!.orgId);
+      const account = await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat') {
+        if (!await requirePatGroupMembership(reply, accountId, groupId)) return;
+        const visible = await groupsWithVisibleRosters(accountId, account.zaloUid, [groupId]);
+        if (!visible.has(groupId)) return reply.code(404).send({ code: 'ZALO_GROUP_NOT_FOUND', error: 'Group not found on the selected nick' });
+      }
       return await getGroupRoster(request.user!.orgId, accountId, groupId);
     } catch (err) { return handleError(reply, err, 'getGroupMembersInfo'); }
   });

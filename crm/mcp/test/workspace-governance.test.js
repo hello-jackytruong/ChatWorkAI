@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -51,6 +55,27 @@ test('advertises PAT-only transport without OAuth and exposes only token-selecte
   await denied.text();
   assert.deepEqual(rest, ['/api/v1/reports/messages']);
   assert.equal(audit.find(event => event.reason === 'tool_not_allowed')?.source, 'pat');
+});
+
+test('lists upload tools only when a private directory exists for the PAT subject', async t => {
+  const userId = randomUUID();
+  const uploadRoot = await mkdtemp(join(tmpdir(), 'mcp-pat-uploads-'));
+  t.after(() => rm(uploadRoot, { force: true, recursive: true }));
+  const gateway = await listen(createMcpHttpServer({
+    resource: 'https://fixture.example.test/mcp', crmUrl: 'http://127.0.0.1', bridgeSecret: 'fixture', uploadRoot,
+    async exchange() {
+      return { userId, scopes: ['crm:write'], actor: 'pat', allowedTools: ['send_message', 'send_attachments'] };
+    },
+  }), t);
+  const client = await connect(gateway, t);
+  const names = async () => (await client.listTools()).tools.map(tool => tool.name).sort();
+  const userPath = join(uploadRoot, userId);
+  assert.deepEqual(await names(), ['send_message']);
+  await writeFile(userPath, '');
+  assert.deepEqual(await names(), ['send_message']);
+  await rm(userPath);
+  await mkdir(userPath);
+  assert.deepEqual(await names(), ['send_attachments', 'send_message']);
 });
 
 test('preserves a CRM approval result through a tool that normally projects its REST response', async t => {

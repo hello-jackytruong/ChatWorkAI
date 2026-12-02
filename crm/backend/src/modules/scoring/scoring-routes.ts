@@ -39,12 +39,15 @@ import { formatMessage } from '../../shared/text-formatter.js';
 import { renderMessageTemplate } from '../../shared/templating/template-renderer.js';
 import { randomUUID } from 'node:crypto';
 
+import { patCrmNickWhere, patCrmContactPrivacyWhere } from '../contacts/pat-crm-scope.js';
+
 async function scopedFriendWhere(request: FastifyRequest) {
   const user = request.user;
   const privacy = await buildPrivacyContext(request);
   return {
     orgId: user.orgId,
-    zaloAccount: { orgId: user.orgId, archivedAt: null, ...visibleZaloContentWhere(user.id, privacy.privacyUnlocked) },
+    zaloAccount: patCrmNickWhere(request) ?? { orgId: user.orgId, archivedAt: null, ...visibleZaloContentWhere(user.id, privacy.privacyUnlocked) },
+    ...(request.mcpPatNickScope && { removedAt: null, contact: patCrmContactPrivacyWhere(request) }),
   };
 }
 

@@ -19,6 +19,7 @@ export async function runEvidenceAvailable(orgId: string, runId: string) {
   );
 }
 const visible = (v: Viewer) => sql`r.org_id=${v.orgId} AND (r.kind='customer' OR r.principal_id=${v.userId}) AND (r.kind<>'draft_trial' OR ${v.canManageBots})
+  ${v.patNickScope?.length ? sql`AND r.account_id IS NOT NULL` : Prisma.empty}
   AND EXISTS(SELECT 1 FROM (SELECT r.account_id,r.org_id) d WHERE ${access(v)})
   AND (r.thread_id IS NULL OR EXISTS(SELECT 1 FROM conversations c WHERE c.org_id=r.org_id AND c.zalo_account_id=r.account_id
       AND c.id=r.thread_id AND c.deleted_at IS NULL AND NOT c.is_virtual))`;
@@ -349,6 +350,19 @@ export async function runDetail(v: Viewer, id: string) {
     operations: actions.map((a) => ({ ...a, detail: available ? a.detail : null })),
   };
 }
+
+export async function privateSessionMessage(v: Viewer, id: string) {
+  const run = await authorizedRun(v, id);
+  const policy = await runSourcePolicy(run);
+  const available = !!policy && await evidenceAvailable(run, true, policy.scope);
+  return {
+    ...summary(run),
+    input: traceText(run.input, 8000) ?? null,
+    text: available ? traceText(run.text, 10000) ?? null : null,
+    evidenceAvailable: available,
+  };
+}
+
 export async function stats(v: Viewer, p: Record<string, unknown>) {
   const [result] = await rows<Record<string, number | null>>(sql`WITH scoped AS (
     SELECT r.* FROM chatbot_runs r WHERE ${filters(v, p)} AND r.kind='customer'

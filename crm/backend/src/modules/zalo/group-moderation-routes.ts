@@ -5,7 +5,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
-import { resolveAccount, checkAccess, handleError } from './zalo-route-helpers.js';
+import { resolveAccount, checkAccess, handleError, requirePatGroupMembership } from './zalo-route-helpers.js';
 
 const POLL_BOARD_TYPE = 3; // zca-js BoardType.Poll
 
@@ -53,6 +53,7 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat' && !await requirePatGroupMembership(reply, accountId, groupId)) return;
       return { blocked: await zaloOps.getGroupBlockedMembers(accountId, groupId) };
     } catch (err) { return handleError(reply, err, 'getGroupBlockedMembers'); }
   });
@@ -62,6 +63,7 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat' && !await requirePatGroupMembership(reply, accountId, groupId)) return;
       return { pending: await zaloOps.getPendingGroupMembers(accountId, groupId) };
     } catch (err) { return handleError(reply, err, 'getPendingGroupMembers'); }
   });
@@ -90,6 +92,7 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat' && !await requirePatGroupMembership(reply, accountId, groupId)) return;
       return { link: await zaloOps.getGroupLinkDetail(accountId, groupId) };
     } catch (err) { return handleError(reply, err, 'getGroupLinkDetail'); }
   });
@@ -155,6 +158,7 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat' && !await requirePatGroupMembership(reply, accountId, groupId)) return;
       const board = await zaloOps.getGroupBoard(accountId, groupId, page, limit);
       return {
         polls: board.items.filter(item => item.boardType === POLL_BOARD_TYPE).map(item => item.data),
@@ -185,6 +189,7 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'read'))) return;
+      if (request.mcpProvenance?.source === 'pat' && !await requirePatGroupMembership(reply, accountId, groupId)) return;
       if (!(await hasGroupPoll(accountId, groupId, pollId))) {
         return reply.status(404).send({ error: 'Poll was not found on this group board' });
       }

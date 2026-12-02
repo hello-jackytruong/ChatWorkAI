@@ -12,6 +12,7 @@ const storeMedia = vi.fn().mockResolvedValue({ url: 'https://storage.example/tar
 vi.mock('../src/shared/storage/minio-client.js', () => ({ uploadBuffer: storeMedia }));
 const zaloOpsMock = mockZaloOps();
 const eventBufferMock = mockEventBuffer();
+const nickScope = vi.fn<() => string[] | undefined>();
 
 vi.mock('../src/shared/database/prisma-client.js', () => ({
   prisma: prismaMock,
@@ -28,7 +29,10 @@ vi.mock('../src/shared/zalo-operations.js', () => ({
 }));
 vi.mock('../src/shared/event-buffer.js', () => ({ eventBuffer: eventBufferMock }));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
-  authMiddleware: async (req: any) => { req.user = mockUser(); },
+  authMiddleware: async (req: any) => {
+    req.user = mockUser();
+    req.mcpPatNickScope = nickScope();
+  },
 }));
 vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: async () => true }));
 vi.mock('../src/modules/zalo/zalo-access-middleware.js', () => ({
@@ -60,6 +64,7 @@ function buildApp(): FastifyInstance {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  nickScope.mockReturnValue(undefined);
   prismaMock.conversation.findFirst.mockResolvedValue(CONV);
   prismaMock.message.findFirst.mockResolvedValue({
     id: 'msg-1',
@@ -209,6 +214,22 @@ describe('POST /api/v1/conversations/:id/messages/:msgId/undo', () => {
 
 // ── Edit message ──────────────────────────────────────────────────────────────
 describe('POST /api/v1/conversations/:id/messages/:msgId/edit', () => {
+  it('binds a PAT edit to a non-deleted outbound message in the permitted nick at the update', async () => {
+    nickScope.mockReturnValue(['za-1']);
+    const app = buildApp();
+    try {
+      const result = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/messages/msg-1/edit', payload: { content: 'hello edited' } });
+      expect(result.statusCode).toBe(200);
+      expect(prismaMock.message.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: 'msg-1', conversationId: 'conv-1', senderType: 'self', isDeleted: false,
+          conversation: expect.objectContaining({ orgId: 'org-1', deletedAt: null, zaloAccountId: 'za-1' }) }),
+      }));
+      expect(zaloOpsMock.editMessage).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
   it('happy path — edits and updates db', async () => {
     const app = buildApp();
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/messages/msg-1/edit', payload: { content: 'hello edited' } });
@@ -356,7 +377,7 @@ describe('POST /api/v1/conversations/:id/sticker', () => {
     const app = buildApp();
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/sticker', payload: { stickerId: 101 } });
     expect(res.statusCode).toBe(200);
-    expect(zaloOpsMock.sendSticker).toHaveBeenCalledWith('za-1', { id: 101, cateId: 0, type: 0 }, 'ext-1', 0);
+    expect(zaloOpsMock.sendSticker).toHaveBeenCalledWith('za-1', { id: 101, cateId: 0, type: 0 }, 'ext-1', 0, undefined);
     expect(prismaMock.message.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ contentType: 'sticker' }) }));
   });
 
@@ -374,7 +395,7 @@ describe('POST /api/v1/conversations/:id/link', () => {
     const app = buildApp();
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/link', payload: { url: 'https://example.com' } });
     expect(res.statusCode).toBe(200);
-    expect(zaloOpsMock.sendLink).toHaveBeenCalledWith('za-1', 'ext-1', 0, { link: 'https://example.com' });
+    expect(zaloOpsMock.sendLink).toHaveBeenCalledWith('za-1', 'ext-1', 0, { link: 'https://example.com' }, undefined);
     expect(prismaMock.message.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ contentType: 'link' }) }));
   });
 
@@ -392,7 +413,7 @@ describe('POST /api/v1/conversations/:id/card', () => {
     const app = buildApp();
     const res = await app.inject({ method: 'POST', url: '/api/v1/conversations/conv-1/card', payload: { contactId: 'contact-99' } });
     expect(res.statusCode).toBe(200);
-    expect(zaloOpsMock.sendCard).toHaveBeenCalledWith('za-1', 'ext-1', 0, 'contact-99');
+    expect(zaloOpsMock.sendCard).toHaveBeenCalledWith('za-1', 'ext-1', 0, 'contact-99', undefined);
     expect(prismaMock.message.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ contentType: 'contact_card' }) }));
   });
 

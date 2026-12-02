@@ -21,6 +21,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
+import { patCrmContactPrivacyWhere } from '../contacts/pat-crm-scope.js';
 import { assertContactVisible } from '../contacts/contact-scope.js';
 import { readableReportAccountIds } from '../analytics/report-access.js';
 import { reportPeriod } from '../analytics/report-period.js';
@@ -55,16 +56,16 @@ async function protectActivityDetails<T extends { action: string; details: Prism
   if (!refs.some(ref => ref.linked)) return rows;
 
   const { orgId } = request.user!;
-  const accountIds = await readableReportAccountIds(request);
+  const accountIds = request.mcpPatNickScope ? [...request.mcpPatNickScope] : await readableReportAccountIds(request);
   const messages = refs.flatMap(ref => ref.message ?? []);
   const friends = refs.flatMap(ref => ref.friend ?? []);
   const [visibleMessages, visibleFriends] = await Promise.all([
     messages.length ? prisma.message.findMany({
-      where: { id: { in: messages }, conversation: { orgId, contactId, zaloAccountId: { in: accountIds } } },
+      where: { id: { in: messages }, conversation: { orgId, contactId, zaloAccountId: { in: accountIds }, ...(request.mcpPatNickScope && { deletedAt: null, zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub' } }) } },
       select: { id: true },
     }) : [],
     friends.length ? prisma.friend.findMany({
-      where: { id: { in: friends }, orgId, contactId, zaloAccountId: { in: accountIds } },
+      where: { id: { in: friends }, orgId, contactId, zaloAccountId: { in: accountIds }, ...(request.mcpPatNickScope && { removedAt: null, zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub' } }) },
       select: { id: true },
     }) : [],
   ]);
@@ -85,6 +86,21 @@ type TimelineSource = 'note' | 'activity';
 type TimelineItem = { type: TimelineSource; createdAt: Date; data: { id: string } };
 const newestFirst = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
 const recordId = /^[\w:-]{1,160}$/;
+
+function patActivityWhere(request: FastifyRequest): Prisma.ActivityLogWhereInput | undefined {
+  if (!request.mcpPatNickScope) return;
+  return { action: { in: ['customer_update', 'tag_add_crm', 'tag_remove_crm', 'status_change'] } };
+}
+
+function projectPatActivity<T extends { action: string; details: Prisma.JsonValue }>(row: T): T {
+  const details = detailsObject(row.details);
+  return {
+    ...row,
+    details: Object.fromEntries(Object.entries(details)
+      .filter(([key, value]) => ['old', 'new', 'tag', 'level'].includes(key) && typeof value === 'string')),
+  };
+}
+
 
 function olderThan(cursor: Date | null, id?: string, includeEqual = false) {
   if (!cursor) return {};
@@ -118,7 +134,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const access = await canReadActivity(request, contactId);
       if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, orgId: user.orgId },
+        where: { id: contactId, orgId: user.orgId, AND: patCrmContactPrivacyWhere(request) },
         select: { id: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
@@ -151,6 +167,15 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
         !categoriesArr || (activityCategoriesFilter !== null && activityCategoriesFilter.length > 0);
 
       // Both streams are sorted the same way. One extra row detects the next page after merging.
+      const patWhere = patActivityWhere(request);
+      if (patWhere && cursorDate) {
+        if (!after) return reply.code(400).send({ error: 'Provide the cursor id with its date' });
+        const row = after[1] === 'note'
+          ? await prisma.note.findFirst({ where: { id: after[2], orgId: user.orgId, contactId, parentNoteId: null, createdAt: cursorDate }, select: { id: true } })
+          : await prisma.activityLog.findFirst({ where: { ...patWhere, id: after[2], orgId: user.orgId,
+            entityType: 'contact', entityId: contactId, createdAt: cursorDate }, select: { id: true } });
+        if (!row) return reply.code(404).send({ error: 'Activity cursor not found' });
+      }
       const overfetch = limit + 1;
       const noteCursor = olderThan(cursorDate, after?.[2], after?.[1] === 'activity');
       const activityCursor = olderThan(cursorDate, after?.[2]);
@@ -186,6 +211,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
                 orgId: user.orgId,
                 entityType: 'contact',
                 entityId: contactId,
+                ...patWhere,
                 ...(activityCategoriesFilter && activityCategoriesFilter.length
                   ? { category: { in: activityCategoriesFilter } }
                   : {}),
@@ -200,7 +226,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
           : Promise.resolve([]),
       ]);
 
-      const safeActivities = await protectActivityDetails(request, contactId, activities);
+      const safeActivities = patWhere ? activities.map(row => projectPatActivity(row)) : await protectActivityDetails(request, contactId, activities);
       const merged: TimelineItem[] = [
         ...notes.map(n => ({ type: 'note' as const, createdAt: n.createdAt, data: n })),
         ...safeActivities.map(a => ({ type: 'activity' as const, createdAt: a.createdAt, data: a })),
@@ -234,7 +260,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const access = await canReadActivity(request, contactId);
       if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, orgId: user.orgId },
+        where: { id: contactId, orgId: user.orgId, AND: patCrmContactPrivacyWhere(request) },
         select: { id: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
@@ -270,7 +296,18 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       const toDate = request.query.to ? new Date(request.query.to) : null;
       const search = (request.query.search || '').trim();
 
+      const patWhere = patActivityWhere(request);
+      if (patWhere && cursorDate) {
+        if (!cursorId) return reply.code(400).send({ error: 'Provide the cursor id with its date' });
+        const row = await prisma.activityLog.findFirst({ where: { ...patWhere, id: cursorId, orgId: user.orgId,
+          entityType: 'contact', entityId: contactId, createdAt: cursorDate }, select: { id: true } });
+        if (!row) return reply.code(404).send({ error: 'Activity cursor not found' });
+      }
       const conditions: Prisma.ActivityLogWhereInput[] = [olderThan(cursorDate, cursorId)];
+      if (patWhere) {
+        conditions.push(patWhere);
+        if (search) conditions.push({ action: { contains: search, mode: 'insensitive' } });
+      }
       const actorConditions: Prisma.ActivityLogWhereInput[] = [];
       if (actorUserIds.length) actorConditions.push({ userId: { in: actorUserIds } });
       if (actorTypes.size) actorConditions.push({ actorType: { in: [...actorTypes] } });
@@ -293,9 +330,11 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
       });
 
       const last = activities.length > limit ? activities[limit - 1] : undefined;
-      const safeActivities = await protectActivityDetails(request, contactId, activities.slice(0, limit));
+      const safeActivities = patWhere
+        ? activities.slice(0, limit).map(row => projectPatActivity(row))
+        : await protectActivityDetails(request, contactId, activities.slice(0, limit));
       const needle = search.toLowerCase();
-      const items = needle ? safeActivities.filter(activity =>
+      const items = needle && !patWhere ? safeActivities.filter(activity =>
         activity.action.toLowerCase().includes(needle) || JSON.stringify(activity.details).toLowerCase().includes(needle)
       ) : safeActivities;
       return {
@@ -323,14 +362,15 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = request.user!;
       const { customerId, from, to, categories } = request.query;
-      const format = (request.query.format || 'csv').toLowerCase();
+      const patWhere = patActivityWhere(request);
+      const format = (patWhere ? 'base64' : request.query.format || 'csv').toLowerCase();
       if (format !== 'csv' && format !== 'base64') return reply.status(400).send({ error: 'Invalid export format' });
 
       if (!customerId) return reply.status(400).send({ error: 'customerId required' });
       const access = await canReadActivity(request, customerId);
       if (access !== 200) return reply.status(access).send({ error: 'Contact activity unavailable' });
       const contact = await prisma.contact.findFirst({
-        where: { id: customerId, orgId: user.orgId },
+        where: { id: customerId, orgId: user.orgId, AND: patCrmContactPrivacyWhere(request) },
         select: { id: true, fullName: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
@@ -348,6 +388,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
         orgId: user.orgId,
         entityType: 'contact',
         entityId: customerId,
+        ...patWhere,
       };
       if (categoriesArr && categoriesArr.length) where.category = { in: categoriesArr };
       const dateConditions: Record<string, Date> = {};
@@ -373,7 +414,7 @@ export async function timelineRoutes(app: FastifyInstance): Promise<void> {
         instruction: 'Open the contact in authenticated CRM and export its activity log.',
       };
       if (format === 'base64' && rows.length > maxRows) return handoff;
-      const safeRows = await protectActivityDetails(request, customerId, rows);
+      const safeRows = patWhere ? rows.map(row => projectPatActivity(row)) : await protectActivityDetails(request, customerId, rows);
       const values = safeRows.map(r => {
         const actorName = r.actorType === 'user'
           ? (r.user?.fullName || r.user?.email || '—')

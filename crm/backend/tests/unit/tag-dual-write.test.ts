@@ -19,6 +19,7 @@ vi.mock('../../src/shared/database/prisma-client.js', () => {
   };
 
   const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 'owner' }]),
     friend: {
       findUnique: vi.fn(async ({ where, select }: any) => {
         if (where.id !== state.friend.id) return null;
@@ -89,6 +90,7 @@ vi.mock('../../src/shared/database/prisma-client.js', () => {
   };
 
   return {
+    tenantTransaction: vi.fn(async (fn: (tx: typeof tx) => Promise<unknown>) => fn(tx)),
     prisma: {
       friend: {
         findUnique: vi.fn(async ({ where }: any) => (where.id === state.friend.id ? { id: state.friend.id, orgId: state.friend.orgId, contactId: state.friend.contactId, zaloAccountId: state.friend.zaloAccountId } : null)),
@@ -96,7 +98,6 @@ vi.mock('../../src/shared/database/prisma-client.js', () => {
       contact: {
         findUnique: vi.fn(async ({ where }: any) => (where.id === state.contact.id ? { id: state.contact.id, orgId: state.contact.orgId } : null)),
       },
-      $transaction: vi.fn(async (fn: (tx: typeof tx) => Promise<unknown>) => fn(tx)),
       __state: state,
     },
   };
@@ -105,6 +106,8 @@ vi.mock('../../src/shared/database/prisma-client.js', () => {
 vi.mock('../../src/modules/tags/contact-autotags-dirty.js', () => ({
   markContactAutoTagsDirty: vi.fn(),
 }));
+
+vi.mock('../../src/modules/activity/activity-logger.js', () => ({ logActivity: vi.fn() }));
 
 import { addFriendTag, addCrmTag } from '../../src/modules/tags/tag-service';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

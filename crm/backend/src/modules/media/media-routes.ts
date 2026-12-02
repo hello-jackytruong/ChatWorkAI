@@ -164,6 +164,23 @@ function libraryContentWhere(userId: string, orgId: string, unlocked: boolean): 
   };
 }
 
+function patMediaSourceWhere(orgId: string, nickIds: readonly string[]): Prisma.MediaAssetWhereInput {
+  return {
+    sourceIsPrivateNick: false,
+    OR: [
+      { source: { not: 'saved_from_chat' }, sourceZaloAccountId: null },
+      { sourceZaloAccountId: { in: [...nickIds] }, sourceZaloAccount: { orgId, archivedAt: null, privacyMode: 'sub' } },
+    ],
+  };
+}
+
+async function mediaContentWhere(request: FastifyRequest): Promise<Prisma.MediaAssetWhereInput> {
+  const { id, orgId } = request.user!;
+  return request.mcpPatNickScope
+    ? patMediaSourceWhere(orgId, request.mcpPatNickScope)
+    : libraryContentWhere(id, orgId, (await buildPrivacyContext(request)).privacyUnlocked);
+}
+
 function findReadableChatMedia(ids: string[], userId: string, orgId: string, privacy: PrivacyContext) {
   return prisma.message.findMany({
     where: { id: { in: ids }, ...readableChatMediaWhere(userId, orgId, privacy) },
@@ -422,7 +439,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         orgId: user.orgId,
         archivedAt: null,
         ...scopeWhere,
-        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
+        AND: [await mediaContentWhere(request)],
       };
       if (q.kind) where.kind = q.kind;
       if (q.visibility) where.visibility = q.visibility;
@@ -456,7 +473,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         name: [{ name: 'asc' }],
       }[q.sort ?? 'recent'] ?? [{ lastUsedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }];
 
-      const limit = Math.min(parseInt(q.limit ?? '60', 10) || 60, 200);
+      const limit = Math.min(Math.max(parseInt(q.limit ?? '60', 10) || 60, 1), 200);
       const skip = Math.max(parseInt(q.skip ?? '0', 10) || 0, 0);
       // include owner + sourceZaloAccount để hiện "ảnh từ nick nào / sale nào" trong 1 query
       // (chống N+1 — eng-review #6). select chỉ field cần, không kéo nguyên row nick/user.
@@ -499,10 +516,10 @@ export async function mediaRoutes(app: FastifyInstance) {
           ownerUserId: a.ownerUserId,
           tagIds: a.tagIds,
           usageCount: a.usageCount,
-          url: blob?.publicUrl ?? null,
+          url: request.mcpPatNickScope ? null : blob?.publicUrl ?? null,
           // VIDEO/FILE KHÔNG fallback thumbnail = URL gốc (mp4/pdf) → tránh <img> vỡ.
           // Chỉ ẢNH mới dùng blob.publicUrl làm thumbnail. Video dùng thumbnailUrl thật (ffmpeg).
-          thumbnailUrl: a.thumbnailUrl ?? (a.kind === 'image' ? blob?.publicUrl ?? null : null),
+          thumbnailUrl: request.mcpPatNickScope ? null : a.thumbnailUrl ?? (a.kind === 'image' ? blob?.publicUrl ?? null : null),
           sizeBytes: blob?.sizeBytes ?? null,
           durationSec: blob?.durationSec ?? null,
           createdAt: a.createdAt,
@@ -510,7 +527,7 @@ export async function mediaRoutes(app: FastifyInstance) {
           watermarkEnabled: a.watermarkEnabled,
           watermarkPosition: a.watermarkPosition,
           watermarkOpacity: a.watermarkOpacity,
-          watermarkUrl: wm?.publicUrl ?? null,
+          watermarkUrl: request.mcpPatNickScope ? null : wm?.publicUrl ?? null,
           // D11: ảnh lưu từ nick Riêng tư → FE hỏi xác nhận trước khi chia sẻ công khai.
           // 2026-06-15: đọc CỜ riêng (không suy từ sourceZaloAccountId nữa — nick thường giờ
           // cũng có id nguồn để hiển thị, nhưng KHÔNG phải Riêng tư).
@@ -550,6 +567,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         archivedAt: null,
         ownerUserId: { not: null },
         ...scopeWhere,
+        ...(request.mcpPatNickScope && { AND: [await mediaContentWhere(request)] }),
       };
       if (q.kind) where.kind = q.kind;
       if (q.visibility) where.visibility = q.visibility;
@@ -586,9 +604,11 @@ export async function mediaRoutes(app: FastifyInstance) {
       // BUG self-verify 2026-06-11: field 'visibility' có thể đến SAU file trong multipart
       // → đọc khi register thì còn 'private'. Fix: GOM file buffers + fields TRƯỚC, register SAU.
       const pending: Array<{ buffer: Buffer; mimeType: string; kind: MediaKind; filename: string }> = [];
+      const pat = request.mcpProvenance?.source === 'pat';
 
       try {
-        for await (const part of request.parts()) {
+        const parts = pat ? request.parts({ limits: { fileSize: INLINE_DOWNLOAD_MAX + 1, files: 1, fields: 3 } }) : request.parts();
+        for await (const part of parts) {
           if (part.type === 'field') {
             if (part.fieldname === 'visibility' && part.value === 'public') visibility = 'public';
             if (part.fieldname === 'folderId' && part.value) folderId = String(part.value);
@@ -604,6 +624,9 @@ export async function mediaRoutes(app: FastifyInstance) {
           }
           const buf = await part.toBuffer();
           const max = kind === 'image' ? IMAGE_MAX : kind === 'video' ? VIDEO_MAX : FILE_MAX;
+          if (pat && (buf.length > INLINE_DOWNLOAD_MAX || pending.length || !buf.length)) {
+            return reply.code(413).send({ error: 'Upload one file of up to 512 KiB' });
+          }
           if (buf.length > max) {
             return reply.status(413).send({
               error: kind === 'image' ? 'Ảnh quá lớn (tối đa 15MB)' : `${kind} vượt ${max / 1024 / 1024}MB`,
@@ -615,6 +638,9 @@ export async function mediaRoutes(app: FastifyInstance) {
           pending.push({ buffer: buf, mimeType: part.mimetype, kind, filename: part.filename });
         }
 
+        if (pat && visibility === 'public') {
+          return reply.code(403).send({ error: 'Use CRM for public uploads', code: 'MCP_MEDIA_SHARE_REQUIRES_WEB' });
+        }
         // Register SAU khi đã đọc hết parts → visibility/folderId/tagIds chắc chắn đầy đủ.
         if (!(await canUseMediaFolder(user.orgId, userId, folderId))) {
           return reply.status(404).send({ error: 'Media folder not found' });
@@ -894,8 +920,9 @@ export async function mediaRoutes(app: FastifyInstance) {
       }
 
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+      const patWhere = request.mcpPatNickScope ? await mediaContentWhere(request) : undefined;
       const asset = await prisma.mediaAsset.findFirst({
-        where: { id, orgId: user.orgId, archivedAt: null, ...(canViewAll ? {} : { ownerUserId: userId }) },
+        where: { id, orgId: user.orgId, archivedAt: null, ...(patWhere && { AND: [patWhere] }), ...(canViewAll ? {} : { ownerUserId: userId }) },
         include: { sourceZaloAccount: { select: { id: true, ownerUserId: true, orgId: true, privacyMode: true } } },
       });
       if (!asset) return reply.status(404).send({ error: 'Không tìm thấy media (hoặc không thuộc bạn)' });
@@ -911,6 +938,9 @@ export async function mediaRoutes(app: FastifyInstance) {
 
       const publishing = body.visibility === 'public' && asset.visibility !== 'public';
       const fromChat = asset.source === 'saved_from_chat' || asset.sourceZaloAccountId !== null || asset.sourceIsPrivateNick;
+      if (patWhere && publishing && (fromChat || body.confirmShare !== true)) {
+        return reply.code(403).send({ error: 'Use CRM to share this media', code: 'MCP_MEDIA_SHARE_REQUIRES_WEB' });
+      }
       const { sourceZaloAccount: sourceNick } = asset;
       const sharingPrivateNickAsset = asset.sourceIsPrivateNick || sourceNick?.privacyMode === 'main';
       const privacy = publishing && fromChat ? await buildPrivacyContext(request) : null;
@@ -933,6 +963,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       const [updated] = await prisma.mediaAsset.updateManyAndReturn({
         where: {
           id, orgId: user.orgId, archivedAt: null,
+          ...(patWhere && { AND: [patWhere], ...(!canViewAll && { ownerUserId: userId }) }),
           ...(privacy && {
             ownerUserId: userId,
             sourceZaloAccountId: sourceNick!.id,
@@ -1028,12 +1059,21 @@ export async function mediaRoutes(app: FastifyInstance) {
       const userId = (user as any).userId ?? user.id;
       const { id } = request.params as { id: string };
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+      const patWhere = request.mcpPatNickScope ? await mediaContentWhere(request) : undefined;
       const asset = await prisma.mediaAsset.findFirst({
-        where: { id, orgId: user.orgId, archivedAt: null, ...(canViewAll ? {} : { ownerUserId: userId }) },
+        where: { id, orgId: user.orgId, archivedAt: null, ...(patWhere && { AND: [patWhere] }), ...(canViewAll ? {} : { ownerUserId: userId }) },
       });
       if (!asset) return reply.status(404).send({ error: 'Không tìm thấy media' });
       // INVARIANT: chỉ vào thùng rác, KHÔNG xóa object MinIO (giữ lịch sử chat cũ trỏ tới).
-      await prisma.mediaAsset.update({ where: { id }, data: { archivedAt: new Date(), trashedById: userId } });
+      if (patWhere) {
+        const result = await prisma.mediaAsset.updateMany({
+          where: { id, orgId: user.orgId, archivedAt: null, AND: [patWhere], ...(!canViewAll && { ownerUserId: userId }) },
+          data: { archivedAt: new Date(), trashedById: userId },
+        });
+        if (!result.count) return reply.code(404).send({ error: 'Media not found' });
+      } else {
+        await prisma.mediaAsset.update({ where: { id }, data: { archivedAt: new Date(), trashedById: userId } });
+      }
       logger.info(`[media][audit] trash asset=${id} user=${userId}`);
       return { ok: true };
     },
@@ -1109,15 +1149,15 @@ export async function mediaRoutes(app: FastifyInstance) {
       if (variant !== 'original' && variant !== 'watermarked') {
         return reply.status(400).send({ error: 'Invalid media variant' });
       }
-      const [viewAll, privacy] = await Promise.all([
-        userHasGrant(user.id, 'media', 'view_all'), buildPrivacyContext(request),
+      const [viewAll, content] = await Promise.all([
+        userHasGrant(user.id, 'media', 'view_all'), mediaContentWhere(request),
       ]);
       reply.header('Cache-Control', 'no-store');
       const asset = await prisma.mediaAsset.findFirst({
         where: {
           id, orgId: user.orgId, archivedAt: null,
           ...(viewAll ? {} : { OR: [{ ownerUserId: user.id }, { visibility: 'public' }] }),
-          AND: [libraryContentWhere(user.id, user.orgId, privacy.privacyUnlocked)],
+          AND: [content],
         },
         select: {
           name: true, originalFilename: true,
@@ -1145,20 +1185,23 @@ export async function mediaRoutes(app: FastifyInstance) {
   app.get(
     '/api/v1/media/trash',
     { preHandler: requireGrant('media', 'access') },
-    async (request: FastifyRequest) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const q = request.query as { kind?: string; limit?: string; cursor?: string };
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
-      const limit = Math.min(parseInt(q.limit ?? '60', 10) || 60, 200);
+      const limit = Math.min(Math.max(parseInt(q.limit ?? '60', 10) || 60, 1), 200);
 
       const where: any = {
         orgId: user.orgId,
         archivedAt: { not: null },
         ...(canViewAll ? {} : { ownerUserId: userId }),
         ...(q.kind ? { kind: q.kind } : {}),
-        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
+        AND: [await mediaContentWhere(request)],
       };
+      if (request.mcpPatNickScope && q.cursor && !await prisma.mediaAsset.findFirst({
+        where: { ...where, id: q.cursor }, select: { id: true },
+      })) return reply.code(404).send({ error: 'Media cursor not found' });
       const assets = await prisma.mediaAsset.findMany({
         where,
         orderBy: [{ archivedAt: 'desc' }, { id: 'asc' }],
@@ -1174,7 +1217,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         const daysInTrash = Math.floor((now - archivedMs) / 86400000);
         return {
           id: a.id, kind: a.kind, name: a.name, originalFilename: a.originalFilename,
-          thumbnailUrl: a.thumbnailUrl, visibility: a.visibility, tagIds: a.tagIds,
+          thumbnailUrl: request.mcpPatNickScope ? null : a.thumbnailUrl, visibility: a.visibility, tagIds: a.tagIds,
           sizeBytes: a.blobs[0]?.sizeBytes ?? null, durationSec: a.blobs[0]?.durationSec ?? null,
           archivedAt: a.archivedAt, trashedById: a.trashedById,
           daysUntilPurge: Math.max(0, TRASH_RETENTION_DAYS - daysInTrash),
@@ -1194,11 +1237,20 @@ export async function mediaRoutes(app: FastifyInstance) {
       const userId = (user as any).userId ?? user.id;
       const { id } = request.params as { id: string };
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+      const patWhere = request.mcpPatNickScope ? await mediaContentWhere(request) : undefined;
       const asset = await prisma.mediaAsset.findFirst({
-        where: { id, orgId: user.orgId, archivedAt: { not: null }, ...(canViewAll ? {} : { ownerUserId: userId }) },
+        where: { id, orgId: user.orgId, archivedAt: { not: null }, ...(patWhere && { AND: [patWhere] }), ...(canViewAll ? {} : { ownerUserId: userId }) },
       });
       if (!asset) return reply.status(404).send({ error: 'Không tìm thấy media trong thùng rác' });
-      await prisma.mediaAsset.update({ where: { id }, data: { archivedAt: null, trashedById: null } });
+      if (patWhere) {
+        const result = await prisma.mediaAsset.updateMany({
+          where: { id, orgId: user.orgId, archivedAt: { not: null }, AND: [patWhere], ...(!canViewAll && { ownerUserId: userId }) },
+          data: { archivedAt: null, trashedById: null },
+        });
+        if (!result.count) return reply.code(404).send({ error: 'Media not found' });
+      } else {
+        await prisma.mediaAsset.update({ where: { id }, data: { archivedAt: null, trashedById: null } });
+      }
       logger.info(`[media][audit] restore asset=${id} user=${userId}`);
       return { ok: true };
     },
@@ -1341,6 +1393,9 @@ export async function mediaRoutes(app: FastifyInstance) {
       const userId = (user as any).userId ?? user.id;
       const body = request.body as { name: string; visibility?: 'private' | 'public' };
       if (!body?.name?.trim()) return reply.status(400).send({ error: 'Tên thư mục bắt buộc' });
+      if (request.mcpProvenance?.source === 'pat' && body.visibility !== undefined && body.visibility !== 'private') {
+        return reply.code(403).send({ error: 'Use CRM for public folders', code: 'MCP_MEDIA_SHARE_REQUIRES_WEB' });
+      }
       const folder = await prisma.mediaAlbum.create({
         data: {
           orgId: user.orgId,
@@ -1401,7 +1456,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const q = request.query as { limit?: string };
-      const limit = Math.min(parseInt(q.limit ?? '50', 10) || 50, 200);
+      const limit = Math.min(Math.max(parseInt(q.limit ?? '50', 10) || 50, 1), 200);
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       // Scope: view_all → cả org; thường → tag của ảnh mình HOẶC ảnh công khai (không lộ
       // tag riêng tư của sale khác). archived bỏ qua. Tag đã lowercase sẵn khi ghi.
@@ -1410,6 +1465,18 @@ export async function mediaRoutes(app: FastifyInstance) {
         FROM "media_assets", unnest("tag_ids") AS tag
         WHERE "org_id" = ${user.orgId}
           AND "archived_at" IS NULL
+          ${request.mcpPatNickScope ? Prisma.sql`
+            AND NOT "source_is_private_nick"
+            AND (
+              ("source_zalo_account_id" IS NULL AND "source" <> 'saved_from_chat') OR
+              EXISTS (SELECT 1 FROM "zalo_accounts" source_nick
+                WHERE source_nick."id" = "media_assets"."source_zalo_account_id"
+                  AND source_nick."id" = ANY(${[...request.mcpPatNickScope]}::text[])
+                  AND source_nick."org_id" = ${user.orgId}
+                  AND source_nick."archived_at" IS NULL
+                  AND source_nick."privacy_mode" = 'sub')
+            )
+          ` : Prisma.empty}
           ${canViewAll ? Prisma.empty : Prisma.sql`AND ("owner_user_id" = ${userId} OR "visibility" = 'public')`}
         GROUP BY lower(tag)
         ORDER BY count DESC, tag ASC
@@ -1429,7 +1496,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       const scope = {
         ...(!canViewAll && { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }),
-        AND: [libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked)],
+        AND: [await mediaContentWhere(request)],
       };
 
       // Top 10 ảnh dùng nhiều nhất.
@@ -1453,7 +1520,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         totalUsage,
         topUsed: top.map((a) => ({
           id: a.id, name: a.name, kind: a.kind, usageCount: a.usageCount,
-          thumbnailUrl: a.thumbnailUrl ?? a.blobs[0]?.publicUrl ?? null,
+          thumbnailUrl: request.mcpPatNickScope ? null : a.thumbnailUrl ?? a.blobs[0]?.publicUrl ?? null,
         })),
       };
     },
@@ -1480,8 +1547,9 @@ export async function mediaRoutes(app: FastifyInstance) {
       const { id } = request.params as { id: string };
       // asset phải thuộc org + thấy được (của mình hoặc public).
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
+      const patWhere = request.mcpPatNickScope ? await mediaContentWhere(request) : undefined;
       const asset = await prisma.mediaAsset.findFirst({
-        where: { id, orgId: user.orgId, archivedAt: null, ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }) },
+        where: { id, orgId: user.orgId, archivedAt: null, ...(patWhere && { AND: [patWhere] }), ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }) },
         select: { id: true },
       });
       if (!asset) return reply.status(404).send({ error: 'Không tìm thấy media' });
@@ -1509,7 +1577,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       const fav = await prisma.mediaAlbum.findFirst({ where: { orgId: user.orgId, ownerUserId: userId, kind: 'favorite' } });
       if (!fav) return { items: [] };
       const canViewAll = await userHasGrant(userId, 'media', 'view_all');
-      const content = libraryContentWhere(userId, user.orgId, (await buildPrivacyContext(request)).privacyUnlocked);
+      const content = await mediaContentWhere(request);
       const items = await prisma.mediaAlbumItem.findMany({
         where: { albumId: fav.id, asset: { orgId: user.orgId, archivedAt: null,
           ...(!canViewAll && { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }), AND: [content] } },
@@ -1520,8 +1588,8 @@ export async function mediaRoutes(app: FastifyInstance) {
       return {
         items: items.map(({ asset: a }) => ({
           id: a.id, name: a.name, kind: a.kind, visibility: a.visibility,
-          url: a.blobs[0]?.publicUrl ?? null,
-          thumbnailUrl: a.thumbnailUrl ?? a.blobs[0]?.publicUrl ?? null,
+          url: request.mcpPatNickScope ? null : a.blobs[0]?.publicUrl ?? null,
+          thumbnailUrl: request.mcpPatNickScope ? null : a.thumbnailUrl ?? a.blobs[0]?.publicUrl ?? null,
           usageCount: a.usageCount,
         })),
       };

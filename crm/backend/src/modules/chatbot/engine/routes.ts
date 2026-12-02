@@ -12,7 +12,7 @@ import { loadBot, readThread, scopedSql } from '../store.js';
 import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { approveOperation } from './approval.js';
 import { readQuota } from './quota.js';
-import { authorizedRun, listHistoryConversations, listRuns, runDetail, stats } from './history.js';
+import { authorizedRun, listHistoryConversations, listRuns, privateSessionMessage, runDetail, stats } from './history.js';
 import { runAssistant, defaultJudge } from './run.js';
 import { criteria, type Expectation } from './regression.js';
 import { compareRuns, runSummary, runTrace } from './history-projection.js';
@@ -198,7 +198,13 @@ export async function registerEngineRoutes(app: FastifyInstance) {
     return runDetail(await historyView(r), result.id);
   });
   app.get(route + '/runs/:id/proposals', async r => {
-    const run = await runDetail(await historyView(r), id(r));
+    const v = await historyView(r);
+    if (v.patNickScope) {
+      const run = await authorizedRun(v, id(r));
+      return { items: await rows(sql`SELECT id,tool,status,approved_by "approvedBy" FROM chatbot_operations
+        WHERE org_id=${v.orgId} AND run_id=${run.id} ORDER BY created_at,id`) };
+    }
+    const run = await runDetail(v, id(r));
     return { items: run.operations };
   });
   app.post(route + '/runs/:id/operations/:operationId/approve', {
@@ -280,7 +286,8 @@ export async function registerEngineRoutes(app: FastifyInstance) {
       id: string;
     }>(sql`SELECT id FROM chatbot_runs WHERE org_id=${v.orgId} AND principal_id=${v.userId} AND session_id=${s.id}
       ORDER BY created_at DESC,id DESC LIMIT 60`);
-    return { items: await Promise.all(recent.reverse().map((row) => runDetail(v, row.id))) };
+    const project = v.patNickScope ? privateSessionMessage : runDetail;
+    return { items: await Promise.all(recent.reverse().map((row) => project(v, row.id))) };
   });
   app.post(route + '/sessions/:id/messages', { preHandler: [assistant.preHandler, useAi] }, async (r) => {
     const v = await assistantView(r),

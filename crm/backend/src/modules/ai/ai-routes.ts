@@ -6,7 +6,8 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { DISPLAYABLE_NICK_WHERE, getZaloScope } from '../zalo/zalo-scope.js';
 import { hasZaloAccess } from '../zalo/zalo-access-middleware.js';
-import { assertContactVisible, contactWriteWhere } from '../contacts/contact-scope.js';
+import { assertContactVisible, contactWriteWhere, getContactScope } from '../contacts/contact-scope.js';
+import { patCrmAppointmentSourceWhere, patCrmContactPrivacyWhere, patCrmNickWhere } from '../contacts/pat-crm-scope.js';
 import { buildPrivacyContext, canSeeConversationContent, isBlurContaminated } from '../privacy/redact.js';
 import { DailyQuotaExceeded } from '../chatbot/engine/quota.js';
 import { AiError } from './ai-errors.js';
@@ -23,6 +24,14 @@ type Nick = { privacyMode: string; ownerUserId: string };
 const settingsRead = { preHandler: requireGrant('ai', 'edit') };
 const settingsWrite = settingsRead;
 const conversationRead = { preHandler: [requireGrant('ai', 'access'), requireGrant('conversation', 'access')] };
+const isPat = (request: FastifyRequest) => request.mcpProvenance?.source === 'pat';
+const patNickWhere = (request: FastifyRequest) => isPat(request)
+  ? { zaloAccountId: { in: [...request.mcpPatNickScope ?? []] } }
+  : {};
+
+function configStatus({ provider, model, maxDaily, enabled }: Awaited<ReturnType<typeof getAiConfig>>) {
+  return { provider, model, maxDaily, enabled };
+}
 
 async function authorizeAiStatus(request: FastifyRequest, reply: FastifyReply) {
   const userId = request.user?.id;
@@ -72,7 +81,8 @@ async function assertSourceAccess(request: FastifyRequest, reply: FastifyReply, 
   const user = request.user!;
   const scope = await getZaloScope(user.id, user.orgId, user.role);
   const { zaloAccountId } = source;
-  if (!scope.displayableIds.includes(zaloAccountId) || !(await hasZaloAccess({
+  if ((isPat(request) && (!request.mcpPatNickScope?.includes(zaloAccountId) || source.zaloAccount.privacyMode !== 'sub')) ||
+    !scope.displayableIds.includes(zaloAccountId) || !(await hasZaloAccess({
     userId: user.id, orgId: user.orgId, role: user.role, zaloAccountId, minPermission: 'read',
   }))) {
     reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này', code: 'AI_SOURCE_FORBIDDEN' });
@@ -99,7 +109,8 @@ async function sendConversationOutput(request: FastifyRequest, reply: FastifyRep
   if (!isId(conversationId) || messageId !== undefined && !isId(messageId)) throw new AiError('AI_INPUT_INVALID');
   const orgId = request.user!.orgId;
   const source = await prisma.conversation.findFirst({
-    where: { id: conversationId, orgId, deletedAt: null, zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId } },
+    where: { id: conversationId, orgId, deletedAt: null, ...patNickWhere(request),
+      zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId } },
     select: { zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } } },
   });
   if (!source) throw new AiError('AI_SOURCE_NOT_FOUND');
@@ -142,7 +153,8 @@ export async function aiRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/ai/providers', settingsRead, async (request, reply) => {
     try {
-      return await getAvailableProviders(request.user!.orgId);
+      const providers = await getAvailableProviders(request.user!.orgId);
+      return isPat(request) ? providers.map(({ id, name, hasKey }) => ({ id, name, hasKey })) : providers;
     } catch (err) {
       return sendHandledError(reply, err, 'Failed to fetch providers');
     }
@@ -188,8 +200,7 @@ export async function aiRoutes(app: FastifyInstance) {
       const orgId = request.user!.orgId;
       const config = await getAiConfig(orgId);
       if (access === 'settings') return { ...config, availableProviders: await getAvailableProviders(orgId) };
-      const { provider, model, maxDaily, enabled } = config;
-      return { provider, model, maxDaily, enabled };
+      return configStatus(config);
     } catch (err) {
       return sendHandledError(reply, err, 'Failed to fetch AI config');
     }
@@ -204,7 +215,8 @@ export async function aiRoutes(app: FastifyInstance) {
         maxDaily: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 2_147_483_647,
         enabled: (v) => typeof v === 'boolean',
       });
-      return await updateAiConfig(request.user!.orgId, body);
+      const updated = await updateAiConfig(request.user!.orgId, body);
+      return isPat(request) ? configStatus(updated) : updated;
     } catch (err) {
       return sendHandledError(reply, err, 'Failed to update AI config');
     }
@@ -259,13 +271,19 @@ export async function aiRoutes(app: FastifyInstance) {
   app.post('/api/v1/ai/sales-handoff-message', { preHandler: requireGrant('contact', 'access') }, async (request, reply) => {
     try {
       const user = request.user!;
+      const pat = isPat(request);
       const { contactId, targetUserId, targetZaloAccountId } = bodyOf(request);
       if (!isId(contactId) || !isId(targetUserId) || targetZaloAccountId !== undefined && !isId(targetZaloAccountId)) {
         throw new AiError('AI_INPUT_INVALID');
       }
-      if (!(await assertContactVisible(contactAccessArgs(user, contactId)))) throw new AiError('AI_SOURCE_NOT_FOUND');
+      if (!pat && !(await assertContactVisible(contactAccessArgs(user, contactId)))) throw new AiError('AI_SOURCE_NOT_FOUND');
+      const visibleContactIds = pat ? (await getContactScope(user.id, user.orgId, user.role)).accessibleContactIds : null;
+      const contactWhere: Prisma.ContactWhereInput = {
+        orgId: user.orgId, mergedInto: null, AND: patCrmContactPrivacyWhere(request),
+        ...(visibleContactIds && { id: { in: visibleContactIds } }),
+      };
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, orgId: user.orgId, mergedInto: null },
+        where: { id: contactId, AND: contactWhere },
         select: {
           id: true, parentContactId: true, fullName: true, crmName: true, phone: true,
           engagementPattern: true, status: true, priorityScore: true, leadScore: true,
@@ -277,20 +295,26 @@ export async function aiRoutes(app: FastifyInstance) {
       if (!toUser) throw new AiError('AI_SOURCE_NOT_FOUND');
 
       const scope = await getZaloScope(user.id, user.orgId, user.role);
-      if (targetZaloAccountId && !scope.displayableIds.includes(targetZaloAccountId)) {
+      const availableIds = pat
+        ? scope.accessibleIds.filter(id => request.mcpPatNickScope?.includes(id))
+        : scope.displayableIds;
+      if (targetZaloAccountId && !availableIds.includes(targetZaloAccountId)) {
         return reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này', code: 'AI_SOURCE_FORBIDDEN' });
       }
       const rootId = contact.parentContactId || contact.id;
       const targetActivity = await prisma.friend.findFirst({
         where: {
           orgId: user.orgId,
-          zaloAccountId: targetZaloAccountId ?? { in: scope.displayableIds },
-          contact: { orgId: user.orgId, mergedInto: null, OR: [{ id: rootId }, { parentContactId: rootId }] },
-          zaloAccount: { orgId: user.orgId, ownerUserId: targetUserId, ...DISPLAYABLE_NICK_WHERE },
+          zaloAccountId: targetZaloAccountId ?? { in: availableIds },
+          ...(pat && { removedAt: null }),
+          contact: { AND: contactWhere, OR: [{ id: rootId }, { parentContactId: rootId }] },
+          zaloAccount: { orgId: user.orgId, ownerUserId: targetUserId, ...DISPLAYABLE_NICK_WHERE,
+            AND: patCrmNickWhere(request) },
         },
         select: {
           lastInboundAt: true, lastOutboundAt: true, lastInteractionAt: true, totalInbound: true, totalOutbound: true,
-          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
+          leadScore: true, statusRef: { select: { name: true } },
+          zaloAccount: { select: { privacyMode: true, ownerUserId: true, zaloUid: true, displayName: true } },
         },
         orderBy: { lastInteractionAt: 'desc' },
       });
@@ -298,14 +322,17 @@ export async function aiRoutes(app: FastifyInstance) {
       const privacy = await buildPrivacyContext(request);
       if (!canSeeConversationContent(targetActivity, privacy)) return privacyDenied(reply);
 
+      const canReadAppointment = !pat || await userHasGrant(user.id, 'appointment', 'access', { orgId: user.orgId });
       const [upcomingAppt, targetZaloNick] = await Promise.all([
-        prisma.appointment.findFirst({
-          where: { contactId, orgId: user.orgId, appointmentDate: { gte: new Date() }, status: 'scheduled' },
+        canReadAppointment ? prisma.appointment.findFirst({
+          where: { contactId, orgId: user.orgId, appointmentDate: { gte: new Date() }, status: 'scheduled',
+            ...(pat && { contact: contactWhere, AND: patCrmAppointmentSourceWhere(request) }) },
           orderBy: { appointmentDate: 'asc' }, select: { appointmentDate: true, location: true },
-        }),
-        prisma.zaloAccount.findFirst({
+        }) : null,
+        pat ? targetActivity.zaloAccount : prisma.zaloAccount.findFirst({
           where: {
-            id: { in: scope.accessibleIds }, orgId: user.orgId, ownerUserId: targetUserId, zaloUid: { not: null },
+            id: { in: scope.accessibleIds },
+            orgId: user.orgId, ownerUserId: targetUserId, zaloUid: { not: null },
             ...(privacy.privacyUnlocked && privacy.viewerUserId === targetUserId ? {} : { privacyMode: { not: 'main' } }),
           },
           orderBy: [{ privacyMode: 'asc' }, { lastConnectedAt: 'desc' }],
@@ -322,11 +349,11 @@ export async function aiRoutes(app: FastifyInstance) {
         contact: {
           displayName,
           phone: contact.phone,
-          statusLabel: contact.statusRef?.name || contact.status,
-          priorityScore: contact.priorityScore,
-          leadScore: contact.leadScore,
-          engagementPattern: contact.engagementPattern,
-          nextAppointmentAt: upcomingAppt?.appointmentDate || contact.nextAppointment || null,
+          statusLabel: pat ? targetActivity.statusRef?.name : contact.statusRef?.name || contact.status,
+          priorityScore: pat ? null : contact.priorityScore,
+          leadScore: pat ? targetActivity.leadScore : contact.leadScore,
+          engagementPattern: pat ? null : contact.engagementPattern,
+          nextAppointmentAt: upcomingAppt?.appointmentDate ?? (pat ? null : contact.nextAppointment),
           nextAppointmentLocation: upcomingAppt?.location || null,
         },
         targetActivity,
@@ -423,7 +450,8 @@ export async function aiRoutes(app: FastifyInstance) {
         const message = await prisma.message.findFirst({
           where: {
             id: messageId, senderType: 'ai_assistant', isDeleted: false,
-            conversation: { orgId: user.orgId, contactId, deletedAt: null, zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId: user.orgId } },
+            conversation: { orgId: user.orgId, contactId, deletedAt: null, ...patNickWhere(request),
+              zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId: user.orgId } },
           },
           select: { metadata: true, senderType: true, conversation: { select: {
             contactId: true, zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
@@ -434,6 +462,9 @@ export async function aiRoutes(app: FastifyInstance) {
         const values = getAppliedSuggestionValues(message.metadata);
         if (!values) throw new AiError('AI_SOURCE_NOT_FOUND');
         const requested = validateAcceptedFields(acceptedFields, values);
+        if (isPat(request) && requested.some(({ field }) => field === 'tags')) {
+          return reply.status(403).send({ error: 'Áp dụng nhãn từ gợi ý AI trong CRM.', code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+        }
 
         // M55.3 2026-05-30: Mở rộng whitelist — thêm tags + propertyNeed (lưu vào
         // metadata.propertyNeed vì Contact schema chưa có cột riêng). Special handling:

@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import { Prisma } from '@prisma/client';
 import { loadCurrentPrincipal } from '../../auth/current-principal.js';
 import type { Resource, Action } from '../../rbac/permission-types.js';
 import { buildPrivacyContext } from '../../privacy/redact.js';
@@ -27,14 +28,19 @@ export type Viewer = {
   canManageMcp: boolean;
   canManageBots: boolean;
   unlocked: boolean;
+  patNickScope?: readonly string[];
 };
+export function chatbotPatNickScope(req: FastifyRequest) {
+  return req.mcpProvenance?.source === 'pat' ? req.mcpPatNickScope ?? [] : undefined;
+}
 export async function viewer(req: FastifyRequest, ...grants: ReadonlyArray<readonly [Resource, Action]>): Promise<Viewer> {
   const user = req.user!;
   const principal = await loadCurrentPrincipal(user, user.typ === 'access');
   check(principal, 'Phiên đã hết hạn hoặc tài khoản đã bị khoá.', 401);
   const { orgId, id: userId } = principal;
   const privacy = await buildPrivacyContext(req);
-  return actorViewer(orgId, userId, privacy.privacyUnlocked, ...grants);
+  const actor = await actorViewer(orgId, userId, privacy.privacyUnlocked, ...grants);
+  return { ...actor, patNickScope: chatbotPatNickScope(req) };
 }
 export async function actorViewer(
   orgId: string, userId: string, unlocked: boolean,
@@ -60,6 +66,7 @@ export function manage(v: Viewer) {
 }
 function readableAccount(v: Viewer) {
   return sql`${v.canReadConversations} AND a.org_id=${v.orgId} AND a.archived_at IS NULL
+    ${v.patNickScope === undefined ? Prisma.empty : sql`AND a.id=ANY(${v.patNickScope}::text[]) AND a.privacy_mode='sub'`}
     AND (a.privacy_mode='sub' OR (a.privacy_mode='main' AND a.owner_user_id=${v.userId} AND ${v.unlocked}))
     AND (a.owner_user_id=${v.userId} OR EXISTS(SELECT 1 FROM zalo_account_access acl
       WHERE acl.zalo_account_id=a.id AND acl.user_id=${v.userId} AND acl.permission IN ('read','chat','admin')))`;

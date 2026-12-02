@@ -15,6 +15,17 @@ export function isEnabledByDefault(value: string | undefined): boolean {
 
 export const isMcpPatEnabled = () => isEnabledByDefault(process.env.MCP_PAT_ENABLED);
 export const isMcpPatIssuanceEnabled = () => isMcpPatEnabled() && isEnabledByDefault(process.env.MCP_PAT_ISSUE_ENABLED);
+const patRolloutFlags = {
+  inbox: 'MCP_PAT_INBOX_ENABLED',
+  assistant: 'MCP_PAT_ASSISTANT_ENABLED',
+  organization: 'MCP_PAT_ORGANIZATION_ENABLED',
+  zalo: 'MCP_PAT_ZALO_ENABLED',
+} as const;
+export function isMcpPatRolloutEnabled(rollout: keyof typeof patRolloutFlags, env: NodeJS.ProcessEnv = process.env) {
+  const flag = env[patRolloutFlags[rollout]];
+  return flag === undefined || ['1', 'true'].includes(flag.trim().toLowerCase());
+}
+export const isMcpPatInboxEnabled = (env?: NodeJS.ProcessEnv) => isMcpPatRolloutEnabled('inbox', env);
 export const isMcpInternalEnabled = () => isEnabledByDefault(process.env.MCP_INTERNAL_ENABLED);
 export const isMcpApprovalsEnabled = () => isEnabledByDefault(process.env.MCP_APPROVALS_ENABLED);
 

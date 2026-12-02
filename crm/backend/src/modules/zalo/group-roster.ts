@@ -6,12 +6,14 @@ import { zaloOps, ZaloOpError } from '../../shared/zalo-operations.js';
 export const ROSTER_TTL = 6 * 60 * 60 * 1000;
 const RETRY_MS = 30_000;
 const LEASE_MS = 120_000;
+const GROUP_INFO_BATCH = 50;
+type Checkpoint = () => Promise<void>;
 type Scope = { orgId: string; zaloAccountId: string; groupId: string };
 type Profile = { id: string; dName?: string; displayName?: string; zaloName?: string; avatar?: string };
 type Grid = {
   groupId?: string; memberIds?: string[]; memVerList?: string[]; currentMems?: Profile[];
   adminIds?: string[]; creatorId?: string; totalMember?: number; hasMoreMember?: number;
-  setting?: { lockViewMember?: number };
+  setting?: { lockViewMember?: number | boolean };
   name?: string; groupName?: string; avt?: string; fullAvt?: string;
 };
 export type GroupInfoResult = { gridInfoMap?: Record<string, Grid>; removedsGroup?: string[] };
@@ -20,6 +22,28 @@ const ongoing = new Map<string, { task: Promise<Result>; expiresAt: number; revi
 const noChange: Result = { members: 0, friends: 0, truncated: true };
 const identity = ({ zaloAccountId, groupId }: Scope) => ({ zaloAccountId_groupId: { zaloAccountId, groupId } });
 const forbidden = () => new ZaloOpError('Không có quyền xem thành viên nhóm.', 'INVALID_PARAMS', 403);
+
+function isRosterAdmin(grid: Grid, zaloUid: string | null | undefined) {
+  return !!zaloUid && (grid.creatorId === zaloUid || Array.isArray(grid.adminIds) && grid.adminIds.includes(zaloUid));
+}
+
+export async function groupsWithVisibleRosters(accountId: string, zaloUid: string | null, memberGroupIds: string[]) {
+  const visible = new Set<string>();
+  const ids = [...new Set(memberGroupIds)];
+  for (let start = 0; start < ids.length; start += GROUP_INFO_BATCH) {
+    const batch = ids.slice(start, start + GROUP_INFO_BATCH);
+    const info = await zaloOps.getGroupInfo(accountId, batch) as GroupInfoResult | null;
+    for (const id of batch) {
+      const grid = info?.gridInfoMap?.[id];
+      if (!grid || (grid.groupId && grid.groupId !== id) || info?.removedsGroup?.includes(id)) continue;
+      const locked = grid.setting?.lockViewMember;
+      if (locked === 0 || locked === false || (locked === 1 || locked === true) && isRosterAdmin(grid, zaloUid)) {
+        visible.add(id);
+      }
+    }
+  }
+  return visible;
+}
 
 function shouldRefresh(state: GroupRoster, now: number) {
   if (state.leaseUntil) return +state.leaseUntil <= now;
@@ -39,7 +63,7 @@ function profileFields(p?: Profile) {
     avatarUrl: p?.avatar || undefined };
 }
 
-async function enrich(scope: Scope, revision: number, snapshotAt: Date) {
+async function enrich(scope: Scope, revision: number, snapshotAt: Date, checkpoint?: Checkpoint) {
   const missing = await prisma.groupMember.findMany({
     where: { ...scope, leftAt: null, lastSeenAt: { gte: snapshotAt }, displayName: null, zaloName: null },
     select: { memberUid: true },
@@ -48,12 +72,14 @@ async function enrich(scope: Scope, revision: number, snapshotAt: Date) {
   for (let i = 0; i < missing.length; i += 50) {
     const wanted = new Set(missing.slice(i, i + 50).map(m => m.memberUid));
     let profiles: Record<string, Profile>;
+    await checkpoint?.();
     try {
       const result = await zaloOps.getGroupMembersInfo(scope.zaloAccountId, [...wanted]) as { profiles?: Record<string, Profile> };
       profiles = result.profiles ?? {};
     } catch {
       break;
     }
+    await checkpoint?.();
     for (const [key, profile] of Object.entries(profiles)) {
       const uid = profile.id || key.split('_')[0];
       const fields = profileFields(profile);
@@ -64,23 +90,32 @@ async function enrich(scope: Scope, revision: number, snapshotAt: Date) {
       pending--;
     }
   }
+  await checkpoint?.();
   await prisma.groupRoster.updateMany({ where: { ...scope, revision },
     data: { profilesRetryAt: pending ? new Date(Date.now() + RETRY_MS) : null } });
 }
 
-async function refresh(scope: Scope, force: boolean, state: GroupRoster): Promise<Result> {
+async function refresh(scope: Scope, force: boolean, state: GroupRoster, checkpoint?: Checkpoint): Promise<Result> {
   const now = new Date();
   if (state.status === 'revoked') throw forbidden();
   if (!force && !shouldRefresh(state, +now)) return noChange;
   const revision = state.revision + 1;
+  await checkpoint?.();
   const claim = await prisma.groupRoster.updateMany({
     where: { ...scope, revision: state.revision, OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }] },
     data: { revision, lastAttemptAt: now, leaseUntil: new Date(+now + LEASE_MS) },
   });
   if (!claim.count) return noChange;
   const current = { ...scope, revision };
+  let accessChanged = false;
+  const check = checkpoint && (async () => {
+    try { await checkpoint(); }
+    catch (error) { accessChanged = true; throw error; }
+  });
   try {
+    await check?.();
     const info = await zaloOps.getGroupInfo(scope.zaloAccountId, scope.groupId) as GroupInfoResult;
+    await check?.();
     const grid = info.gridInfoMap?.[scope.groupId];
     if (!grid || (grid.groupId && grid.groupId !== scope.groupId) || info.removedsGroup?.includes(scope.groupId)) {
       if (info.removedsGroup?.includes(scope.groupId)) {
@@ -91,7 +126,7 @@ async function refresh(scope: Scope, force: boolean, state: GroupRoster): Promis
     }
     if (grid.setting?.lockViewMember) {
       const nick = await prisma.zaloAccount.findFirst({ where: { id: scope.zaloAccountId, orgId: scope.orgId }, select: { zaloUid: true } });
-      if (!nick?.zaloUid || ![grid.creatorId, ...(grid.adminIds ?? [])].includes(nick.zaloUid)) {
+      if (!isRosterAdmin(grid, nick?.zaloUid)) {
         await prisma.groupRoster.updateMany({ where: current, data: { status: 'hidden', leaseUntil: null } });
         throw forbidden();
       }
@@ -108,6 +143,7 @@ async function refresh(scope: Scope, force: boolean, state: GroupRoster): Promis
     })).map(row => row.zaloUidInNick));
 
     const applied = await tenantTransaction(async tx => {
+      await check?.();
       // This conditional write locks the group until its members and snapshot commit together.
       const updated = await tx.groupRoster.updateMany({ where: current, data: {
         status: complete ? 'complete' : 'partial', snapshotAt: now, profilesRetryAt: new Date(+now + LEASE_MS),
@@ -129,7 +165,7 @@ async function refresh(scope: Scope, force: boolean, state: GroupRoster): Promis
       return true;
     }, { timeout: 60_000 });
     if (!applied) return noChange;
-    await enrich(scope, revision, now);
+    await enrich(scope, revision, now, check);
     return { members: ids.length, friends: friends.size, truncated: !complete, grid };
   } catch (err) {
     const denied = err instanceof ZaloOpError && err.statusCode === 403;
@@ -137,32 +173,33 @@ async function refresh(scope: Scope, force: boolean, state: GroupRoster): Promis
       // A transient error while rechecking a hidden roster must release the
       // lease without restoring visibility to the old snapshot.
       await tx.groupRoster.updateMany({ where: current, data: { leaseUntil: null } });
-      await tx.groupRoster.updateMany({ where: { ...current, status: { notIn: ['hidden', 'revoked'] } },
+      if (!accessChanged) await tx.groupRoster.updateMany({ where: { ...current, status: { notIn: ['hidden', 'revoked'] } },
         data: { status: denied ? 'hidden' : 'stale' } });
     });
     throw err;
   }
 }
 
-function sync(scope: Scope, force: boolean, state: GroupRoster) {
+function sync(scope: Scope, force: boolean, state: GroupRoster, checkpoint?: Checkpoint) {
   const key = JSON.stringify([scope.orgId, scope.zaloAccountId, scope.groupId]);
   const active = ongoing.get(key);
   if (active && active.expiresAt > Date.now() && state.revision <= active.revision &&
       (!state.leaseUntil || +state.leaseUntil > Date.now())) return active.task;
-  const task = refresh(scope, force, state).finally(() => {
+  const task = refresh(scope, force, state, checkpoint).finally(() => {
     if (ongoing.get(key)?.task === task) ongoing.delete(key);
   });
   ongoing.set(key, { task, expiresAt: Date.now() + LEASE_MS, revision: state.revision + 1 });
   return task;
 }
 
-export async function scanGroupRoster(orgId: string, zaloAccountId: string, groupId: string) {
+export async function scanGroupRoster(orgId: string, zaloAccountId: string, groupId: string, checkpoint?: Checkpoint) {
   const scope = { orgId, zaloAccountId, groupId };
   return withTenant(orgId, async () => {
+    await checkpoint?.();
     const initial = await ensureState(scope);
     const alreadyClaimed = !!initial.leaseUntil && +initial.leaseUntil > Date.now();
     if (!alreadyClaimed) {
-      const result = await sync(scope, true, initial);
+      const result = await sync(scope, true, initial, checkpoint);
       if (result !== noChange) return result;
     }
 
@@ -172,6 +209,7 @@ export async function scanGroupRoster(orgId: string, zaloAccountId: string, grou
     const deadline = Date.now() + LEASE_MS;
     let pollMs = 100;
     for (;;) {
+      await checkpoint?.();
       const totals = await tenantTransaction(async tx => {
         const state = await tx.groupRoster.findFirstOrThrow({ where: scope });
         if (state.status === 'revoked' || (state.status === 'hidden' && !state.leaseUntil)) throw forbidden();

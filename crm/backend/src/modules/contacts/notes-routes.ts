@@ -15,6 +15,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { parseAppointmentFromText } from '../ai/ai-service.js';
+import { patCrmContactPrivacyWhere } from './pat-crm-scope.js';
 import { assertContactVisible, contactWriteWhere } from './contact-scope.js';
 
 const NOTE_INCLUDE = {
@@ -30,6 +31,13 @@ async function canUseNote(request: FastifyRequest, contactId: string) {
   if (!(await assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId }))) return false;
   const privacy = await buildPrivacyContext(request);
   return !(await buildOffendingContactIds([contactId], privacy)).has(contactId);
+}
+
+function editableNoteWhere(request: FastifyRequest, id: string) {
+  const { id: userId, orgId, role: legacyRole } = request.user!;
+  const writable = contactWriteWhere({ userId, orgId, legacyRole });
+  const privacy = patCrmContactPrivacyWhere(request);
+  return { id, orgId, contact: privacy ? { AND: [writable, privacy] } : writable };
 }
 
 export async function notesRoutes(app: FastifyInstance): Promise<void> {
@@ -131,7 +139,7 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: { id: string }; Body: { body: string } }>('/api/v1/notes/:id', { preHandler: requireGrant('contact', 'edit') }, async (request, reply) => {
     try {
       const user = request.user!;
-      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId, contact: contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role }) } });
+      const note = await prisma.note.findFirst({ where: editableNoteWhere(request, request.params.id) });
       if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
       // Author only — manager/admin có thể override sau (Phase 2)
       if (note.authorUserId !== user.id) return reply.status(403).send({ error: 'Forbidden — not your note' });
@@ -141,7 +149,7 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
       if (body.length > 5000) return reply.status(400).send({ error: 'Body too long' });
 
       const updated = await prisma.note.update({
-        where: { id: note.id },
+        where: { ...editableNoteWhere(request, note.id), authorUserId: user.id },
         data: { body },
         include: NOTE_INCLUDE,
       });
@@ -156,12 +164,19 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>('/api/v1/notes/:id', { preHandler: requireGrant('contact', 'edit') }, async (request, reply) => {
     try {
       const user = request.user!;
-      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId, contact: contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role }) } });
+      const note = await prisma.note.findFirst({ where: editableNoteWhere(request, request.params.id) });
       if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
       if (note.authorUserId !== user.id && user.role !== 'admin' && user.role !== 'owner') {
         return reply.status(403).send({ error: 'Forbidden' });
       }
-      await prisma.note.delete({ where: { id: note.id } });
+      if (request.mcpProvenance?.source === 'pat') {
+        const { count } = await prisma.note.deleteMany({
+          where: { ...editableNoteWhere(request, note.id), authorUserId: user.id, replies: { none: {} } },
+        });
+        if (!count) return reply.code(404).send({ error: 'Editable note without replies not found' });
+      } else {
+        await prisma.note.delete({ where: { id: note.id } });
+      }
       return { ok: true };
     } catch (err) {
       logger.error('[notes] Delete error:', err);
@@ -177,7 +192,7 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
       const emoji = (request.body?.emoji || '').trim();
       if (!emoji || emoji.length > 16) return reply.status(400).send({ error: 'Invalid emoji' });
 
-      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId, contact: contactWriteWhere({ userId: user.id, orgId: user.orgId, legacyRole: user.role }) }, select: { id: true, contactId: true } });
+      const note = await prisma.note.findFirst({ where: editableNoteWhere(request, request.params.id), select: { id: true, contactId: true } });
       if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
 
       const existing = await prisma.noteReaction.findUnique({

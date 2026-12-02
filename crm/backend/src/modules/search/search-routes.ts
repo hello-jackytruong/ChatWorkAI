@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { patCrmAppointmentSourceWhere, patCrmContactPrivacyWhere, patCrmNickWhere } from '../contacts/pat-crm-scope.js';
 import { getContactScope } from '../contacts/contact-scope.js';
 import { buildPrivacyContext } from '../privacy/redact.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
@@ -27,11 +28,12 @@ export async function searchRoutes(app: FastifyInstance) {
     ]);
     const { orgId } = user;
     const visibleContacts = scope?.accessibleContactIds;
+    const patNick = patCrmNickWhere(request);
     const contactScope = {
       orgId,
       mergedInto: null,
       ...(visibleContacts && { id: { in: visibleContacts } }),
-      friends: {
+      friends: patCrmContactPrivacyWhere(request)?.friends ?? {
         none: {
           orgId,
           zaloAccount: {
@@ -60,9 +62,11 @@ export async function searchRoutes(app: FastifyInstance) {
         where: {
           isDeleted: false,
           content: { contains: term, mode: 'insensitive' },
+          ...(patNick && { contentType: 'text' }),
           conversation: {
             orgId, deletedAt: null,
-            zaloAccount: {
+            ...(patNick && { isVirtual: false }),
+            zaloAccount: patNick ?? {
               orgId,
               AND: [DISPLAYABLE_NICK_WHERE, visibleZaloContentWhere(user.id, privacy.privacyUnlocked)],
             },
@@ -83,6 +87,7 @@ export async function searchRoutes(app: FastifyInstance) {
       appointmentsAllowed ? prisma.appointment.findMany({
         where: {
           orgId,
+          ...patCrmAppointmentSourceWhere(request),
           contact: contactScope,
           OR: [
             { notes: { contains: term, mode: 'insensitive' } },

@@ -180,7 +180,7 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
   expose('configure_chatbot_mcp_connection', 'Configure an organization MCP endpoint with an allowlist and an optional existing secret reference. Supply a public HTTPS URL and, when required, a stored secret reference.', {
     connection: z.strictObject(connectionFields),
   }, ({ connection }) => request('/mcp-connections', { method: 'POST', body: connection }), admin, true);
-  expose('update_chatbot_mcp_connection', 'Change or disable an organization MCP connection by revision. Secret values use the signed-in CRM credential flow.', {
+  expose('update_chatbot_mcp_connection', 'Change or disable a saved MCP connection by revision. With a workspace token, use CRM to change its endpoint or credential, edit the tools of an active connection, or enable a connection.', {
     connectionId: id, ...expected, settings: z.strictObject(connectionFields).partial(),
   }, ({ connectionId, expectedRevision, settings }) => request(connection(connectionId), { method: 'PATCH', body: { expectedRevision, ...settings } }), admin, true);
   expose('test_chatbot_mcp_connection', 'Discover the approved tool names on the configured MCP endpoint. Optionally limit the check to an assistant draft selection.', {
@@ -195,7 +195,7 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
     ({ accountIds }) => request('/bot-options', { query: { accounts: accountIds.join(',') } }));
   expose('create_chatbot_bot', 'Create a disabled duty bot and assign it to unbound nick accounts.', { ...botFields, confirmRisk: confirm.optional() },
     body => request('/bots', { method: 'POST', body }), admin, true);
-  expose('update_chatbot_bot', 'Update duty bot settings. Confirm changes that can broaden coverage or allow external action.', {
+  expose('update_chatbot_bot', 'Update duty bot settings at the current revision. A workspace token can edit a paused bot in human or draft mode. Use CRM to change active duty, automatic replies or friend acceptance.', {
     botId: id, ...expected, ...optionalFields(botFields), confirmRisk: confirm.optional(),
   }, ({ botId, ...body }) => request(bot(botId), { method: 'PATCH', body }), admin, true);
   expose('enable_chatbot_bot', 'Start duty on the configured nick accounts. This may send replies and accept configured friend invitations.', {

@@ -33,8 +33,30 @@ function assistantFields(body: Input) {
   };
 }
 export type AssistantFields = ReturnType<typeof assistantFields>;
+export function assistantMcpToolIds(toolAllowlist: unknown, mcpToolIds: unknown): string[] {
+  const internal = internalMcpTools.filter(tool => tool !== 'add_contact_note' &&
+    Array.isArray(toolAllowlist) && toolAllowlist.includes(tool));
+  const connected = Array.isArray(mcpToolIds)
+    ? mcpToolIds.filter((tool): tool is string => typeof tool === 'string' && /^mcp:[\w-]{1,48}\/[\w.-]{1,128}$/.test(tool))
+    : [];
+  return [...new Set([...internal, ...connected])];
+}
+
+export async function scopeAssistantDocuments<T extends Pick<AssistantFields, 'documentIds'>>(v: Viewer, items: T[]): Promise<T[]> {
+  const documentIds = [...new Set(items.flatMap(item => item.documentIds ?? []))];
+  if (!documentIds.length) return items;
+  const visible = v.canReadKnowledge
+    ? await rows<{ id: string }>(sql`SELECT d.id FROM chatbot_documents d
+      WHERE ${documentAccess(v)} AND d.id IN (${Prisma.join(documentIds)})`)
+    : [];
+  const allowed = new Set(visible.map(row => row.id));
+  return items.map(item => ({
+    ...item, documentIds: item.documentIds?.filter(id => allowed.has(id)) ?? null,
+  }));
+}
+
 async function validateResources(v: Viewer, id: string, draft: AssistantFields, tx?: Tx) {
-  if (draft.toolAllowlist.some(tool => tool !== 'add_contact_note' && internalMcpTools.some(id => id === tool))) {
+  if (assistantMcpToolIds(draft.toolAllowlist, draft.mcpToolIds).length) {
     check(v.canUseMcp, 'Cần quyền dùng MCP để chọn công cụ CRM.', 403);
   }
   if (draft.documentIds?.length) {
@@ -45,7 +67,6 @@ async function validateResources(v: Viewer, id: string, draft: AssistantFields, 
     check(allowed.length === draft.documentIds.length, 'Một số tài liệu nằm ngoài phạm vi truy cập hoặc thuộc trợ lý khác.');
   }
   if (draft.mcpToolIds?.length) {
-    check(v.canUseMcp, 'Cần quyền dùng MCP để chọn công cụ.', 403);
     const allowed = new Set((await connectedToolOptions(v.orgId, tx)).connections.flatMap(c => c.tools.map(t => t.id)));
     check(draft.provider === 'openai' && draft.mcpToolIds.every(id => allowed.has(id)), 'Model hoặc tổ chức chưa hỗ trợ một công cụ MCP đã chọn.');
   }
@@ -166,30 +187,30 @@ async function resolveSkills(org: string, ids: string[], tx?: Tx) {
   return ids.map((id) => data.find((r) => r.revisionId === id)!);
 }
 export async function publishAssistant(v: Viewer, id: string, expected: unknown) {
-  const { orgId: org, userId: user } = v;
+  await validateAssistantPublication(v.orgId, id, expected);
+  return tenantTransaction(tx => publishValidatedAssistant(v, id, expected, tx));
+}
+
+export async function validateAssistantPublication(org: string, id: string, expected: unknown) {
   const before = await assistant(org, id);
   revision(expected, before.revision);
   await validateCapability(org, before.draft);
-  return tenantTransaction(async (tx) => {
-    const current = await assistant(org, id, tx, true);
-    revision(expected, current.revision);
-    check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
-    await validateResources(v, id, current.draft, tx);
-    await resolveSkills(org, current.draft.skillRevisionIds, tx);
-    const rid = randomUUID(),
-      next = current.revision + 1;
-    await tx.$executeRaw`INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
-      VALUES(${rid},${org},${id},${next},${JSON.stringify(current.draft)}::jsonb,${user})`;
-    return dto(
-      (
-        await rows<AssistantRow>(
-          sql`UPDATE chatbot_assistants SET revision=${next},published_revision_id=${rid}
-      WHERE org_id=${org} AND id=${id} RETURNING ${assistantCols}`,
-          tx,
-        )
-      )[0],
-    );
-  });
+}
+
+export async function publishValidatedAssistant(v: Viewer, id: string, expected: unknown, tx: Tx) {
+  const { orgId: org, userId: user } = v;
+  const current = await assistant(org, id, tx, true);
+  revision(expected, current.revision);
+  check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
+  await validateResources(v, id, current.draft, tx);
+  await resolveSkills(org, current.draft.skillRevisionIds, tx);
+  const rid = randomUUID(),
+    next = current.revision + 1;
+  await tx.$executeRaw`INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+    VALUES(${rid},${org},${id},${next},${JSON.stringify(current.draft)}::jsonb,${user})`;
+  const [published] = await rows<AssistantRow>(sql`UPDATE chatbot_assistants SET revision=${next},published_revision_id=${rid}
+    WHERE org_id=${org} AND id=${id} RETURNING ${assistantCols}`, tx);
+  return dto(published);
 }
 export async function assistantRevisions(org: string, id: string, params: Input) {
   await assistant(org, id);

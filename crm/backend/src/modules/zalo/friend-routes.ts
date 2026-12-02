@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
-import { resolveAccount, checkAccess, handleError, getAccessibleZaloAccountIds } from './zalo-route-helpers.js';
+import { resolveAccount, checkAccess, handleError, getAccessibleZaloAccountIds, requirePatKnownFriend } from './zalo-route-helpers.js';
 import { getZaloScope } from './zalo-scope.js';
 import { markFriendRequestSent } from './friend-event-handler.js';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -17,6 +17,9 @@ import { syncAccountFully } from './friend-sync-service.js';
 import { zaloPool } from './zalo-pool.js';
 import { logger } from '../../shared/utils/logger.js';
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
+import { getContactScope } from '../contacts/contact-scope.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 
 // Phase metrics layer 2026-05-22: hash SĐT trước khi log để privacy + dedup.
 function hashPhone(phone: string): string {
@@ -25,6 +28,26 @@ function hashPhone(phone: string): string {
 
 const BASE = '/api/v1/zalo-accounts/:accountId/friends';
 const sendingRequests = new Set<string>();
+
+const patFriendFields = {
+  id: true, zaloAccountId: true, zaloUidInNick: true, zaloDisplayName: true, aliasInNick: true, relationshipKind: true,
+  friendshipStatus: true, zaloAvatarUrl: true, statusId: true, leadScore: true, lastInteractionAt: true,
+} as const satisfies Prisma.FriendSelect;
+
+async function patFriendSearch(request: FastifyRequest, q: string, contacts: Prisma.ContactWhereInput[]): Promise<Prisma.FriendWhereInput> {
+  const user = request.user!;
+  const matches: Prisma.FriendWhereInput[] = [
+    { zaloUidInNick: q }, { zaloDisplayName: { contains: q, mode: 'insensitive' } },
+    { aliasInNick: { contains: q, mode: 'insensitive' } },
+  ];
+  if (await userHasGrant(user.id, 'contact', 'access')) {
+    const scope = await getContactScope(user.id, user.orgId, user.role);
+    matches.push({ contact: { orgId: user.orgId, OR: contacts,
+      ...(scope.accessibleContactIds && { id: { in: scope.accessibleContactIds } }) } });
+  }
+  return { OR: matches };
+}
+
 
 export async function friendRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
@@ -43,6 +66,7 @@ export async function friendRoutes(app: FastifyInstance) {
       statusId = '',
     } = request.query as { kind?: string; page?: string; limit?: string; search?: string; sortBy?: string; statusId?: string };
     const user = request.user!;
+    const isPat = request.mcpProvenance?.source === 'pat';
     if (!await checkAccess(request, reply, accountId, 'read')) return;
     try {
       await resolveAccount(accountId, user.orgId);
@@ -59,13 +83,13 @@ export async function friendRoutes(app: FastifyInstance) {
         // Phone fast path: normalize input canonical → exact match phoneNormalized
         // (indexed). Tránh OR contains nhiều variants chậm.
         const canonicalPhone = normalizePhone(q);
-        const contactOr: Record<string, unknown>[] = [
+        const contactOr: Prisma.ContactWhereInput[] = [
           { fullName: { contains: q, mode: 'insensitive' } },
           { crmName:  { contains: q, mode: 'insensitive' } },
         ];
         if (canonicalPhone) contactOr.push({ phoneNormalized: { equals: canonicalPhone } });
         // Search Friend per-identity + Contact OR ở 1 wrapper.
-        where.AND = [
+        where.AND = isPat ? [await patFriendSearch(request, q, contactOr)] : [
           { OR: [
             { contact: { OR: contactOr } },
             { zaloUidInNick:   { equals: q } },
@@ -79,14 +103,10 @@ export async function friendRoutes(app: FastifyInstance) {
 
       const orderBy = buildFriendOrderBy(sortBy);
 
+      const options = { where, orderBy, skip: (pageNum - 1) * limitNum, take: limitNum };
       const [friends, total, countsRaw] = await Promise.all([
-        prisma.friend.findMany({
-          where,
-          include: FRIEND_INCLUDE_WITH_CONTACT,
-          orderBy,
-          skip: (pageNum - 1) * limitNum,
-          take: limitNum,
-        }),
+        isPat ? prisma.friend.findMany({ ...options, select: patFriendFields })
+          : prisma.friend.findMany({ ...options, include: FRIEND_INCLUDE_WITH_CONTACT }),
         prisma.friend.count({ where }),
         prisma.friend.groupBy({
           by: ['relationshipKind'],
@@ -96,12 +116,13 @@ export async function friendRoutes(app: FastifyInstance) {
       ]);
 
       const counts = Object.fromEntries(countsRaw.map((g) => [g.relationshipKind, g._count]));
+      if (isPat) return { friends, total, counts, page: pageNum, limit: limitNum };
       // PRIVACY 2026-06-11 (audit C7/H4): redact Friend row thuộc nick main non-owner
       // (blur preview tin/alias/danh tính Zalo + Contact PII nhúng).
       const { buildPrivacyContext, redactFriend } = await import('../privacy/redact.js');
       const privacyCtx = await buildPrivacyContext(request);
       return {
-        friends: friends.map((f) => redactFriend(toFriendDto(f) as any, privacyCtx)),
+        friends: friends.map((f) => redactFriend(toFriendDto(f as Parameters<typeof toFriendDto>[0]) as any, privacyCtx)),
         total,
         counts,
         page: pageNum,
@@ -116,6 +137,7 @@ export async function friendRoutes(app: FastifyInstance) {
   // Phục vụ FriendsView "Tất cả nick" mode. Flat per-pair: 1 KH × N nick chăm → N rows.
   app.get('/api/v1/friends-db/all-nicks', { preHandler: requireGrant('friend', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
+    const isPat = request.mcpProvenance?.source === 'pat';
     const {
       kind = 'all',
       page = '1',
@@ -128,8 +150,9 @@ export async function friendRoutes(app: FastifyInstance) {
       // Phase Zalo Account Mutation Gate 2026-05-27: migrate sang getZaloScope
       // (helper cũ getAccessibleZaloAccountIds chỉ ACL+owned, KHÔNG cascade dept.
       // Trưởng phòng giờ thấy friend nick cấp dưới).
-      const scope = await getZaloScope(user.id, user.orgId, user.role);
-      const accessibleIds = scope.accessibleIds;
+      const accessibleIds = isPat
+        ? [...(request.mcpPatNickScope ?? [])]
+        : (await getZaloScope(user.id, user.orgId, user.role)).accessibleIds;
 
       if (accessibleIds.length === 0) {
         return { friends: [], total: 0, counts: {}, page: 1, limit: parseInt(limit, 10) || 25 };
@@ -148,12 +171,12 @@ export async function friendRoutes(app: FastifyInstance) {
       if (search.trim()) {
         const q = search.trim();
         const canonicalPhone = normalizePhone(q);
-        const contactOr: Record<string, unknown>[] = [
+        const contactOr: Prisma.ContactWhereInput[] = [
           { fullName: { contains: q, mode: 'insensitive' } },
           { crmName:  { contains: q, mode: 'insensitive' } },
         ];
         if (canonicalPhone) contactOr.push({ phoneNormalized: { equals: canonicalPhone } });
-        where.AND = [
+        where.AND = isPat ? [await patFriendSearch(request, q, contactOr)] : [
           { OR: [
             { contact: { OR: contactOr } },
             { zaloUidInNick:   { equals: q } },
@@ -167,14 +190,10 @@ export async function friendRoutes(app: FastifyInstance) {
 
       const orderBy = buildFriendOrderBy(sortBy);
 
+      const options = { where, orderBy, skip: (pageNum - 1) * limitNum, take: limitNum };
       const [friends, total, countsRaw] = await Promise.all([
-        prisma.friend.findMany({
-          where,
-          include: FRIEND_INCLUDE_WITH_CONTACT,
-          orderBy,
-          skip: (pageNum - 1) * limitNum,
-          take: limitNum,
-        }),
+        isPat ? prisma.friend.findMany({ ...options, select: patFriendFields })
+          : prisma.friend.findMany({ ...options, include: FRIEND_INCLUDE_WITH_CONTACT }),
         prisma.friend.count({ where }),
         prisma.friend.groupBy({
           by: ['relationshipKind'],
@@ -184,12 +203,13 @@ export async function friendRoutes(app: FastifyInstance) {
       ]);
 
       const counts = Object.fromEntries(countsRaw.map((g) => [g.relationshipKind, g._count]));
+      if (isPat) return { friends, total, counts, page: pageNum, limit: limitNum, accessibleNicks: accessibleIds.length };
       // PRIVACY 2026-06-11 (audit C7/H11): trưởng phòng cascade thấy nick main cấp dưới
       // qua getZaloScope → redact preview/alias/PII của Friend thuộc nick main non-owner.
       const { buildPrivacyContext, redactFriend } = await import('../privacy/redact.js');
       const privacyCtx = await buildPrivacyContext(request);
       return {
-        friends: friends.map((f) => redactFriend(toFriendDto(f) as any, privacyCtx)),
+        friends: friends.map((f) => redactFriend(toFriendDto(f as Parameters<typeof toFriendDto>[0]) as any, privacyCtx)),
         total,
         counts,
         page: pageNum,
@@ -248,6 +268,9 @@ export async function friendRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, user.orgId);
       const data = await zaloOps.getAllFriends(accountId);
+      if (request.mcpProvenance?.source === 'pat' && Array.isArray(data)) return {
+        data: data.map(({ userId, displayName, zaloName }) => ({ userId, displayName, zaloName })),
+      };
       return { data };
     } catch (err) {
       return handleError(reply, err, 'friend-op');
@@ -278,11 +301,13 @@ export async function friendRoutes(app: FastifyInstance) {
     const { accountId } = request.params as { accountId: string };
     const body = (request.body || {}) as { phone?: string };
     const user = request.user!;
-    if (!body.phone) return reply.status(400).send({ error: 'phone required' });
+    if (typeof body.phone !== 'string' || !body.phone) return reply.status(400).send({ error: 'phone required' });
     if (!await checkAccess(request, reply, accountId, 'read')) return;
     // Normalize: Zalo findUser nhận format không có + (e.g. 84xxx hoặc 0xxx ok cả 2).
     const phone = body.phone.replace(/[^\d]/g, '');
-    if (phone.length < 9) return reply.status(400).send({ error: 'phone format invalid' });
+    if (phone.length < 9 || (request.mcpProvenance?.source === 'pat' && phone.length > 15)) {
+      return reply.status(400).send({ error: 'phone format invalid' });
+    }
     // Phase metrics layer 2026-05-22: log MỌI lookup attempt (kể cả lỗi)
     // dùng cho dashboard "Phone search today" + automation rate-limit.
     const phoneHash = hashPhone(phone);
@@ -318,10 +343,10 @@ export async function friendRoutes(app: FastifyInstance) {
         found: true,
         uid,
         zaloName: String(u.zaloName || u.zalo_name || u.displayName || u.display_name || '') || null,
-        username: String(u.username || '') || null,
-        globalId: String(u.globalId || '') || null,
         avatar: String(u.avatar || '') || null,
-        phone,
+        ...(request.mcpProvenance?.source !== 'pat' && {
+          username: String(u.username || '') || null, globalId: String(u.globalId || '') || null, phone,
+        }),
       });
     } catch (err: unknown) {
       const e = err as { code?: string; message?: string };
@@ -345,7 +370,8 @@ export async function friendRoutes(app: FastifyInstance) {
       }
       // Default: treat as not found (Zalo phổ biến throw cho phone lạ)
       await logEvent('no_zalo', null, e?.code ?? null);
-      return reply.send({ found: false, reason: 'lookup_failed', detail: String(e?.message || err) });
+      return reply.send({ found: false, reason: 'lookup_failed',
+        ...(request.mcpProvenance?.source !== 'pat' && { detail: String(e?.message || err) }) });
     }
   });
 
@@ -417,6 +443,7 @@ export async function friendRoutes(app: FastifyInstance) {
     try {
       if (!await checkAccess(request, reply, accountId, 'read')) return;
       await resolveAccount(accountId, user.orgId);
+      if (!await requirePatKnownFriend(request, reply, accountId, userId)) return;
       const data = await zaloOps.getFriendRequestStatus(accountId, userId);
       return { data };
     } catch (err) {

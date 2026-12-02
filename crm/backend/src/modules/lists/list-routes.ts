@@ -22,6 +22,8 @@ import { parseAndDedup, parseRawText, detectInternalDup } from './list-import-se
 import { kickoffEnrichment } from './list-enrichment-service.js';
 import { buildMessagesFromState, type SystemMessage } from './list-system-messages.js';
 import { randomUUID } from 'node:crypto';
+import { getContactScope } from '../contacts/contact-scope.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { getOwnerScope, applyOwnerScope } from '../rbac/owner-scope.js';
 // Phase Multi-Source Lead Ads 2026-05-27 — cache invalidation khi đổi integrationKey
@@ -30,6 +32,32 @@ import { invalidateCacheForList } from '../integrations/_shared/meta-campaign-ca
 // Phase Multi-Source Lead Ads 2026-05-27 — #KEY validation (A-Z0-9 + dash, 1-32)
 // Normalize uppercase. UI auto-uppercase trước khi gửi, server gate lại.
 const INTEGRATION_KEY_REGEX = /^[A-Z0-9-]{1,32}$/;
+
+const patListFields = {
+  id: true, name: true, iconEmoji: true, sourceType: true, status: true, archivedAt: true,
+  startedAt: true, endedAt: true, createdAt: true, createdById: true, totalEntries: true, validEntries: true,
+  invalidEntries: true, dupInListEntries: true, dupCrossListEntries: true, dupWithContactEntries: true,
+  hasZaloEntries: true, noZaloEntries: true, pendingLookupEntries: true,
+} as const satisfies Prisma.CustomerListSelect;
+
+function validPatPreview(body: { rawText?: unknown; rows?: unknown }) {
+  if (typeof body !== 'object' || Object.keys(body).some(key => key !== 'rawText' && key !== 'rows')) return false;
+  if (body.rawText !== undefined) return body.rows === undefined &&
+    typeof body.rawText === 'string' && body.rawText.length <= 200_000 && Boolean(body.rawText.trim());
+  if (!Array.isArray(body.rows) || !body.rows.length || body.rows.length > 1000) return false;
+  return body.rows.every(row => row && typeof row === 'object' && !Array.isArray(row) &&
+    Object.keys(row).every(key => ['phone', 'name', 'personalNote'].includes(key)) &&
+    typeof row.phone === 'string' && Boolean(row.phone.trim()) && row.phone.length <= 80 &&
+    (row.name == null || typeof row.name === 'string' && row.name.length <= 160) &&
+    (row.personalNote == null || typeof row.personalNote === 'string' && row.personalNote.length <= 400));
+}
+
+async function patPreviewScopes(user: { id: string; orgId: string; role: string }) {
+  const scope = await getOwnerScope({ userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list' });
+  const contactIds = await userHasGrant(user.id, 'contact', 'access')
+    ? (await getContactScope(user.id, user.orgId, user.role)).accessibleContactIds : [];
+  return { list: applyOwnerScope(scope), contact: contactIds ? { id: { in: contactIds } } : {} };
+}
 
 export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -84,30 +112,11 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
             skip: (pageNum - 1) * limitNum,
             take: limitNum,
             select: {
-              id: true,
-              name: true,
-              iconEmoji: true,
-              sourceType: true,
-              status: true,
-              archivedAt: true,
-              startedAt: true,
-              endedAt: true,
-              createdAt: true,
-              createdById: true,
-              totalEntries: true,
-              validEntries: true,
-              invalidEntries: true,
-              dupInListEntries: true,
-              dupCrossListEntries: true,
-              dupWithContactEntries: true,
-              hasZaloEntries: true,
-              noZaloEntries: true,
-              pendingLookupEntries: true,
+              ...patListFields,
               // Phase Multi-Source Lead Ads 2026-05-27
-              integrationKey: true,
-              displayInlineFields: true,
-              shareableToPool: true,
-              leadNotifyEnabled: true,
+              ...(request.mcpProvenance?.source !== 'pat' && {
+                integrationKey: true, displayInlineFields: true, shareableToPool: true, leadNotifyEnabled: true,
+              }),
             },
           }),
           prisma.customerList.count({ where }),
@@ -118,6 +127,22 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
             _sum: { totalEntries: true, hasZaloEntries: true },
           }),
         ]);
+
+        // Stats band — đếm trên toàn tập whereBase (mọi nhóm nguồn), KHÔNG theo trang.
+        const AUTO_SOURCES = new Set(['leadads', 'api']);
+        let leadAdsLists = 0, pasteLists = 0, sumEntries = 0, sumHasZalo = 0;
+        for (const g of bySource) {
+          const c = g._count._all;
+          if (AUTO_SOURCES.has(g.sourceType)) leadAdsLists += c;
+          else pasteLists += c;
+          sumEntries += g._sum.totalEntries ?? 0;
+          sumHasZalo += g._sum.hasZaloEntries ?? 0;
+        }
+
+        const summary = { total, page: pageNum, limit: limitNum, stats: {
+          totalLists: leadAdsLists + pasteLists, leadAdsLists, pasteLists, totalEntries: sumEntries, totalHasZalo: sumHasZalo,
+        } };
+        if (request.mcpProvenance?.source === 'pat') return { lists, ...summary };
 
         // Fetch creator info (join manual để giảm payload)
         const creatorIds = [...new Set(lists.map((l) => l.createdById))];
@@ -154,35 +179,14 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
           }
         }
 
-        // Stats band — đếm trên toàn tập whereBase (mọi nhóm nguồn), KHÔNG theo trang.
-        const AUTO_SOURCES = new Set(['leadads', 'api']);
-        let leadAdsLists = 0, pasteLists = 0, sumEntries = 0, sumHasZalo = 0;
-        for (const g of bySource) {
-          const c = g._count._all;
-          if (AUTO_SOURCES.has(g.sourceType)) leadAdsLists += c;
-          else pasteLists += c;
-          sumEntries += g._sum.totalEntries ?? 0;
-          sumHasZalo += g._sum.hasZaloEntries ?? 0;
-        }
-
         return {
+          ...summary,
           lists: lists.map((l) => ({
             ...l,
             createdBy: creatorMap.get(l.createdById) ?? null,
             fbLocked: fbLockedIds.has(l.id),
-            // Nền tảng có lead trong tệp (['fb-leadads','tiktok-leadgen','zalo-ads']); rỗng = thủ công/chưa có lead.
             platforms: platformsByList.get(l.id) ?? [],
           })),
-          total,
-          page: pageNum,
-          limit: limitNum,
-          stats: {
-            totalLists: leadAdsLists + pasteLists,
-            leadAdsLists,
-            pasteLists,
-            totalEntries: sumEntries,
-            totalHasZalo: sumHasZalo,
-          },
         };
       } catch (err) {
         logger.error({ err }, '[customer-lists] list failed');
@@ -201,14 +205,15 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const user = request.user!;
       const body = request.body ?? {};
+      const isPat = request.mcpProvenance?.source === 'pat';
+      if (isPat && !validPatPreview(body)) return reply.status(400).send({ error: 'rawText_or_rows_required' });
       const input = body.rows && body.rows.length ? body.rows : (body.rawText ?? '');
       if (typeof input === 'string' ? !input.trim() : input.length === 0) {
         return reply.status(400).send({ error: 'rawText_or_rows_required' });
       }
       try {
         const { lines, internalDup, crossListDup, crmContactDup } = await parseAndDedup(
-          input,
-          user.orgId,
+          input, user.orgId, isPat ? await patPreviewScopes(user) : undefined,
         );
         return {
           total: lines.length,
@@ -217,7 +222,7 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
           dupInList: internalDup.size,
           dupCrossList: crossListDup.size,
           dupWithCrm: crmContactDup.size,
-          sample: lines.slice(0, 10),
+          ...(!isPat && { sample: lines.slice(0, 10) }),
         };
       } catch (err) {
         logger.error({ err }, '[customer-lists] dry-run failed');
@@ -469,6 +474,10 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
       });
       const lWhere: any = { id, orgId: user.orgId };
       Object.assign(lWhere, applyOwnerScope(ownerScope));
+      if (request.mcpProvenance?.source === 'pat') {
+        return await prisma.customerList.findFirst({ where: lWhere, select: patListFields }) ??
+          reply.status(404).send({ error: 'not_found' });
+      }
       const list = await prisma.customerList.findFirst({
         where: lWhere,
       });
@@ -503,6 +512,12 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
     const writeWhere = { id, orgId: user.orgId, ...applyOwnerScope(scope) };
     if (!await prisma.customerList.findFirst({ where: writeWhere, select: { id: true } })) return reply.status(404).send({ error: 'not_found' });
     const { name, iconEmoji, integrationKey, displayInlineFields, shareableToPool } = request.body ?? {};
+    if (request.mcpProvenance?.source === 'pat' && (Object.keys(request.body ?? {}).some(key => !['name', 'iconEmoji'].includes(key)) ||
+        (name !== undefined && typeof name !== 'string') ||
+        (iconEmoji != null && (typeof iconEmoji !== 'string' || iconEmoji.length > 24)))) {
+      return reply.status(400).send({ error: 'invalid_list_metadata' });
+    }
+
 
     const data: {
       name?: string;

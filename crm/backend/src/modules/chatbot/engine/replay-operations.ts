@@ -107,6 +107,10 @@ async function enqueue(request: FastifyRequest, v: Viewer, originId: string, cas
         AND job.principal_id=${v.userId} AND job.kind=${kind} AND job.idempotency_key=${idempotencyKey}`, tx);
     if (previous) {
       check(previous.requestHash === requestHash, 'Mã chống trùng đã gắn với yêu cầu khác.', 409);
+      if (request.mcpProvenance?.source === 'pat')
+        check(previous.mcpProvenance?.connectionId === request.mcpProvenance.connectionId &&
+          previous.mcpProvenance?.generation === request.mcpProvenance.generation,
+          'Mã chống trùng đã gắn với yêu cầu khác.', 409);
       return previous;
     }
     check(kind === 'draft' ? draftEnabled() : enabled(), 'Chạy lại đang tắt.', 503);
@@ -199,13 +203,19 @@ export function processReplayOperation(orgId: string) {
       return true;
     }
     const resolveViewer = async () => {
+      let patNickScope: readonly string[] | undefined;
+      if (job.mcpProvenance?.source === 'pat') {
+        const denied = await authorizeMcpDispatch(job.mcpProvenance, true, ids => { patNickScope = ids; });
+        check(!denied && patNickScope?.length, 'Không có quyền truy cập.', 403);
+      }
       const [session] = job.privacySessionId ? await rows<{ id: string }>(sql`
         SELECT id FROM user_privacy_sessions WHERE id=${job.privacySessionId} AND user_id=${job.principalId}
           AND revoked_at IS NULL AND expires_at>now()
           AND last_activity_at>=now()-make_interval(secs=>${IDLE_TIMEOUT_MS / 1000}::int)`) : [];
-      return job.revision === 'draft'
-        ? actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access'], ['chatbot', 'edit'])
-        : actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access']);
+      const actor = job.revision === 'draft'
+        ? await actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access'], ['chatbot', 'edit'])
+        : await actorViewer(orgId, job.principalId, !!session, ['chatbot_history', 'access'], ['ai', 'access']);
+      return { ...actor, patNickScope };
     };
     let runId: string | null = null;
     let result: unknown = null;
@@ -220,7 +230,7 @@ export function processReplayOperation(orgId: string) {
       else await replayWritable(v, original);
       const saved = job.caseId ? await regressionCase(v, original.id, job.caseId) : null;
       if (!runId) {
-        if (!(draft ? runtimeOn() : enabled())) failure = 'replay_disabled';
+        if (!(draft ? (job.mcpProvenance?.source === 'pat' ? draftEnabled() : runtimeOn()) : enabled())) failure = 'replay_disabled';
         else {
           const run = draft ? await executeDraftTrial(resolveViewer, original, draft, batchId)
             : await replay(resolveViewer, original, { revision: job.revision }, batchId);

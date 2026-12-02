@@ -45,8 +45,15 @@ export function registerGroupTools(server: McpServer, crm: CrmClient) {
   }, ({ accountId, phone }) => crm(accountPath(accountId) + '/friends/lookup-by-phone', {
     method: 'POST', body: { phone },
   }));
-  tool(server, 'list_groups', 'List Zalo groups for a CRM Zalo account.', account,
-    ({ accountId }) => crm(accountPath(accountId) + '/groups'));
+  if (crm.preflight) {
+    tool(server, 'list_groups', 'List Zalo groups for a CRM Zalo account, with optional name filtering and pagination.', {
+      ...account, search: z.string().trim().max(160).optional(),
+      page: z.number().int().min(1).optional(), limit: z.number().int().min(1).max(100).optional(),
+    }, ({ accountId, ...query }) => crm(accountPath(accountId) + '/groups', { query }));
+  } else {
+    tool(server, 'list_groups', 'List Zalo groups for a CRM Zalo account.', account,
+      ({ accountId }) => crm(accountPath(accountId) + '/groups'));
+  }
   tool(server, 'get_group_details', 'Read Zalo group information and settings for the selected nick.', group,
     ({ accountId, groupId }) => crm(groupPath(accountId, groupId)));
   tool(server, 'list_group_members', 'List Zalo member UIDs and display names.', group,

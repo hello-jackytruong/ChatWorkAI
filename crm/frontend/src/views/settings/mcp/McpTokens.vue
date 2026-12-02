@@ -7,6 +7,7 @@
 
   <McpTokenCreate
     v-if="creating && canCreate" :can-manage="capabilities.canManage" :busy="pending === 'create'"
+    :catalog-revision="catalogRevision"
     @create="create" @close="closeCreate"
   />
   <section v-if="secret" ref="secretPanel" class="mcp-detail" tabindex="-1" aria-labelledby="mcp-token-secret-title">
@@ -54,14 +55,15 @@
         <div v-if="scope === 'workspace'"><dt>Chủ token</dt><dd>{{ token.userId }}</dd></div>
         <div><dt>Danh tính</dt><dd>{{ token.principalType === 'service' ? 'Dịch vụ' : 'Cá nhân' }}</dd></div>
         <div><dt>Nhóm công cụ</dt><dd>{{ token.toolGroups.map(group => tokenGroupNames[group] || group).join(', ') }}</dd></div>
-        <div><dt>Phạm vi</dt><dd><code>{{ token.scopes.join(', ') }}</code></dd></div>
-        <div v-if="token.zaloAccountIds.length"><dt>Tài khoản Zalo được giới hạn</dt><dd><code>{{ token.zaloAccountIds.join(', ') }}</code></dd></div>
+        <div><dt>Quyền MCP</dt><dd><code>{{ token.scopes.join(', ') }}</code></dd></div>
+        <div><dt>Loại phạm vi</dt><dd>{{ token.zaloAccountIds.length ? 'Theo nick Zalo' : 'Workspace' }}</dd></div>
+        <div v-if="token.zaloAccountIds.length"><dt>Nick Zalo được cấp</dt><dd><code>{{ token.zaloAccountIds.join(', ') }}</code></dd></div>
         <div><dt>Hết hạn</dt><dd>{{ token.expiresAt ? formatMcpTime(token.expiresAt) : 'Không hết hạn' }}</dd></div>
         <div><dt>Dùng gần nhất</dt><dd>{{ formatMcpTime(token.lastUsedAt) }}</dd></div>
         <div v-if="token.revokedReason"><dt>Lý do thu hồi</dt><dd>{{ revokeReasons[token.revokedReason] || token.revokedReason }}</dd></div>
       </dl>
       <details v-if="token.tools.length" class="mcp-advanced">
-        <summary>Công cụ được cấp</summary>
+        <summary>Công cụ được cấp ({{ token.tools.length }})</summary>
         <ul class="mcp-item-results"><li v-for="tool in token.tools" :key="tool"><code>{{ tool }}</code></li></ul>
       </details>
       <div v-if="mayRotate(token) || mayRevoke(token)" class="mcp-inline">
@@ -90,6 +92,7 @@ const { confirm } = useConfirm();
 const { data, error, loading, reload, page, apply, next, previous } = useMcpPage(props.scope, mcpSettingsApi.tokens);
 const filterUser = ref('');
 const creating = ref(false);
+const catalogRevision = ref(0);
 const createButton = ref<HTMLButtonElement>();
 const secretPanel = ref<HTMLElement>();
 const secret = ref('');
@@ -170,7 +173,9 @@ function reveal(value: string) {
 function mutationFailure(error: unknown) {
   const status = mcpErrorStatus(error);
   actionError.value = status === 403 ? 'Bạn không có quyền thực hiện thao tác này.'
-    : status === 409 ? 'Token hoặc chính sách vừa thay đổi. Hãy kiểm tra trạng thái mới.'
+    : status === 409 ? pending.value === 'create'
+      ? 'Quyền cấp token vừa thay đổi. Kiểm tra danh mục mới và xem trước quyền.'
+      : 'Token hoặc chính sách vừa thay đổi. Hãy kiểm tra trạng thái mới.'
       : status === 400 || status === 422 ? 'Thông tin cấp token không hợp lệ. Kiểm tra nhóm công cụ, tài khoản và thời hạn.'
         : 'Không thể xác nhận kết quả. Hãy kiểm tra danh sách token.';
 }
@@ -188,6 +193,8 @@ async function create(input: TokenInput) {
     reload();
   } catch (error) {
     if (mounted) {
+      const status = mcpErrorStatus(error);
+      if (status === 403 || status === 409) catalogRevision.value++;
       mutationFailure(error);
       reload();
     }

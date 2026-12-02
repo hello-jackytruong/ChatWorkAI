@@ -14,20 +14,36 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { patCrmNickWhere } from '../contacts/pat-crm-scope.js';
+import { patContactReadWhere, patConversationContactWhere } from './chat-pat-read.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { getZaloScope } from '../zalo/zalo-scope.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
-async function accessibleFolderAccounts(user: NonNullable<FastifyRequest['user']>, ids: string[]) {
+async function accessibleFolderAccounts(request: FastifyRequest, ids: string[]) {
   if (!Array.isArray(ids) || ids.length > 100 || !ids.every(id => typeof id === 'string' && id.length > 0)) return false;
   const accountIds = [...new Set(ids)];
   if (accountIds.length === 0) return true;
+  const user = request.user!;
+  const patNickIds = request.mcpPatNickScope;
+  if (patNickIds) {
+    return accountIds.every(id => patNickIds.includes(id)) &&
+      await prisma.zaloAccount.count({ where: { AND: [patCrmNickWhere(request)!, { id: { in: accountIds } }] } }) === accountIds.length;
+  }
   const scope = await getZaloScope(user.id, user.orgId, user.role);
   return scope.isOrgAdmin
     ? (await prisma.zaloAccount.count({ where: { orgId: user.orgId, archivedAt: null, id: { in: accountIds } } })) === accountIds.length
     : accountIds.every(id => scope.accessibleIds.includes(id));
+}
+
+function folderWriteWhere(request: FastifyRequest, id: string) {
+  const { id: userId, orgId } = request.user!;
+  const nick = patCrmNickWhere(request);
+  return {
+    id, userId, orgId, ...(nick && { members: { every: { zaloAccount: nick } } }),
+  };
 }
 
 export async function folderRoutes(app: FastifyInstance): Promise<void> {
@@ -48,11 +64,13 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         tabCountWhere.threadType = threadType;
         if (!tab) tabCountWhere.tab = 'main';
       }
+      const patNick = patCrmNickWhere(request);
       const folders = await prisma.accountFolder.findMany({
         where: { userId: user.id, orgId: user.orgId },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
         include: {
           members: {
+            ...(patNick && { where: { zaloAccount: patNick } }),
             include: {
               zaloAccount: {
                 select: {
@@ -68,8 +86,10 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         },
       });
 
-      const scope = await getZaloScope(user.id, user.orgId, user.role);
-      const visibleIds = new Set(scope.displayableIds);
+      const visibleIds = new Set(request.mcpPatNickScope ?? (await getZaloScope(user.id, user.orgId, user.role)).displayableIds);
+      const conversationWhere = patNick ? {
+        zaloAccount: patNick, AND: [patConversationContactWhere(await patContactReadWhere(user))],
+      } : {};
       // Count and project each folder using the same currently visible nick membership.
       const visibleFolders = folders.map(folder => ({ ...folder,
         members: folder.members.filter(member => visibleIds.has(member.zaloAccountId)),
@@ -90,11 +110,12 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
               zaloAccountId: { in: accountIds },
               deletedAt: null,
               ...tabCountWhere,
+              ...conversationWhere,
               unreadCount: { gt: 0 },
             },
           }),
           prisma.conversation.count({
-            where: { orgId: user.orgId, zaloAccountId: { in: accountIds }, deletedAt: null, ...tabCountWhere },
+            where: { orgId: user.orgId, zaloAccountId: { in: accountIds }, deletedAt: null, ...tabCountWhere, ...conversationWhere },
           }),
         ]);
         counts[f.id] = { unread: unreadCount, total: totalCount };
@@ -106,7 +127,9 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
           name: f.name,
           color: f.color,
           sortOrder: f.sortOrder,
-          members: f.members.map((m) => m.zaloAccount),
+          members: f.members.map(({ zaloAccount: nick }) => patNick ? {
+            id: nick.id, displayName: nick.displayName, avatarUrl: nick.avatarUrl, status: nick.status,
+          } : nick),
           unreadCount: counts[f.id]?.unread ?? 0,
           totalCount: counts[f.id]?.total ?? 0,
           createdAt: f.createdAt,
@@ -127,7 +150,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'name_required' });
       }
 
-      if (!(await accessibleFolderAccounts(user, body.accountIds ?? []))) {
+      if (!(await accessibleFolderAccounts(request, body.accountIds ?? []))) {
         return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
       }
 
@@ -175,15 +198,16 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
           sortOrder?: number;
         };
 
-        const folder = await prisma.accountFolder.findUnique({
-          where: { id: request.params.id },
-        });
+        const where = folderWriteWhere(request, request.params.id);
+        const folder = request.mcpPatNickScope
+          ? await prisma.accountFolder.findFirst({ where })
+          : await prisma.accountFolder.findUnique({ where: { id: request.params.id } });
         if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
         }
 
         const updated = await prisma.accountFolder.update({
-          where: { id: request.params.id },
+          where,
           data: {
             name: body.name?.trim() ?? undefined,
             color: body.color ?? undefined,
@@ -204,13 +228,14 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       try {
         const user = request.user!;
-        const folder = await prisma.accountFolder.findUnique({
-          where: { id: request.params.id },
-        });
+        const where = folderWriteWhere(request, request.params.id);
+        const folder = request.mcpPatNickScope
+          ? await prisma.accountFolder.findFirst({ where })
+          : await prisma.accountFolder.findUnique({ where: { id: request.params.id } });
         if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
         }
-        await prisma.accountFolder.delete({ where: { id: request.params.id } });
+        await prisma.accountFolder.delete({ where });
         return reply.status(204).send();
       } catch (err) {
         logger.error({ err }, 'DELETE account-folder failed');
@@ -230,19 +255,21 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
           return reply.status(400).send({ error: 'accountIds_required' });
         }
 
-        const folder = await prisma.accountFolder.findUnique({
-          where: { id: request.params.id },
-        });
+        const where = folderWriteWhere(request, request.params.id);
+        const folder = request.mcpPatNickScope
+          ? await prisma.accountFolder.findFirst({ where })
+          : await prisma.accountFolder.findUnique({ where: { id: request.params.id } });
         if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
         }
 
-        if (!(await accessibleFolderAccounts(user, body.accountIds))) {
+        if (!(await accessibleFolderAccounts(request, body.accountIds))) {
           return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
         }
 
         // Replace strategy: delete all + insert
-        await tenantTransaction(async (tx) => {
+        const replaced = await tenantTransaction(async (tx) => {
+          if (request.mcpPatNickScope && !await tx.accountFolder.findFirst({ where, select: { id: true } })) return false;
           await tx.accountFolderMember.deleteMany({
             where: { folderId: request.params.id },
           });
@@ -255,7 +282,9 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
               skipDuplicates: true,
             });
           }
+          return true;
         });
+        if (!replaced) return reply.code(404).send({ error: 'folder_not_found' });
 
         return { ok: true, count: body.accountIds.length };
       } catch (err) {
@@ -274,16 +303,28 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'folderIds_required' });
       }
 
+      if (request.mcpPatNickScope && (body.folderIds.length > 50 || new Set(body.folderIds).size !== body.folderIds.length ||
+          body.folderIds.some(id => typeof id !== 'string' || !id))) return reply.code(400).send({ error: 'invalid_folder_ids' });
+
       // Apply order
-      await tenantTransaction(async (tx) => {
+      const updated = await tenantTransaction(async (tx) => {
+        if (request.mcpPatNickScope) {
+          const allowed = await tx.accountFolder.findMany({
+            where: { OR: body.folderIds.map(id => folderWriteWhere(request, id)) },
+            select: { id: true },
+          });
+          if (allowed.length !== body.folderIds.length) return false;
+        }
         for (let idx = 0; idx < body.folderIds.length; idx++) {
           await tx.accountFolder.update({
-            where: { id: body.folderIds[idx] },
+            where: folderWriteWhere(request, body.folderIds[idx]),
             data: { sortOrder: idx },
           });
         }
+        return true;
       });
 
+      if (!updated) return reply.code(404).send({ error: 'folder_not_found' });
       return { ok: true };
     } catch (err) {
       logger.error({ err }, 'POST folder reorder failed');

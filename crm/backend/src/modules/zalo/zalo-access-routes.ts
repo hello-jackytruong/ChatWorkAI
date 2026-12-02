@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { requireAccountManagement } from './zalo-scope.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { checkAccess } from './zalo-route-helpers.js';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/utils/logger.js';
 import { getIo } from '../../shared/event-buffer.js';
@@ -31,6 +32,7 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/zalo-accounts/:id/access', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as { id: string };
     if (!await requireAccountManagement(request, reply, id)) return;
+    if (request.mcpProvenance?.source === 'pat' && !await checkAccess(request, reply, id, 'admin')) return;
 
     const accessList = await prisma.zaloAccountAccess.findMany({
       where: { zaloAccountId: id },
@@ -38,6 +40,8 @@ export async function zaloAccessRoutes(app: FastifyInstance): Promise<void> {
       orderBy: { createdAt: 'asc' },
     });
 
+    if (request.mcpProvenance?.source === 'pat') return { access: accessList.map(({ id, userId, permission, user }) =>
+      ({ id, userId, permission, fullName: user.fullName })) };
     return { access: accessList };
   });
 

@@ -3,6 +3,7 @@ import {requireChatbotSchema} from '../schema-readiness.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authMiddleware } from '../../auth/auth-middleware.js';
 import { requireAnyGrant, requireGrant } from '../../rbac/rbac-middleware.js';
+import { approvalEffectFailure } from '../../mcp-auth/workspace-approvals.js';
 import type { Resource, Action } from '../../rbac/permission-types.js';
 import { checkConnectedTools, connectedCatalog } from '../engine/connected-tools.js';
 import { capabilities } from './capabilities.js';
@@ -30,6 +31,12 @@ const body = (r: FastifyRequest): Fields => {
 const params = (r: FastifyRequest) => r.params as Record<string, string>;
 const query = (r: FastifyRequest) => r.query as Fields;
 const org = (r: FastifyRequest) => r.user!.orgId;
+const pat = (r: FastifyRequest) => r.mcpProvenance?.source === 'pat';
+function connectionStatus(connection: { id: string; name: string; readOnlyTools: string[]; enabled: boolean;
+  credentialReady: boolean; revision?: number; source?: string }) {
+  const { id, name, readOnlyTools, enabled, credentialReady, revision, source } = connection;
+  return { id, name, readOnlyTools, enabled, credentialReady, revision, source };
+}
 async function upload(req: FastifyRequest, reply: FastifyReply, id?: string) {
   const v = await viewer(req, ['chatbot_knowledge', id ? 'edit' : 'create']);
   let input: Fields = {},
@@ -94,11 +101,18 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
   app.get(path + '/assistant-resource-options', agent(), async (r) =>
     agents.assistantResourceOptions(await viewer(r), field(query(r).assistantId, 160) || null),
   );
-  app.get(path + '/mcp-connections', permission('mcp', 'edit'), (r) => connectedCatalog(org(r)));
+  app.get(path + '/mcp-connections', permission('mcp', 'edit'), async (r) => {
+    const catalog = await connectedCatalog(org(r));
+    if (!pat(r)) return catalog;
+    return { connections: catalog.connections.map(connectionStatus) };
+  });
   app.post(path + '/mcp-connections', permission('mcp', 'edit'), async (r, reply) =>
     reply.code(201).send(await saveOrganizationConnection(await viewer(r), body(r))));
-  app.patch(path + '/mcp-connections/:id', permission('mcp', 'edit'), async (r) =>
-    saveOrganizationConnection(await viewer(r), body(r), params(r).id));
+  app.patch(path + '/mcp-connections/:id', permission('mcp', 'edit'), async (r) => {
+    const v = await (pat(r) ? viewer(r, ['mcp', 'edit'], ['chatbot_agent', 'edit']) : viewer(r));
+    const connection = await saveOrganizationConnection(v, body(r), params(r).id);
+    return pat(r) ? connectionStatus(connection) : connection;
+  });
   app.post(path + '/mcp-secrets', { ...permission('mcp', 'edit'), bodyLimit: 8192 }, async (r, reply) => {
     check(!mcpRequest(r), 'Quản lý bí mật trong CRM.', 403);
     return reply.code(201).send(await createConnectionSecret(await viewer(r), body(r)));
@@ -109,14 +123,25 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
   });
   app.post(path + '/mcp-connections/:id/test', permission('mcp', 'edit'), async (r) => {
     const id = field(params(r).id, 160, true);
-    const assistantId = field(body(r).assistantId, 160);
+    const input = body(r);
+    if (pat(r)) {
+      await viewer(r, ['mcp', 'edit'], ['chatbot_agent', 'access']);
+      check(Object.keys(input).every(key => key === 'assistantId'), 'Chỉ có thể thử cấu hình đã lưu.');
+    }
+    const assistantId = field(input.assistantId, 160);
     const assistant = assistantId ? await agents.getAssistant(org(r), assistantId) : undefined;
     if (assistant) check(!assistant.archived, 'Trợ lý đã lưu trữ.', 409);
     await consumeConnectionCheck(org(r));
     return found(await checkConnectedTools(org(r), id, assistant ? assistant.mcpToolIds ?? [] : undefined));
   });
-  app.get(path + '/assistants', agent(), (r) => agents.assistants(org(r), query(r)));
-  app.get(path + '/assistants/:id', agent(), (r) => agents.getAssistant(org(r), params(r).id));
+  app.get(path + '/assistants', agent(), async (r) => {
+    const data = await agents.assistants(org(r), query(r));
+    return pat(r) ? { items: await agents.scopeAssistantDocuments(await viewer(r), data.items) } : data;
+  });
+  app.get(path + '/assistants/:id', agent(), async (r) => {
+    const data = await agents.getAssistant(org(r), params(r).id);
+    return pat(r) ? (await agents.scopeAssistantDocuments(await viewer(r), [data]))[0] : data;
+  });
   app.post(path + '/assistants', agent('create'), async (r, reply) =>
     reply.code(201).send(await agents.createAssistant(await viewer(r), body(r))),
   );
@@ -125,23 +150,44 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
     confirmMcpEffect(r, query(r).confirmArchive === 'true');
     return agents.saveAssistant(await viewer(r), params(r).id, { expectedRevision: Number(query(r).expectedRevision) }, true);
   });
-  app.post(path + '/assistants/:id/publish', publish, async r => {
+  app.post(path + '/assistants/:id/publish', publish, async (r, reply) => {
     const input = body(r);
     confirmMcpEffect(r, input.confirmPublish);
-    return agents.publishAssistant(await viewer(r), params(r).id, input.expectedRevision);
+    const v = await viewer(r, ['chatbot_publish', 'access']);
+    const id = params(r).id;
+    if (pat(r)) {
+      if (!r.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+      try {
+        await agents.validateAssistantPublication(v.orgId, id, input.expectedRevision);
+        let result: Awaited<ReturnType<typeof agents.publishValidatedAssistant>> | undefined;
+        await r.mcpApprovalBeforeEffect(undefined, async tx => {
+          result = await agents.publishValidatedAssistant(v, id, input.expectedRevision, tx);
+        });
+        return result;
+      } catch (err) {
+        return approvalEffectFailure(reply, err);
+      }
+    }
+    return agents.publishAssistant(v, id, input.expectedRevision);
   });
-  app.get(path + '/assistants/:id/revisions', agent(), (r) =>
-    agents.assistantRevisions(org(r), params(r).id, query(r)),
-  );
-  app.get(path + '/assistants/:id/revisions/:revisionId', agent(), (r) =>
-    agents.getAssistantRevision(org(r), params(r).id, params(r).revisionId),
-  );
+  app.get(path + '/assistants/:id/revisions', agent(), async (r) => {
+    const data = await agents.assistantRevisions(org(r), params(r).id, query(r));
+    return pat(r) ? { items: await agents.scopeAssistantDocuments(await viewer(r), data.items) } : data;
+  });
+  app.get(path + '/assistants/:id/revisions/:revisionId', agent(), async (r) => {
+    const data = await agents.getAssistantRevision(org(r), params(r).id, params(r).revisionId);
+    return pat(r) ? (await agents.scopeAssistantDocuments(await viewer(r), [data]))[0] : data;
+  });
   app.get(path + '/skills', agent(), (r) => agents.skills(org(r), query(r)));
   app.get(path + '/skills/:id/revisions', agent(), (r) => agents.skills(org(r), query(r), params(r).id));
   app.post(path + '/skills', agent('create'), async (r, reply) =>
     reply.code(201).send(await agents.saveSkill(org(r), body(r))),
   );
-  app.put(path + '/skills/:id', agent('edit'), (r) => agents.saveSkill(org(r), body(r), params(r).id));
+  app.put(path + '/skills/:id', agent('edit'), (r) => {
+    const input = body(r);
+    if (pat(r)) check(!Object.hasOwn(input, 'enabled'), 'Đổi trạng thái kỹ năng trong CRM.', 403);
+    return agents.saveSkill(org(r), input, params(r).id);
+  });
   app.get(path + '/documents', knowledge(), async (r) => docs.documentList(await viewer(r), query(r)));
   app.get(path + '/documents/:id/versions', knowledge(), async (r) =>
     docs.documentList(await viewer(r), query(r), params(r).id),

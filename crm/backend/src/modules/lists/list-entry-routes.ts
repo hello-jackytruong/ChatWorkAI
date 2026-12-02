@@ -9,6 +9,7 @@
  *   DELETE /api/v1/customer-lists/:id/entries/:entryId  — delete 1 entry
  */
 
+import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { requireCustomerListAccess } from './list-access.js';
@@ -30,6 +31,7 @@ import { contactWriteWhere } from '../contacts/contact-scope.js';
 import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
 import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
+import { authorizeMcpDispatch } from '../mcp-auth/workspace-policy.js';
 
 type EntryStatusTab =
   | 'all'
@@ -42,6 +44,11 @@ type EntryStatusTab =
   | 'has_zalo'
   | 'no_zalo';
 
+const patEntryFields = {
+  id: true, rowIndex: true, phoneRaw: true, phoneLocal: true, phoneE164: true, phoneValid: true, nameRaw: true,
+  personalNote: true, status: true, hasZalo: true, createdAt: true, enrichedAt: true,
+} as const satisfies Prisma.CustomerListEntrySelect;
+
 export async function customerListEntryRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
   app.addHook('preHandler', requireCustomerListAccess);
@@ -53,6 +60,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
   }>('/api/v1/customer-lists/:id/entries', { preHandler: requireGrant('customer_list', 'access') }, async (request, reply) => {
     const user = request.user!;
     const { id } = request.params;
+    const isPat = request.mcpProvenance?.source === 'pat';
     const { tab = 'all', page = '1', limit = '50', search = '', sort = 'rowIndex', dir = 'desc' } = request.query;
 
     // Phase Marketing Scope 2026-05-27: scope list theo owner trước khi tải entries
@@ -70,7 +78,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
 
-    const where: any = { customerListId: id };
+    const where: any = { customerListId: id, ...(isPat && { customerList: lWhere }) };
 
     // Tab filter — 2026-05-20 refactor: dup filter dùng dup_*_id fields (KHÔNG
     // còn status='dup_*'). Advisory model: entries trùng vẫn được enrich.
@@ -102,14 +110,14 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
 
     if (search.trim()) {
       const q = search.trim();
-      where.OR = [
+      const fields = [
         { phoneRaw: { contains: q, mode: 'insensitive' } },
         { phoneE164: { contains: q } },
         { phoneLocal: { contains: q } },
         { nameRaw: { contains: q, mode: 'insensitive' } },
-        { zaloName: { contains: q, mode: 'insensitive' } },
-        { zaloUid: { equals: q } },
       ];
+      if (isPat) where.AND = [{ OR: fields }];
+      else where.OR = [...fields, { zaloName: { contains: q, mode: 'insensitive' } }, { zaloUid: { equals: q } }];
     }
 
     // ─── Sắp xếp (UI 2026-06-24) ───
@@ -120,13 +128,22 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
       nameRaw: true, zaloName: true, phoneE164: true, phoneLocal: true,
       hasZalo: true, status: true, enrichedAt: true,
     };
-    const sortField = SORT_WHITELIST[sort] ? sort : 'rowIndex';
+    const sortField = Object.hasOwn(SORT_WHITELIST, sort) && (!isPat || Object.hasOwn(patEntryFields, sort)) ? sort : 'rowIndex';
     const sortDir: 'asc' | 'desc' = dir === 'asc' ? 'asc' : 'desc';
     const orderBy: any = sortField === 'rowIndex'
       ? { rowIndex: sortDir }
       : [{ [sortField]: sortDir }, { rowIndex: 'desc' }];
 
     try {
+      if (isPat) {
+        const [entries, total] = await Promise.all([
+          prisma.customerListEntry.findMany({
+            where, orderBy, skip: (pageNum - 1) * limitNum, take: limitNum, select: patEntryFields,
+          }),
+          prisma.customerListEntry.count({ where }),
+        ]);
+        return { entries, total, page: pageNum, limit: limitNum };
+      }
       const [entries, total] = await Promise.all([
         prisma.customerListEntry.findMany({
           where,
@@ -208,9 +225,14 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
 
   app.get<{ Params: { id: string; entryId: string } }>('/api/v1/customer-lists/:id/entries/:entryId', async (request, reply) => {
     const { id, entryId } = request.params;
+    const user = request.user!;
+    const isPat = request.mcpProvenance?.source === 'pat';
+    const owner = isPat ? await getOwnerScope({
+      userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list',
+    }) : undefined;
     const result = await prisma.customerListEntry.findFirst({
-      where: { id: entryId, customerListId: id, customerList: { orgId: request.user!.orgId } },
-      select: { id: true, rowIndex: true, nameRaw: true, phoneRaw: true, phoneE164: true, phoneValid: true,
+      where: { id: entryId, customerListId: id, customerList: { orgId: user.orgId, ...(owner && applyOwnerScope(owner)) } },
+      select: isPat ? patEntryFields : { id: true, rowIndex: true, nameRaw: true, phoneRaw: true, phoneE164: true, phoneValid: true,
         personalNote: true, status: true, hasZalo: true, zaloName: true, createdAt: true, enrichedAt: true },
     });
     if (!result) return reply.code(404).send({ error: 'Entry not found', code: 'CUSTOMER_LIST_ENTRY_NOT_FOUND' });
@@ -637,7 +659,12 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
         return reply.status(400).send({ error: 'zaloAccountId required' });
       }
 
-      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      const provenance = request.mcpProvenance;
+      const isPat = provenance?.source === 'pat';
+      const nickNotAllowed = () => reply.code(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
+      if (isPat && !request.mcpPatNickScope?.includes(zaloAccountId)) return nickNotAllowed();
+
+      const viaMcp = isPat || request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
       const customerList = {
         orgId: user.orgId,
         ...(viaMcp ? { archivedAt: null } : {}),
@@ -665,7 +692,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
       if (!nick || await checkZaloAccess({
         userId: user.id, orgId: user.orgId, role: user.role, zaloAccountId, minPermission: 'read',
       }) !== 'ok' || !canSeeConversationContent({ zaloAccount: nick }, await buildPrivacyContext(request))) {
-        return reply.code(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
+        return nickNotAllowed();
       }
 
       const phone = entry.phoneE164.replace(/[^\d]/g, ''); // "84xxx"
@@ -679,14 +706,23 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
 
         if (viaMcp) {
           const saved = await tenantTransaction(async (tx) => {
+            if (isPat) {
+              let permittedNick = false;
+              const denied = await authorizeMcpDispatch(provenance, true, ids => { permittedNick = ids.includes(zaloAccountId); });
+              if (denied || !permittedNick) return 'denied';
+            }
             // Serialize with archive and other lookups while updating the entry and its list counters.
             const locked = await tx.$queryRaw<Array<{ id: string }>>`
               SELECT id FROM customer_lists WHERE id = ${id} AND org_id = ${user.orgId} FOR UPDATE
             `;
             if (!locked.length) return false;
+            const owner = isPat ? await getOwnerScope({
+              userId: user.id, orgId: user.orgId, legacyRole: user.role, resource: 'customer_list', purpose: 'write', tx,
+            }) : undefined;
             const updated = await tx.customerListEntry.updateMany({
               where: {
-                ...entryWhere, phoneE164: entry.phoneE164, phoneValid: true, status: entry.status, updatedAt: entry.updatedAt,
+                ...entryWhere, ...(owner && { customerList: { orgId: user.orgId, archivedAt: null, ...applyOwnerScope(owner) } }),
+                phoneE164: entry.phoneE164, phoneValid: true, status: entry.status, updatedAt: entry.updatedAt,
               },
               data: {
                 hasZalo: Boolean(uid), status: 'enriched', enrichedAt: new Date(),
@@ -699,6 +735,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
             await recomputeListCounters(id, tx);
             return true;
           });
+          if (saved === 'denied') return nickNotAllowed();
           if (!saved) return reply.code(409).send({ code: 'CUSTOMER_LIST_ENTRY_CHANGED' });
         } else if (uid) {
           await onPhoneUidResolved({
@@ -716,6 +753,7 @@ export async function customerListEntryRoutes(app: FastifyInstance): Promise<voi
         return reply.send({
           found: true,
           uid,
+          ...(isPat && { zaloAccountId }),
           zaloName: viaMcp ? zaloName : String(u.zaloName || u.displayName || '') || null,
           avatar: String(u.avatar || '') || null,
         });

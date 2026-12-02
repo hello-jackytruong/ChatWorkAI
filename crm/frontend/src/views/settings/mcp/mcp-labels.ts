@@ -38,6 +38,30 @@ export const tokenGroupNames: Record<string, string> = {
   zalo_groups_admin: 'Quản trị nhóm Zalo',
 };
 
+export const tokenScopeNames: Record<string, string> = {
+  'crm:read': 'Đọc',
+  'crm:write': 'Thao tác',
+  'group:admin': 'Quản trị nhóm',
+  'crm:admin': 'Quản trị CRM',
+};
+
+export const nickPermissionNames = {
+  read: 'Đọc',
+  chat: 'Chat',
+  admin: 'Quản trị',
+};
+
+export const tokenToolReasons: Record<string, string> = {
+  web_only: 'Chỉ thao tác trên web',
+  rollout_disabled: 'Công cụ chưa được mở cho token MCP.',
+  approval_disabled: 'Tính năng duyệt đang tắt.',
+  tool_unavailable: 'Công cụ hiện chưa khả dụng.',
+  missing_permission: 'Danh tính đã chọn hoặc người cấp thiếu quyền.',
+  personal_only: 'Chỉ người sở hữu mới có thể cấp token cho dữ liệu cá nhân này.',
+  no_eligible_nick: 'Chưa có nick Zalo đủ quyền.',
+  issuance_disabled: 'Hiện không thể cấp token.',
+};
+
 const vietnamTime = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
 });

@@ -13,10 +13,29 @@ export const linkOperation = chat + '/link';
 export const cardOperation = chat + '/card';
 export const handoffOperation = base + '/chat/send-handoff';
 export const mediaTrashOperation = base + '/media/trash/empty';
+export const deleteSavedReportOperation = base + '/saved-reports/:id';
+export const publishAssistantOperation = base + '/chatbot/assistants/:id/publish';
+export const enableBotOperation = base + '/chatbot/bots/:id/enable';
+export const disableBotOperation = base + '/chatbot/bots/:id/disable';
+export const chatbotPatApprovals: ReadonlySet<string> = new Set([publishAssistantOperation, enableBotOperation, disableBotOperation]);
 export const trashEmptyBatch = 500;
 const reviewedSends = new Set([textOperation, attachmentsOperation, stickerOperation, linkOperation, cardOperation, handoffOperation]);
 const destructiveExceptions = new Set(['/me/preferences/:id', '/filter-presets/:id', '/contacts/:id/crm-tags/:id',
   '/friends/:id/alias', '/friends/:id/tags/:id'].map(path => base + path));
+// These handlers constrain PAT inputs and verify the affected CRM rows before changing them.
+const boundedPatWrites = new Set([
+  `PUT ${base}/organization`,
+  `POST ${base}/departments`,
+  `POST ${base}/integrations`,
+  `POST ${base}/system-notifications/compile-template`,
+  `POST ${base}/system-notifications/preview-welcome`,
+  `DELETE ${base}/account-folders/:id`,
+  `DELETE ${base}/notes/:id`,
+  `DELETE ${base}/appointments/:id`,
+  `DELETE ${base}/conversations/:id`,
+  `POST ${base}/conversations/:id/restore`,
+  `DELETE ${base}/media/:id`,
+]);
 const impactWrites = [
   /^\/api\/v1\/conversations\/:id\/(?:upload-image|forward|send-block|reactions|typing|touch-profile|restore|messages\/:id\/undo)$/,
   /^\/api\/v1\/(?:leads\/stuck\/send-template|settings\/webhook(?:\/test)?|tags\/merge)$/,
@@ -33,10 +52,12 @@ const impactWrites = [
   /^\/api\/v1\/scoring\/(?:seed-defaults|recompute-all)$/,
 ];
 
-export function approvalDisposition(method: string, operation: string): 'allow' | 'approval' | 'deny' {
-  if ((method === 'POST' && reviewedSends.has(operation)) ||
-      (method === 'DELETE' && operation === mediaTrashOperation)) return 'approval';
+export function approvalDisposition(method: string, operation: string, source?: string): 'allow' | 'approval' | 'deny' {
+  if ((method === 'POST' && (reviewedSends.has(operation) || (source === 'pat' && chatbotPatApprovals.has(operation)))) ||
+      (method === 'DELETE' && (operation === mediaTrashOperation ||
+        (source === 'pat' && operation === deleteSavedReportOperation)))) return 'approval';
   if (method === 'GET') return 'allow';
+  if (source === 'pat' && boundedPatWrites.has(method + ' ' + operation)) return 'allow';
   if (impactWrites.some(pattern => pattern.test(operation))) return 'deny';
   if (method === 'DELETE' && !destructiveExceptions.has(operation)) return 'deny';
   return 'allow';
@@ -122,11 +143,22 @@ export async function readApprovalAttachment(request: FastifyRequest): Promise<J
 }
 
 export function normalizeApprovalInput(operation: string, input: unknown): { payload: JsonObject; echoId?: string } | undefined {
-  if (operation === mediaTrashOperation) {
-    if (input === undefined || input === null || (record(input) && Object.keys(input).length === 0)) return { payload: {} };
-    return;
+  if (chatbotPatApprovals.has(operation)) {
+    const body = record(input);
+    const expectedRevision = body?.expectedRevision;
+    if (!body || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) return;
+    const confirmKey = operation === publishAssistantOperation ? 'confirmPublish' : operation === enableBotOperation ? 'confirmRisk' : undefined;
+    if (Object.keys(body).some(key => key !== 'expectedRevision' && key !== confirmKey)) return;
+    if (confirmKey && body[confirmKey] !== true) return;
+    return { payload: { expectedRevision, ...(confirmKey && { [confirmKey]: true }) } };
   }
   const body = record(input);
+  if (operation === deleteSavedReportOperation || operation === mediaTrashOperation) {
+    if (input === undefined || (operation === mediaTrashOperation && input === null) || (body && Object.keys(body).length === 0)) {
+      return { payload: {} };
+    }
+    return;
+  }
   if (!body) return;
   if (operation === textOperation) {
     const { content, replyMessageId, echoId, clientMessageId, mentions } = body;
@@ -187,6 +219,7 @@ export type ApprovalResource = {
   preview: JsonObject;
   targetIds?: string[];
   destination?: ApprovalDestination;
+  accountIds?: string[];
   handoffNickName?: string | null;
 };
 type Grants = (userId: string, resource: 'conversation' | 'media' | 'friend', action: 'access' | 'edit' | 'delete' | 'view_all') => Promise<boolean>;

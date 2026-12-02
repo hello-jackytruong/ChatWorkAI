@@ -64,7 +64,7 @@ export function registerCustomerListTools(server: McpServer, crm: CrmClient) {
     ...list, name: z.string().trim().min(1).max(200).optional(), iconEmoji: z.string().trim().max(24).nullable().optional(),
   }, async ({ listId, ...body }) => {
     if (!Object.values(body).some(value => value !== undefined)) throw new Error('Provide at least one field to update.');
-    return pick(await crm(path(listId), { method: 'PATCH', body }), listFields);
+    return pick(await crm(path(listId), { method: 'PATCH', body }), ['ok', ...listFields]);
   }, false);
   for (const [verb, description] of [
     ['archive', 'Archive this customer list.'],

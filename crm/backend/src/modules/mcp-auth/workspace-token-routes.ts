@@ -3,9 +3,10 @@ import { authMiddleware } from '../auth/auth-middleware.js';
 import { AdministrationError } from '../rbac/administration-policy.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { mcpTraceId } from './credential.js';
-import { patScopes, publicPatCatalog } from './token-catalog.js';
+import { patScopes } from './token-catalog.js';
 import { changeMcpTokenPolicy, defaultTokenAgeDays, getMcpToken, issueMcpToken, listMcpTokens, maximumTokenAgeDays,
-  readMcpTokenPolicy, revokeMcpToken, rotateMcpToken, type IssueTokenInput, type TokenPolicyInput } from './workspace-tokens.js';
+  previewMcpToken, readMcpTokenCatalog, readMcpTokenPolicy, revokeMcpToken, rotateMcpToken,
+  type IssueTokenInput, type TokenPolicyInput } from './workspace-tokens.js';
 
 const base = '/api/v1/settings/mcp';
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
@@ -42,16 +43,18 @@ function strings(value: unknown, limit: number, validate: (item: string) => bool
 
 function readIssue(request: FastifyRequest): IssueTokenInput | undefined {
   const body = record(request.body);
-  const { label, toolGroups, scopes, userId, principalType = 'personal', zaloAccountIds = [] } = body;
+  const { label, toolGroups, scopes, userId, principalType = 'personal', zaloAccountIds = [], toolNames, selectionVersion } = body;
   if (typeof label !== 'string' || !label.trim() || label.trim().length > 80 || /[\p{Cc}\p{Cf}]/u.test(label) || label.includes('zcrm_mcp_') ||
-      !strings(toolGroups, 20, value => /^[a-z_]{1,40}$/.test(value)) || !toolGroups.length ||
+      !strings(toolGroups, 128, value => /^[a-z][a-z_-]{0,39}$/.test(value)) || !toolGroups.length ||
       !strings(scopes, patScopes.length, value => patScopes.some(item => item === value)) || !scopes.length ||
       !strings(zaloAccountIds, 100, validId) || (userId !== undefined && !validId(userId)) ||
+      (toolNames !== undefined && (!strings(toolNames, 512, value => /^[a-z_][a-z_0-9]{0,79}$/.test(value)) || !toolNames.length)) ||
+      (selectionVersion !== undefined && (typeof selectionVersion !== 'string' || !/^[a-f0-9]{64}$/.test(selectionVersion))) ||
       (principalType !== 'personal' && principalType !== 'service') ||
       (principalType === 'service' && (!userId || userId === request.user.id))) return;
   const expiry = wireExpiry(body);
   if (!expiry) return;
-  return { ...expiry, label: label.trim(), toolGroups, scopes, userId, principalType, zaloAccountIds };
+  return { ...expiry, label: label.trim(), toolGroups, scopes, userId, principalType, zaloAccountIds, toolNames, selectionVersion };
 }
 
 function readPolicy(body: unknown): TokenPolicyInput | undefined {
@@ -69,7 +72,9 @@ function forbidden(reply: FastifyReply) {
   return reply.code(403).send({ code: 'RBAC_FORBIDDEN' });
 }
 
-export function mountMcpWorkspaceTokens(app: FastifyInstance, options: { patEnabled: () => boolean; issuanceEnabled: () => boolean }) {
+export function mountMcpWorkspaceTokens(app: FastifyInstance, options: {
+  patEnabled: () => boolean; issuanceEnabled: () => boolean; attachmentAvailable?: (userId: string) => Promise<boolean>;
+}) {
   const canIssue = () => options.patEnabled() && options.issuanceEnabled();
   app.register(async routes => {
     routes.addHook('preHandler', authMiddleware);
@@ -81,9 +86,14 @@ export function mountMcpWorkspaceTokens(app: FastifyInstance, options: { patEnab
       return payload;
     });
 
-    routes.get(base + '/token-catalog', async request => {
-      const { maxTokenAgeDays, allowNonExpiringTokens } = await readMcpTokenPolicy(request.user.orgId);
-      return { groups: publicPatCatalog(), scopes: patScopes, defaultTokenAgeDays, maxTokenAgeDays, allowNonExpiringTokens };
+    routes.get(base + '/token-catalog', async (request, reply) => {
+      const { userId = request.user.id, principalType = 'personal' } = record(request.query);
+      if (!validId(userId) || (principalType !== 'personal' && principalType !== 'service') ||
+          (principalType === 'service' && userId === request.user.id)) return invalid(reply);
+      try {
+        const catalog = await readMcpTokenCatalog(request.user, userId, canIssue(), options.attachmentAvailable);
+        return { ...catalog, scopes: patScopes };
+      } catch (error) { return writeError(reply, error); }
     });
 
     routes.get(base + '/token-policy', async (request, reply) => {
@@ -126,10 +136,17 @@ export function mountMcpWorkspaceTokens(app: FastifyInstance, options: { patEnab
       return token ?? reply.code(404).send({ code: 'MCP_TOKEN_NOT_FOUND' });
     });
 
+    routes.post(base + '/tokens/preview', async (request, reply) => {
+      const input = readIssue(request);
+      if (!input) return invalid(reply);
+      try { return await previewMcpToken(request.user, input, canIssue, options.attachmentAvailable); }
+      catch (error) { return writeError(reply, error); }
+    });
+
     routes.post(base + '/tokens', async (request, reply) => {
       const input = readIssue(request);
       if (!input) return invalid(reply);
-      try { return reply.code(201).send(await issueMcpToken(request.user, input, canIssue)); }
+      try { return reply.code(201).send(await issueMcpToken(request.user, input, canIssue, options.attachmentAvailable)); }
       catch (error) { return writeError(reply, error); }
     });
 

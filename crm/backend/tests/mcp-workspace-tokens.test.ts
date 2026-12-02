@@ -76,6 +76,72 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token 
     return response.json();
   }
 
+  it('previews and issues only explicit tools, preserving the selection when catalog or token state changes', async () => {
+    const selection = { ...input, toolNames: [report.tool] };
+    expect((await request(ownerJwt, '/tokens', 'POST', selection)).statusCode).toBe(400);
+    const preview = await request(ownerJwt, '/tokens/preview', 'POST', selection);
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.json()).toMatchObject({ tools: [report.tool], scopes: ['crm:read'], toolGroups: ['reports_read'],
+      zaloAccountIds: [], selectionVersion: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(preview.json()).not.toHaveProperty('secret');
+    const selectionVersion = preview.json().selectionVersion;
+    const changed = await request(ownerJwt, '/tokens', 'POST', {
+      ...selection, selectionVersion, toolNames: ['get_crm_dashboard'],
+    });
+    expect(changed.statusCode).toBe(409);
+    const issued = await create({ ...selection, selectionVersion });
+    expect(issued.token.tools).toEqual([report.tool]);
+    expect((await service.authenticateMcpPat(issued.secret))?.tools).toEqual([report.tool]);
+    expect((await request(ownerJwt, '/tokens/' + issued.token.id + '/revoke', 'POST')).statusCode).toBe(200);
+  });
+
+  it('shows tool-level eligibility and keeps the rollout flag independent from existing tokens', async () => {
+    const catalog = await request(ownerJwt, '/token-catalog');
+    expect(catalog.statusCode).toBe(200);
+    expect(catalog.json().accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: firstNick, permissions: ['read', 'chat', 'admin'] }),
+    ]));
+    expect(catalog.json().accounts.map((nick: { id: string }) => nick.id)).not.toContain(outsiderNick);
+    expect(catalog.json().groups.flatMap((group: { tools: unknown[] }) => group.tools)).toContainEqual(
+      expect.objectContaining({ name: 'forward_message', available: false, reason: 'web_only' }),
+    );
+    expect((await request(ownerJwt, '/token-catalog?userId=' + outsider)).statusCode).toBe(403);
+    const original = await create();
+    const inboxInput = { label: 'Read one inbox', scopes: ['crm:read'], toolGroups: ['inbox_read'], zaloAccountIds: [firstNick] };
+    expect((await request(ownerJwt, '/tokens', 'POST', inboxInput)).json()).toMatchObject({ code: 'MCP_TOKEN_PREVIEW_REQUIRED' });
+    const inboxPreview = await request(ownerJwt, '/tokens/preview', 'POST', inboxInput);
+    expect(inboxPreview.statusCode, inboxPreview.body).toBe(200);
+    const inbox = await create({ ...inboxInput, selectionVersion: inboxPreview.json().selectionVersion });
+    expect((await service.authenticateMcpPat(inbox.secret))?.tools).toContain('list_conversation_messages');
+    vi.stubEnv('MCP_PAT_INBOX_ENABLED', 'false');
+    try {
+      expect(await service.authenticateMcpPat(inbox.secret)).toMatchObject({ denied: 'mcp_access_denied' });
+      expect(await service.authenticateMcpPat(original.secret)).toMatchObject({ tools: expect.arrayContaining([report.tool]) });
+    } finally {
+      vi.stubEnv('MCP_PAT_INBOX_ENABLED', 'true');
+      await request(ownerJwt, '/tokens/' + original.token.id + '/revoke', 'POST');
+      await request(ownerJwt, '/tokens/' + inbox.token.id + '/revoke', 'POST');
+    }
+  });
+
+  it('reads pre-expansion rows and leaves new rights unusable to an old replica', async () => {
+    const { token, secret } = await create(input);
+    const stored = (await database.pool.query(
+      'SELECT operation_grants, operations FROM mcp_access_tokens WHERE id=$1', [token.id])).rows[0];
+    expect(stored.operations).toEqual([]);
+    expect(stored.operation_grants).toContain(report.tool + ' ' + report.operation);
+    await database.pool.query(`UPDATE mcp_access_tokens SET
+      tools=ARRAY[$2,'delete_saved_report'], scopes=ARRAY['crm:read','crm:write'],
+      operation_grants=ARRAY[]::text[], operations=ARRAY[$3,'DELETE /api/v1/saved-reports/:id'] WHERE id=$1`,
+      [token.id, report.tool, report.operation]);
+    expect((await service.authenticateMcpPat(secret))?.tools).toEqual([report.tool]);
+    const dispatch = { orgId, actorId: owner, connectionId: token.id, generation: token.generation };
+    expect(await service.validateMcpPatDispatch({ ...dispatch, ...report })).toBe(true);
+    expect(await service.validateMcpPatDispatch({ ...dispatch, tool: 'delete_saved_report',
+      operation: 'DELETE /api/v1/saved-reports/:id', url: '/api/v1/saved-reports/test-report' })).toBe(false);
+    await request(ownerJwt, '/tokens/' + token.id + '/revoke', 'POST');
+  });
+
   it('stores only a verifier, lists with tenant and owner predicates, and rejects PAT management access', async () => {
     expect((await request(memberJwt, '/tokens', 'POST', input)).json()).toMatchObject({ code: 'RBAC_FORBIDDEN' });
     const before = Date.now();
@@ -119,6 +185,13 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token 
     expect(verified?.tools).not.toContain('create_saved_report');
     const dispatch = { orgId, actorId: member, connectionId: issued.token.id, generation: issued.token.generation };
     expect(await service.validateMcpPatDispatch({ ...dispatch, ...report })).toBe(true);
+    await database.pool.query('UPDATE users SET is_active=false WHERE id=$1', [owner]);
+    try {
+      expect(await service.validateMcpPatDispatch({ ...dispatch, ...report })).toBe(false);
+      expect(await service.authenticateMcpPat(issued.secret)).toMatchObject({ denied: 'mcp_access_denied' });
+    } finally {
+      await database.pool.query('UPDATE users SET is_active=true WHERE id=$1', [owner]);
+    }
     expect(await service.validateMcpPatDispatch({ ...dispatch, operation: 'POST /api/v1/saved-reports', url: '/api/v1/saved-reports', tool: 'create_saved_report' })).toBe(false);
     expect(await service.validateMcpPatDispatch({ ...dispatch, operation: 'GET /api/v1/contacts/:id', url: '/api/v1/contacts/fixture', tool: 'get_contact' })).toBe(false);
     expect(await service.validateMcpPatDispatch({ ...dispatch, ...report, orgId: outsiderOrg })).toBe(false);
@@ -131,6 +204,36 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token 
     expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + secondNick })).toBe(false);
     expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + outsiderNick })).toBe(false);
     expect(await service.validateMcpPatDispatch({ ...nickPath, url: '/api/v1/zalo-accounts/health/' + firstNick + '/sdk-limits' })).toBe(false);
+  });
+
+  it('keeps actor-owned data out of tokens issued by someone else at preview and dispatch', async () => {
+    const name = 'get_my_crm_profile';
+    const profile = { tool: name, operation: 'GET /api/v1/profile', url: '/api/v1/profile' };
+    const payload = { ...input, toolGroups: ['profile-read'], toolNames: [name] };
+    expect((await request(ownerJwt, '/tokens/preview', 'POST', payload)).statusCode).toBe(200);
+    expect((await request(ownerJwt, '/tokens/preview', 'POST', { ...payload, userId: member, principalType: 'service' })).statusCode).toBe(403);
+    const listing = await request(ownerJwt, '/token-catalog?userId=' + member + '&principalType=service');
+    expect(listing.json().groups.flatMap((group: { tools: unknown[] }) => group.tools)).toContainEqual(
+      expect.objectContaining({ name, available: false, reason: 'personal_only' }));
+
+    const delegated = await create({ ...input, userId: member, principalType: 'service' });
+    await database.pool.query(`UPDATE mcp_access_tokens SET tools=ARRAY[$1], operation_grants=ARRAY[$2] WHERE id=$3`,
+      [name, name + ' ' + profile.operation, delegated.token.id]);
+    expect(await service.authenticateMcpPat(delegated.secret)).toMatchObject({ denied: 'mcp_access_denied' });
+    expect(await service.validateMcpPatDispatch({ orgId, actorId: member, connectionId: delegated.token.id,
+      generation: delegated.token.generation, ...profile })).toBe(false);
+
+    await database.pool.query(`UPDATE permission_groups SET grants=$1 WHERE id=$2`,
+      [JSON.stringify({ ...workspaceGrants, mcp_token: { create: true } }), memberGroup]);
+    try {
+      const preview = (await request(memberJwt, '/tokens/preview', 'POST', payload)).json();
+      const personal = await create({ ...payload, selectionVersion: preview.selectionVersion }, memberJwt);
+      const rotate = await request(ownerJwt, '/tokens/' + personal.token.id + '/rotate?scope=workspace', 'POST', { expectedGeneration: 0 });
+      expect(rotate.statusCode).toBe(403);
+      expect(await service.authenticateMcpPat(personal.secret)).toMatchObject({ tools: [name], generation: 0 });
+    } finally {
+      await database.pool.query(`UPDATE permission_groups SET grants=$1 WHERE id=$2`, [JSON.stringify(workspaceGrants), memberGroup]);
+    }
   });
 
   it('rechecks passwords, account state, current grants and workspace policy at dispatch', async () => {
@@ -156,6 +259,21 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token 
     memberJwt = await signFixtureAccess(app, database.pool, member, orgId);
     expect((await request(memberJwt, '/tokens/' + token.id)).json()).toMatchObject({ status: 'access_lost' });
     expect((await request(memberJwt, '/tokens/' + token.id + '/revoke', 'POST')).statusCode).toBe(200);
+  });
+
+  it('keeps delegated report availability consistent with the issuer nick ceiling', async () => {
+    const memberNick = randomUUID();
+    await database.pool.query('INSERT INTO zalo_accounts(id, org_id, owner_user_id) VALUES ($1,$2,$3)', [memberNick, orgId, member]);
+    try {
+      const catalog = await request(ownerJwt, '/token-catalog?userId=' + member);
+      expect(catalog.statusCode, catalog.body).toBe(200);
+      const reports = catalog.json().groups.find((group: { id: string }) => group.id === 'reports_read');
+      expect(reports.toolCount).toBe(0);
+      expect(reports.tools).toContainEqual(expect.objectContaining({ name: report.tool, available: false, reason: 'missing_permission' }));
+      expect((await request(ownerJwt, '/tokens/preview', 'POST', { ...input, userId: member })).statusCode).toBe(403);
+    } finally {
+      await database.pool.query('DELETE FROM zalo_accounts WHERE id=$1', [memberNick]);
+    }
   });
 
   it('rotates using generation CAS and revokes idempotently even when issuance is off', async () => {

@@ -23,10 +23,11 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { TagScope, TagSource } from '@prisma/client';
+import type { Prisma, Tag, TagScope, TagSource } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { patCrmNickWhere } from '../contacts/pat-crm-scope.js';
 import { getZaloScope, requireAccountManagement } from '../zalo/zalo-scope.js';
 import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { assertContactEditable, assertContactVisible } from '../contacts/contact-scope.js';
@@ -43,6 +44,13 @@ import {
   recountUsage,
 } from './tag-service.js';
 
+function withoutUsageCount({ usageCount: _usageCount, ...tag }: Tag) { return tag; }
+
+function isManualAssignment(body: { tagId?: string; source?: TagSource }, source: TagSource) {
+  return typeof body.tagId === 'string' && body.tagId.length > 0 && body.source === source &&
+    Object.keys(body).every(key => key === 'tagId' || key === 'source');
+}
+
 // Tập source hợp lệ — guard cho filter ?source= (tránh enum lạ ném 500). 2026-06-17.
 const SOURCE_VALUES = new Set<TagSource>([
   'zalo_real', 'manual_per_nick', 'auto_detect', 'auto_score', 'auto_engagement',
@@ -58,12 +66,14 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/', async (req: FastifyRequest<{ Querystring: { scope?: string; source?: string; q?: string; cursor?: string; limit?: string; recount?: string; zaloAccountId?: string } }>, reply: FastifyReply) => {
     const user = req.user!;
+    const patNickIds = req.mcpPatNickScope;
     const scope = (req.query.scope ?? 'friend') as TagScope;
     if (scope !== 'friend' && scope !== 'crm') {
       return reply.code(400).send({ error: 'INVALID_SCOPE' });
     }
 
     if (req.query.recount === '1') {
+      if (req.mcpProvenance?.source === 'pat') return reply.code(403).send({ error: 'MCP_OPERATION_NOT_ALLOWED' });
       const result = await recountUsage(user.orgId, scope);
       return reply.send({ recount: result.updated });
     }
@@ -77,30 +87,31 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
       : undefined;
 
     const nickScope = await getZaloScope(user.id, user.orgId, user.role);
-    if (req.query.zaloAccountId && !nickScope.isOrgAdmin && !nickScope.accessibleIds.includes(req.query.zaloAccountId)) {
+    const accessibleIds = patNickIds ? nickScope.accessibleIds.filter(id => patNickIds.includes(id)) : nickScope.accessibleIds;
+    const restrictNickScope = !!patNickIds || !nickScope.isOrgAdmin;
+    if (req.query.zaloAccountId && restrictNickScope && !accessibleIds.includes(req.query.zaloAccountId)) {
       return reply.code(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
     }
 
+    const where: Prisma.TagWhereInput = {
+      orgId: user.orgId,
+      scope,
+      archivedAt: null,
+      ...(restrictNickScope && { AND: [{ OR: [{ zaloAccountId: null }, { zaloAccountId: { in: accessibleIds } }] }] }),
+      ...(sourceFilter && { source: sourceFilter }),
+      ...(req.query.zaloAccountId && { zaloAccountId: req.query.zaloAccountId }),
+      ...(req.query.q && {
+        OR: [{ name: { contains: req.query.q, mode: 'insensitive' } }, { slug: { contains: req.query.q } }],
+      }),
+    };
+    if (patNickIds && req.query.cursor && !await prisma.tag.findFirst({
+      where: { ...where, id: req.query.cursor }, select: { id: true },
+    })) return reply.code(404).send({ error: 'TAG_NOT_FOUND' });
+
     const tags = await prisma.tag.findMany({
-      where: {
-        orgId: user.orgId,
-        scope,
-        archivedAt: null,
-        ...(!nickScope.isOrgAdmin ? {
-          AND: [{ OR: [{ zaloAccountId: null }, { zaloAccountId: { in: nickScope.accessibleIds } }] }],
-        } : {}),
-        ...(sourceFilter ? { source: sourceFilter } : {}),
-        ...(req.query.zaloAccountId ? { zaloAccountId: req.query.zaloAccountId } : {}),
-        ...(req.query.q
-          ? {
-              OR: [
-                { name: { contains: req.query.q, mode: 'insensitive' } },
-                { slug: { contains: req.query.q } },
-              ],
-            }
-          : {}),
-      },
-      orderBy: [{ priority: 'asc' }, { usageCount: 'desc' }, { name: 'asc' }],
+      where,
+      orderBy: patNickIds ? [{ priority: 'asc' }, { name: 'asc' }, { id: 'asc' }]
+        : [{ priority: 'asc' }, { usageCount: 'desc' }, { name: 'asc' }],
       take: limit,
       skip: req.query.cursor ? 1 : 0,
       ...(req.query.cursor ? { cursor: { id: req.query.cursor } } : {}),
@@ -110,14 +121,14 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     const zaloAccountIds = Array.from(new Set(tags.map((t) => t.zaloAccountId).filter((id): id is string => !!id)));
     const zaloAccounts = zaloAccountIds.length
       ? await prisma.zaloAccount.findMany({
-          where: { id: { in: zaloAccountIds } },
+          where: { id: { in: zaloAccountIds }, ...(patNickIds && { orgId: user.orgId, archivedAt: null, privacyMode: 'sub' }) },
           select: { id: true, displayName: true, phone: true, avatarUrl: true },
         })
       : [];
     const accMap = new Map(zaloAccounts.map((a) => [a.id, a]));
 
     const enriched = tags.map((t) => ({
-      ...t,
+      ...(patNickIds ? withoutUsageCount(t) : t),
       zaloAccount: t.zaloAccountId ? accMap.get(t.zaloAccountId) ?? null : null,
     }));
 
@@ -131,7 +142,7 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     const user = req.user!;
     const scope = await getZaloScope(user.id, user.orgId, user.role);
     const accounts = await prisma.zaloAccount.findMany({
-      where: {
+      where: patCrmNickWhere(req) ?? {
         orgId: user.orgId,
         archivedAt: null,
         ...(scope.isOrgAdmin ? {} : { id: { in: scope.accessibleIds } }),
@@ -139,12 +150,25 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
       select: { id: true, displayName: true, phone: true, avatarUrl: true, status: true },
       orderBy: { displayName: 'asc' },
     });
-    return reply.send({ accounts });
+    return reply.send({ accounts: req.mcpPatNickScope ? accounts.map(({ phone: _phone, ...account }) => account) : accounts });
   });
 
   app.post('/', async (req: FastifyRequest<{ Body: { name: string; scope: TagScope; source: TagSource; color?: string; emoji?: string; groupId?: string } }>, reply: FastifyReply) => {
     const user = req.user!;
-    const { name, scope, source, color, emoji, groupId } = req.body;
+    const { name, scope, source, color, emoji, groupId } = req.body ?? {};
+    const pat = req.mcpProvenance?.source === 'pat';
+    if (pat) {
+      await requireGrant('settings', 'edit')(req, reply);
+      if (reply.sent) return;
+      if (req.mcpPatNickScope || Object.keys(req.body ?? {}).some(key => !['name', 'scope', 'source', 'color'].includes(key)) ||
+          !((scope === 'crm' && source === 'manual_crm') || (scope === 'friend' && source === 'manual_per_nick'))) {
+        return reply.code(403).send({ error: 'A workspace PAT can only create manual tag definitions' });
+      }
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 120 ||
+          (color !== undefined && (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)))) {
+        return reply.code(400).send({ error: 'INVALID_TAG_DEFINITION' });
+      }
+    }
     if (!name || !scope || !source) return reply.code(400).send({ error: 'MISSING_FIELDS' });
     if (groupId && !(await prisma.crmTagGroup.findFirst({ where: { id: groupId, orgId: user.orgId }, select: { id: true } }))) {
       return reply.code(404).send({ error: 'GROUP_NOT_FOUND' });
@@ -153,7 +177,9 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
     try {
       const tag = await tenantTransaction(async (tx) => {
         const { findOrCreateTag } = await import('./tag-service.js');
-        return findOrCreateTag(tx, { orgId: user.orgId, scope, source, name, color, emoji });
+        const result = await findOrCreateTag(tx, { orgId: user.orgId, scope, source, name, color, emoji });
+        if (pat && (result.archivedAt || result.source !== source)) throw new Error('TAG_DEFINITION_CONFLICT');
+        return result;
       });
       if (groupId) {
         await prisma.tag.update({ where: { id: tag.id }, data: { groupId } });
@@ -268,18 +294,26 @@ export async function registerTagRoutes(app: FastifyInstance): Promise<void> {
 
 async function friendTagAccess(req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, write: boolean) {
   const user = req.user!;
+  const patNickIds = req.mcpPatNickScope;
   const friend = await prisma.friend.findFirst({
-    where: { id: req.params.id, orgId: user.orgId },
+    where: { id: req.params.id, orgId: user.orgId, ...(patNickIds && {
+      zaloAccountId: { in: [...patNickIds] }, zaloAccount: { orgId: user.orgId, archivedAt: null, privacyMode: 'sub' },
+    }) },
     select: { zaloAccountId: true, zaloAccount: { select: { ownerUserId: true, privacyMode: true } } },
   });
-  if (!friend) return reply.code(404).send({ error: 'FRIEND_NOT_FOUND' });
+  if (!friend) {
+    reply.code(404).send({ error: 'FRIEND_NOT_FOUND' });
+    return;
+  }
   const access = await checkZaloAccess({
     userId: user.id, orgId: user.orgId, role: user.role,
     zaloAccountId: friend.zaloAccountId, minPermission: write ? 'chat' : 'read',
   });
   if (access !== 'ok' || (friend.zaloAccount.privacyMode === 'main' && friend.zaloAccount.ownerUserId !== user.id)) {
-    return reply.code(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+    reply.code(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+    return;
   }
+  return friend;
 }
 
 async function contactTagAccess(req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, write: boolean) {
@@ -301,16 +335,21 @@ export async function registerFriendTagRoutes(app: FastifyInstance): Promise<voi
   app.addHook('preHandler', authMiddleware);
 
   app.get('/:id/tags', async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-    await friendTagAccess(req, reply, false);
-    if (reply.sent) return;
-    const friendTags = await getFriendTags(req.params.id);
-    return reply.send({ friendTags });
+    const friend = await friendTagAccess(req, reply, false);
+    if (!friend) return;
+    const scope = req.mcpPatNickScope && { orgId: req.user!.orgId, zaloAccountId: friend.zaloAccountId };
+    const friendTags = await getFriendTags(req.params.id, scope);
+    return reply.send({ friendTags: scope ? friendTags.map(row => ({ ...row, tag: withoutUsageCount(row.tag) })) : friendTags });
   });
 
   app.post('/:id/tags', async (req: FastifyRequest<{ Params: { id: string }; Body: { tagId?: string; tagSlug?: string; tagName?: string; source: TagSource; autoCreate?: boolean; color?: string } }>, reply: FastifyReply) => {
     await friendTagAccess(req, reply, true);
     if (reply.sent) return;
     const user = req.user!;
+    const manualOnly = req.mcpProvenance?.source === 'pat';
+    if (manualOnly && !isManualAssignment(req.body ?? {}, 'manual_per_nick')) {
+      return reply.code(403).send({ error: 'PAT tag assignments require an existing manual tag ID' });
+    }
     try {
       const result = await addFriendTag({
         friendId: req.params.id,
@@ -321,6 +360,7 @@ export async function registerFriendTagRoutes(app: FastifyInstance): Promise<voi
         addedBy: user.id,
         autoCreate: req.body.autoCreate,
         color: req.body.color,
+        ...(manualOnly && { manualOnly }),
       });
       // CareSession 2026-06-07 (anh chốt): gắn friend tag → đóng phiên nếu tag ∈ closeConditions.
       try {
@@ -330,7 +370,7 @@ export async function registerFriendTagRoutes(app: FastifyInstance): Promise<voi
           await onTagAdded({ orgId: fr.orgId, contactId: fr.contactId, tagKind: 'friendTag', tagId: result.tag.id });
         }
       } catch { /* non-fatal */ }
-      return reply.send(result);
+      return reply.send(req.mcpPatNickScope ? { ...result, tag: withoutUsageCount(result.tag) } : result);
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
     }
@@ -354,7 +394,7 @@ export async function registerContactCrmTagRoutes(app: FastifyInstance): Promise
   app.get('/:id/crm-tags', async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
     await contactTagAccess(req, reply, false);
     if (reply.sent) return;
-    const contactTags = await getCrmTags(req.params.id);
+    const contactTags = await getCrmTags(req.params.id, req.mcpProvenance?.source === 'pat' ? req.user!.orgId : undefined);
     return reply.send({ contactTags });
   });
 
@@ -362,6 +402,10 @@ export async function registerContactCrmTagRoutes(app: FastifyInstance): Promise
     await contactTagAccess(req, reply, true);
     if (reply.sent) return;
     const user = req.user!;
+    const manualOnly = req.mcpProvenance?.source === 'pat';
+    if (manualOnly && !isManualAssignment(req.body ?? {}, 'manual_crm')) {
+      return reply.code(403).send({ error: 'PAT tag assignments require an existing manual tag ID' });
+    }
     try {
       const result = await addCrmTag({
         contactId: req.params.id,
@@ -372,6 +416,7 @@ export async function registerContactCrmTagRoutes(app: FastifyInstance): Promise
         addedBy: user.id,
         autoCreate: req.body.autoCreate,
         color: req.body.color,
+        ...(manualOnly && { manualOnly }),
       });
       // CareSession 2026-06-07 (anh chốt): gắn CRM tag → đóng phiên nếu tag ∈ closeConditions.
       try {

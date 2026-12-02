@@ -120,7 +120,7 @@ type OAuthExchange = Awaited<ReturnType<ReturnType<typeof createOAuthProvider>['
 type PatExchange = Awaited<ReturnType<typeof authenticateMcpPat>>;
 
 export function createRestExchange(exchange: (token: string) => Promise<OAuthExchange | PatExchange>) {
-  return async (token: string, operation?: Operation) => {
+  return async (token: string, operation?: Operation, preflight = false) => {
     const rule = operation && getMcpOperation(operation);
     if (operation && !rule) throw new Error('Unsupported MCP REST operation');
     const auth = await exchange(token);
@@ -148,7 +148,10 @@ export function createRestExchange(exchange: (token: string) => Promise<OAuthExc
     if ((statusOperation ? !effectiveScopes.length : !scopes.includes(rule.scope)) ||
         (chatbot && !rule.chatbot) || (pat && (statusOperation
           ? !approvalStatus || operation.tool !== 'get_mcp_approval_status'
-          : !patAllowsOperation(auth, canonical, operation.tool, operation.url)))) return null;
+          : !patAllowsOperation({
+            ...auth, zaloAccountIds: auth.nickAccountsByTool.get(operation.tool ?? '') ?? [],
+          }, canonical, operation.tool, operation.url)))) return null;
+    if (preflight) return { ...result, operation: canonical };
     return { ...result, operation: canonical,
       crmToken: issueCredential(restSecrets.key, identity, operation, actor, clientId, {
         connectionId, generation, traceId: operation.traceId, scope: rule.scope, tool: operation.tool,
@@ -214,16 +217,19 @@ function oauthSettings(issuer: URL, resource: URL) {
   return { issuer: issuer.origin, resource: resource.href, clients, cimdClients, cookieKey, jwks };
 }
 
+async function loadMcpHttpRuntime() {
+  const runtime = ['../../../mcp/src/http.ts', '../../../../mcp/src/http.ts']
+    .map((path) => new URL(path, import.meta.url)).find((path) => existsSync(path));
+  if (!runtime) throw new Error('MCP HTTP runtime was not installed');
+  return await import(runtime.href);
+}
+
 export async function registerMcpAuth(app: FastifyInstance, oauthEnabled = isMcpOAuthEnabled()) {
   const issuer = publicUrl(oauthEnabled && process.env.MCP_OAUTH_ISSUER || config.appUrl);
   const resource = publicUrl(process.env.MCP_RESOURCE_URL || new URL('/mcp', issuer).href);
   if (resource.pathname !== '/mcp') throw new Error('Use /mcp for the MCP resource');
   const oauth = oauthEnabled ? oauthSettings(issuer, resource) : undefined;
-  // Resolve the same stdio/HTTP runtime from the app image or adjacent package.
-  const runtime = ['../../../mcp/src/http.ts', '../../../../mcp/src/http.ts']
-    .map((path) => new URL(path, import.meta.url)).find((path) => existsSync(path));
-  if (!runtime) throw new Error('MCP HTTP runtime was not installed');
-  const { createMcpHttpHandler } = await import(runtime.href);
+  const { createMcpHttpHandler } = await loadMcpHttpRuntime();
 
   let service: ReturnType<typeof createOAuthProvider> | undefined;
   let http: RequestListener | undefined;
@@ -310,7 +316,14 @@ export async function registerMcpAuth(app: FastifyInstance, oauthEnabled = isMcp
 }
 
 export async function registerMcpWorkspaceRuntime(app: FastifyInstance) {
-  mountMcpWorkspaceTokens(app, { patEnabled: isMcpPatEnabled, issuanceEnabled: isMcpPatIssuanceEnabled });
+  mountMcpWorkspaceTokens(app, {
+    patEnabled: isMcpPatEnabled, issuanceEnabled: isMcpPatIssuanceEnabled,
+    async attachmentAvailable(userId) {
+      if (!process.env.MCP_UPLOAD_ROOT) return false;
+      const { privateUploadDirectory } = await loadMcpHttpRuntime();
+      return !!await privateUploadDirectory(process.env.MCP_UPLOAD_ROOT, userId);
+    },
+  });
   mountWorkspaceApprovalRuntime(app);
   if (isMcpOAuthEnabled() || isMcpPatEnabled()) return registerMcpAuth(app);
   const connections = createWorkspaceConnections({

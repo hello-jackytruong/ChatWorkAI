@@ -9,6 +9,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { canManageAccount, requireAccountManagement, requireAccountVisible } from './zalo-scope.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloPool } from './zalo-pool.js';
+import { checkAccess } from './zalo-route-helpers.js';
 import { logger } from '../../shared/utils/logger.js';
 import { randomUUID } from 'node:crypto';
 import { backfillAccountHistory, type BackfillResult } from './zalo-history-backfill.js';
@@ -76,7 +77,7 @@ async function executeSync(scope: Scope, target: SyncTarget, lease: () => Promis
       const current = await currentApi(scope);
       if (current.api !== api || current.epoch !== epoch) throw new SyncUnavailable('ZALO_SYNC_SESSION_CHANGED');
     };
-    if (target === 'contacts') await syncContacts(scope.accountId, scope.orgId, api, contacts, checkpoint);
+    if (target === 'contacts') await syncContacts(scope.accountId, scope.orgId, api, contacts, checkpoint, provenance?.source === 'pat');
     else await backfillAccountHistory(api, scope.accountId, { result: history, checkpoint });
     await checkpoint();
     if (history.errors) return { status: progressed() ? 'partial' : 'failed', code: 'ZALO_SYNC_INCOMPLETE', result: { ...result } };
@@ -149,7 +150,12 @@ export async function zaloSyncRoutes(app: FastifyInstance) {
     const { id: actorId, orgId, role } = request.user;
     const account = await requireAccountManagement(request, reply, accountId, true);
     if (!account) return;
+    if (request.mcpProvenance?.source === 'pat' && !await checkAccess(request, reply, accountId, 'admin')) return;
+    const provenance = request.mcpProvenance;
     const target = targetOf(request.body?.target);
+    if (provenance?.source === 'pat' && target === 'history') {
+      return reply.code(403).send({ code: 'ZALO_SYNC_HISTORY_WEB_ONLY', webPath: '/settings/channels/zalo' });
+    }
     const key = request.body?.idempotencyKey;
     if (!target || typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key) || request.body?.confirm !== true)
       return reply.code(400).send({ code: 'ZALO_SYNC_INPUT_INVALID', error: 'Choose a sync target, idempotency key, and confirm.' });
@@ -165,13 +171,19 @@ export async function zaloSyncRoutes(app: FastifyInstance) {
         return reply.code(403).send({ code: error.code, error: 'Sync permission has changed.' });
       blocked ??= error.code;
     }
+    if (provenance?.source === 'pat') {
+      let scoped = false;
+      const denial = await authorizeMcpDispatch(provenance, true, ids => { scoped = ids.includes(accountId); });
+      if (denial || !scoped) return reply.code(403).send({
+        code: denial ?? 'ZALO_SYNC_SCOPE_REVOKED', error: 'Sync permission has changed.',
+      });
+    }
     const admission = await operations.start(scope, actorId, target, key, !blocked);
     if (!admission) return reply.code(409).send({ code: blocked, error: 'The nick is not ready for a new sync.' });
     if (admission.requestStatus === 'conflict')
       return reply.code(409).send({ code: 'ZALO_SYNC_KEY_CONFLICT', error: 'This idempotency key belongs to another sync target.' });
 
     if (admission.requestStatus === 'accepted') {
-      const provenance = request.mcpProvenance;
       // The SDK session lives in this process. Acknowledge the record before doing network work.
       const locallyBusy = syncing.has(accountId);
       if (!locallyBusy) syncing.add(accountId);
@@ -199,6 +211,7 @@ export async function zaloSyncRoutes(app: FastifyInstance) {
       if (!actor) return reply.code(401).send({ error: 'The sync operator is inactive.' });
       request.user.role = actor.role;
       if (!await requireAccountVisible(request, reply, accountId)) return;
+      if (request.mcpProvenance?.source === 'pat' && !await checkAccess(request, reply, accountId, 'read')) return;
       const target = targetOf(request.query.target);
       if ((request.query.target !== undefined && !target) ||
         (operationId !== undefined && !/^[a-f0-9-]{36}$/.test(operationId)))
@@ -212,9 +225,12 @@ export async function zaloSyncRoutes(app: FastifyInstance) {
   }
 }
 
-async function syncContacts(accountId: string, orgId: string, api: any, progress: ContactCounts, checkpoint?: () => Promise<void>) {
-  if (checkpoint) await checkpoint();
+async function syncContacts(
+  accountId: string, orgId: string, api: any, progress: ContactCounts, checkpoint?: () => Promise<void>, nickBound = false,
+) {
+  await checkpoint?.();
   const result = await zaloOps.getAllFriends(accountId);
+  await checkpoint?.();
   const friends = Object.values(result || {}) as any[];
   progress.total = friends.length;
   let lastCheck = Date.now();
@@ -240,7 +256,7 @@ async function syncContacts(accountId: string, orgId: string, api: any, progress
     else progress.updated++;
   }
   if (checkpoint) await checkpoint();
-  progress.linked = await linkOrphanedConversations(accountId, orgId, api, checkpoint, count => { progress.linked = count; });
+  progress.linked = await linkOrphanedConversations(accountId, orgId, api, checkpoint, count => { progress.linked = count; }, nickBound);
   logger.info(`[sync] Zalo contacts: ${progress.created} created, ${progress.updated} updated, ${progress.linked} conversations linked`);
 }
 
@@ -254,9 +270,10 @@ async function linkOrphanedConversations(
   api: any,
   checkpoint?: () => Promise<void>,
   onProgress?: (linked: number) => void,
+  nickBound = false,
 ): Promise<number> {
   const orphaned = await prisma.conversation.findMany({
-    where: { zaloAccountId: accountId, contactId: null, threadType: 'user' },
+    where: { orgId, zaloAccountId: accountId, contactId: null, threadType: 'user' },
     select: { id: true, externalThreadId: true },
   });
 
@@ -269,7 +286,9 @@ async function linkOrphanedConversations(
 
     // Check if contact already exists for this UID
     let contact = await prisma.contact.findFirst({
-      where: { zaloUid: uid, orgId },
+      where: { orgId, ...(nickBound
+        ? { friends: { some: { orgId, zaloAccountId: accountId, zaloUidInNick: uid } } }
+        : { zaloUid: uid }) },
       select: { id: true },
     });
 
@@ -292,7 +311,11 @@ async function linkOrphanedConversations(
         logger.warn(`[sync] getUserInfo failed for ${uid}:`, err);
       }
 
-      contact = await prisma.contact.create({
+      await checkpoint?.();
+      contact = nickBound ? await resolveOrCreateContact({
+        orgId, zaloAccountId: accountId, zaloUidInNick: uid, fallbackFullName: zaloName || null,
+        fallbackAvatarUrl: avatar || null, phone: phone || null, enrichViaGetUserInfo: false,
+      }) : await prisma.contact.create({
         data: {
           id: randomUUID(),
           orgId,
@@ -305,6 +328,7 @@ async function linkOrphanedConversations(
       });
     }
 
+    if (nickBound) await checkpoint?.();
     await prisma.conversation.update({
       where: { id: conv.id },
       data: { contactId: contact.id },

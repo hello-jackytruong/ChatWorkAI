@@ -93,7 +93,7 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
   read('list_crm_contact_conversations', 'Read visible conversations for a contact and optional nick without creating a conversation.', contacts + '/conversations', {
     ...contact, zaloAccountId: id.optional(), ...paging,
   }, 'crm:read', ({ contactId, ...query }) => query);
-  read('get_crm_contact_by_zalo_uid', 'Find a visible profile by Zalo UID. Supply accountId when the identifier came from a specific Zalo nick.',
+  read('get_crm_contact_by_zalo_uid', 'Find a visible profile by Zalo UID. Workspace tokens require the accountId for the nick where the UID was observed.',
     '/contacts/by-zalo-uid/:zaloUid', { zaloUid: id, accountId: id.optional() },
     'crm:read', ({ accountId }) => ({ accountId }));
   action('resolve_crm_contact', 'Find a scoped contact by global ID, username, Zalo UID, or phone.', '/contacts/resolve-by-keys',
@@ -105,7 +105,7 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
     'crm:write', false, ({ profile }) => profile);
   action('quick_create_crm_contact', 'Add a contact using the quick-entry workflow, with duplicate phone handling.', '/contacts/quick-create', 'POST',
     { fullName: title, phone: text(32), leadSource: title.optional() }, 'crm:write', false, body => body);
-  action('edit_crm_contact_profile', 'Edit the authorized contact’s profile, status or assignee.', contacts, 'PUT', {
+  action('edit_crm_contact_profile', 'Edit the authorized contact’s profile. Workspace tokens support name, contact details, source, notes and demographics. Change stage or assignee in CRM.', contacts, 'PUT', {
     ...contact, updates: profilePatch.refine(value => Object.keys(value).length > 0),
   }, 'crm:write', false, ({ updates }) => updates);
   action('replace_crm_contact_profile_tags', 'Replace the legacy tag names shown on the CRM contact profile.', contacts + '/tags', 'PUT',
@@ -171,7 +171,7 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
     notePath + '/ai-parse', 'POST', { ...note, ...confirm }, 'crm:write');
   action('link_crm_note_appointment', 'Link a note to an appointment for the same contact.', notePath + '/link-appointment',
     'POST', { ...note, appointmentId: id }, 'crm:write', false, ({ appointmentId }) => ({ appointmentId }));
-  read('filter_crm_appointments', 'List appointments with optional contact, date, status and source filters.', '/appointments', {
+  read('filter_crm_appointments', 'List appointments with optional contact, date, status and source filters. Workspace tokens list manual CRM appointments.', '/appointments', {
     contactId: id.optional(), ...paging, ...dates, status: appointmentStatus.optional(), source: z.enum(['zalo', 'manual']).optional(),
   }, 'crm:read', filteredQuery);
   action('schedule_crm_appointment_with_assignee', 'Create a CRM appointment with optional assignee and status.',
@@ -192,7 +192,7 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
   action('delete_crm_appointment', 'Delete an authorized appointment. Requires explicit confirmation.', '/appointments/:appointmentId',
     'DELETE', { appointmentId: id, ...confirm }, 'crm:write', true);
 
-  read('filter_crm_inbox', 'List Inbox conversations using Community nick, tab, assignment, status, recent activity and triage filters.',
+  read('filter_crm_inbox', 'List Inbox conversations by nick, folder, tab, assignment, status, date, relationship and tags. Use CRM for advanced activity and reply-state filters with a workspace token.',
     '/conversations', { ...inboxFilters, ...paging }, 'crm:read', filteredQuery);
   read('get_crm_inbox_counts', 'Read Inbox totals or event counts within the selected scope.', '/conversations/:view', {
     view: z.enum(['counts', 'event-counts']), ...nickScope, tab: tab.optional(), threadType: threadType.optional(),

@@ -13,6 +13,7 @@ import { loadCurrentPrincipal } from './current-principal.js';
 declare module 'fastify' {
   interface FastifyRequest {
     mcpProvenance?: McpProvenance;
+    mcpPatNickScope?: readonly string[];
   }
   interface FastifyInstance {
     workspaceMcpApprovalGuard?: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
@@ -96,12 +97,14 @@ async function verifyRequest(
     };
     const mutating = operation.method !== 'GET' && operation.scope !== 'crm:read';
     try {
-      const denial = await authorizeMcpDispatch(provenance, mutating);
+      let nickScope: readonly string[] | undefined;
+      const denial = await authorizeMcpDispatch(provenance, mutating, scope => { nickScope = scope; });
       if (source === 'stdio') {
         await recordStdioMcpExecution(reply, provenance, operation.method + ' ' + operation.path, mutating,
           bridge?.traceId, bridge?.toolAttemptId, denial);
       }
       if (denial) return reply.status(403).send({ error: 'MCP permission required', code: denial });
+      request.mcpPatNickScope = nickScope;
     } catch {
       return reply.status(503).send({ code: 'MCP_SERVICE_UNAVAILABLE' });
     }

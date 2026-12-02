@@ -7,17 +7,21 @@ import { prisma, tenantTransaction, type TxClient } from '../../shared/database/
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { scanOrPass } from '../../shared/security/clamav-client.js';
 import { logger } from '../../shared/utils/logger.js';
+import { savedReportOwnerWhere } from '../analytics/report-access.js';
 import { loadCurrentPrincipal, type PrincipalClaim } from '../auth/current-principal.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
+import { lockChatbotPatApproval, readChatbotPatApproval } from '../chatbot/pat-approval-resources.js';
 import { mcpTraceId } from './credential.js';
 import {
-  approvalDisposition, approvalHash, attachmentsOperation, handoffOperation, mediaTrashOperation, normalizeApprovalInput, readApprovalAttachment,
+  approvalDisposition, approvalHash, attachmentsOperation, chatbotPatApprovals, deleteSavedReportOperation, handoffOperation, mediaTrashOperation,
+  normalizeApprovalInput, readApprovalAttachment,
   readApprovalResource, textOperation, type ApprovalAttachment, type ApprovalDestination, type ApprovalResource,
 } from './approval-operation-policy.js';
 import { getMcpOperation } from './operation-policy.js';
 import type { McpScope } from './provider.js';
 import { writeWorkspaceMcpAudit } from './workspace-audit.js';
 import { lockMcpWorkspace, type McpProvenance } from './workspace-policy.js';
+import { validateMcpPatDispatch } from './workspace-tokens.js';
 
 const validFor = 10 * 60_000;
 const dispatchedStaleAfter = 5 * 60_000;
@@ -137,6 +141,33 @@ function grantFor(tx: TxClient, orgId: string) {
     userHasGrant(id, resource, action, { orgId, tx });
 }
 
+async function readResource(
+  tx: TxClient, orgId: string, actorId: string, operation: string, targetId: string,
+  payload?: JsonObject, approverId = actorId,
+): Promise<ApprovalResource | undefined> {
+  if (chatbotPatApprovals.has(operation)) {
+    return readChatbotPatApproval(tx, orgId, actorId, operation, targetId, payload, approverId);
+  }
+  const grant = grantFor(tx, orgId);
+  if (operation !== deleteSavedReportOperation) {
+    return readApprovalResource(tx, grant, orgId, actorId, operation, targetId, payload, approverId);
+  }
+  const actorIds = [...new Set([actorId, approverId])];
+  const actors = await tx.user.findMany({ where: { id: { in: actorIds }, orgId, isActive: true }, select: { id: true, role: true } });
+  if (actors.length !== actorIds.length) return;
+  const scope: Prisma.SavedReportWhereInput[] = [];
+  for (const actor of actors) {
+    if (!await grant(actor.id, 'engagement_score', 'access')) return;
+    scope.push(await savedReportOwnerWhere(orgId, actor.id, actor.role, 'write', tx));
+  }
+  const report = await tx.savedReport.findFirst({ where: { id: targetId, orgId, AND: scope } });
+  if (!report) return;
+  const owner = (await tx.user.findFirst({ where: { id: report.createdBy, orgId }, select: { fullName: true } }))?.fullName || report.createdBy;
+  const version = approvalHash([report, owner]);
+  return { version, targetIds: [report.id], preview: { effect: 'delete_saved_report', recipient: report.name,
+    details: { owner, ownerId: report.createdBy, version } } };
+}
+
 async function permitted(tx: TxClient, dependencies: WorkspaceApprovalDependencies, provenance: SignedProvenance, scope: McpScope) {
   if (await dependencies.authorize(provenance, scope, tx)) return false;
   if (provenance.source !== 'oauth') return true;
@@ -148,12 +179,26 @@ async function permitted(tx: TxClient, dependencies: WorkspaceApprovalDependenci
 }
 
 function findResource(tx: TxClient, row: ApprovalRow, approverId?: string, includeContent = false) {
-  return readApprovalResource(tx, grantFor(tx, row.orgId), row.orgId, row.actorId, row.operation, row.targetId,
+  return readResource(tx, row.orgId, row.actorId, row.operation, row.targetId,
     includeContent ? savedPayload(row) : undefined, approverId);
 }
 
-function scoped<T>(orgId: string, action: (tx: TxClient) => Promise<T>) {
+function hasVersionedReceipt(row: ApprovalRow, userId: string) {
+  return (row.operation === deleteSavedReportOperation || chatbotPatApprovals.has(row.operation)) && row.status === 'success' &&
+    (row.actorId === userId || row.approvedBy === userId);
+}
+
+async function resourceWithinPatScope(tx: TxClient, provenance: SignedProvenance, resource: ApprovalResource) {
+  const targets = resource.accountIds ?? (resource.destination ? [resource.destination.accountId] : []);
+  if (provenance.source !== 'pat' || !targets.length) return true;
+  let verifiedScope: readonly string[] = [];
+  const valid = await validateMcpPatDispatch(provenance, tx, ids => { verifiedScope = ids; });
+  return valid && targets.every(accountId => verifiedScope.includes(accountId));
+}
+
+function scoped<T>(orgId: string, action: (tx: TxClient) => Promise<T>, beforeWorkspaceLock?: (tx: TxClient) => Promise<void>) {
   return withTenant(orgId, () => tenantTransaction(async tx => {
+    await beforeWorkspaceLock?.(tx);
     await lockMcpWorkspace(tx, orgId);
     return action(tx);
   }, { maxWait: 2500, timeout: 7500 }));
@@ -199,14 +244,15 @@ async function stage(
 ) {
   const { orgId, actorId, source } = provenance;
   if (!await permitted(tx, dependencies, provenance, operation.scope)) throw denied();
-  const current = await readApprovalResource(tx, grantFor(tx, orgId), orgId, actorId, operation.path, targetId, input.payload);
-  if (!current) throw denied();
   const { data, ...attachmentDigest } = input.payload;
   const normalized = operation.path === attachmentsOperation ? attachmentDigest : input.payload;
   const inputHash = approvalHash([operation.method, url, provenance.tool ?? null, normalized]);
   const bindingKey = binding(provenance);
   const correlationKey = approvalHash(correlation || input.echoId || inputHash);
   const existing = await tx.mcpWorkspaceApproval.findFirst({ where: { orgId, actorId, bindingKey, correlationKey } });
+  if (existing?.inputHash === inputHash && hasVersionedReceipt(existing, actorId)) return existing;
+  const current = await readResource(tx, orgId, actorId, operation.path, targetId, input.payload);
+  if (!current || !await resourceWithinPatScope(tx, provenance, current)) throw denied();
   if (existing) {
     if (existing.inputHash !== inputHash) throw new WorkspaceApprovalError(409, 'MCP_APPROVAL_INPUT_CHANGED');
     return refreshState(tx, existing);
@@ -239,8 +285,10 @@ async function checkEffectDependencies(
       !await grantFor(tx, row.orgId)(approver.id, 'mcp_approval', 'access') ||
       snapshot.policyVersion !== await policyVersion(tx, row.orgId)) return;
   const rule = getMcpOperation({ method: row.method, url: row.url }, row.operation);
-  if (!rule || rule.scope !== row.scope || !await permitted(tx, dependencies, provenance, rule.scope)) return;
-  return findResource(tx, row, approver.id, true);
+  if (!rule || rule.scope !== row.scope || approvalDisposition(rule.method, rule.path, provenance.source) !== 'approval' ||
+      !await permitted(tx, dependencies, provenance, rule.scope)) return;
+  const resource = await findResource(tx, row, approver.id, true);
+  return resource && await resourceWithinPatScope(tx, provenance, resource) ? resource : undefined;
 }
 
 async function markEffect(
@@ -264,13 +312,21 @@ async function claimEffect(
 ): Promise<EffectClaim> {
   const current = await scoped(orgId, async tx => {
     const row = await tx.mcpWorkspaceApproval.findFirst({ where: { id, orgId, status: 'dispatching', effectStartedAt: null } });
-    if (!row || !effectProvenance(row, incoming) || (row.operation === mediaTrashOperation) !== Boolean(mutate)) return;
+    if (!row || !effectProvenance(row, incoming)) return;
+    const reportDelete = row.operation === deleteSavedReportOperation;
+    const chatbotEffect = chatbotPatApprovals.has(row.operation);
+    const databaseEffect = row.operation === mediaTrashOperation || reportDelete || chatbotEffect;
+    if (databaseEffect !== Boolean(mutate)) return;
+    if (reportDelete) {
+      // CRM report edits and owner changes also take this row lock on write.
+      await tx.$queryRaw`SELECT id FROM saved_reports WHERE org_id=${orgId} AND id=${row.targetId} FOR UPDATE`;
+    }
     const resource = await checkEffectDependencies(tx, row, dependencies);
     if (!resource || !resourceMatches(row, resource, destination)) {
       await resolveState(tx, row, 'denied', resource ? 'resource_changed' : 'authorization_changed');
       return;
     }
-    if (mutate && resource.targetIds?.length) {
+    if (row.operation === mediaTrashOperation && resource.targetIds?.length) {
       await tx.$queryRaw`SELECT id FROM media_assets WHERE org_id=${orgId} AND id IN (${Prisma.join(resource.targetIds)})
         ORDER BY id FOR UPDATE`;
       const locked = await checkEffectDependencies(tx, row, dependencies);
@@ -285,7 +341,13 @@ async function claimEffect(
       await markEffect(tx, orgId, id, 'success');
     }
     return resource;
-  });
+  }, incoming.source === 'pat' ? async tx => {
+    const row = await tx.mcpWorkspaceApproval.findFirst({
+      where: { id, orgId, status: 'dispatching', effectStartedAt: null, operation: { in: [...chatbotPatApprovals] } },
+    });
+    // Delivery and CRM proposal workers acquire the bot before the workspace.
+    if (row && effectProvenance(row, incoming)) await lockChatbotPatApproval(tx, orgId, row.operation, row.targetId);
+  } : undefined);
   if (!current) throw denied();
   return {
     async assertCurrent(transaction) {
@@ -313,7 +375,7 @@ export async function guardWorkspaceApproval(request: FastifyRequest, reply: Fas
   if (!provenance) return;
   const operation = getMcpOperation({ method: request.method, url: request.url }, request.routeOptions.url);
   if (!operation) return;
-  const disposition = approvalDisposition(operation.method, operation.path);
+  const disposition = approvalDisposition(operation.method, operation.path, provenance.source);
   if (disposition === 'allow' && !provenance.approvalId) return;
   if (disposition !== 'approval' || !isMcpApprovalsEnabled()) {
     reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
@@ -360,6 +422,7 @@ export async function guardWorkspaceApproval(request: FastifyRequest, reply: Fas
       if (scan.blocked) throw invalid();
     }
     const targetId = operation.path === mediaTrashOperation ? orgId :
+      (operation.path === deleteSavedReportOperation || chatbotPatApprovals.has(operation.path)) ? (request.params as { id: string }).id :
       operation.path === handoffOperation ? String(input.payload.senderZaloAccountId) : request.url.split('/')[4];
     if (!targetId) throw invalid();
     const row = await scoped(orgId, tx => stage(tx, dependencies, signed, operation, request.url, targetId, input, correlation));
@@ -379,7 +442,7 @@ async function accessibleOnWeb(tx: TxClient, claim: PrincipalClaim, id: string) 
   const row = await tx.mcpWorkspaceApproval.findFirst({ where: { id, orgId } });
   if (!row || (!isService(row) && row.actorId !== claim.id) ||
       !await loadCurrentPrincipal(claim, true, tx) ||
-      !await findResource(tx, row, claim.id)) throw notFound();
+      (!hasVersionedReceipt(row, claim.id) && !await findResource(tx, row, claim.id))) throw notFound();
   const allowed = await grantFor(tx, orgId)(claim.id, 'mcp_approval', 'access');
   if (!allowed && isService(row)) throw notFound();
   return { row: await refreshState(tx, row), allowed };
@@ -438,13 +501,17 @@ export async function approveWebWorkspaceApproval(
     const snapshot = savedSnapshot(current);
     const { provenance } = snapshot;
     const rule = getMcpOperation({ method: current.method, url: current.url }, current.operation);
-    if (!isMcpApprovalsEnabled() || !rule || rule.scope !== current.scope || snapshot.policyVersion !== await policyVersion(tx, orgId) ||
+    if (!isMcpApprovalsEnabled() || !rule || rule.scope !== current.scope ||
+        approvalDisposition(rule.method, rule.path, provenance.source) !== 'approval' || snapshot.policyVersion !== await policyVersion(tx, orgId) ||
         !await permitted(tx, dependencies, provenance, rule.scope)) {
       return { row: await resolveState(tx, current, 'denied', 'authorization_changed', claim.id) };
     }
     const resource = await findResource(tx, current, claim.id, true);
     if (resource?.version !== current.resourceVersion || !current.payload) {
       return { row: await resolveState(tx, current, 'denied', 'resource_changed', claim.id) };
+    }
+    if (!await resourceWithinPatScope(tx, provenance, resource)) {
+      return { row: await resolveState(tx, current, 'denied', 'authorization_changed', claim.id) };
     }
     const next = await tx.mcpWorkspaceApproval.update({ where: { orgId, id }, data: {
       status: 'dispatching', claimedAt: new Date(), approvedBy: claim.id,
@@ -475,7 +542,7 @@ export async function readWorkspaceApprovalStatus(provenance: McpProvenance, id:
     const row = await tx.mcpWorkspaceApproval.findFirst({ where: {
       id, orgId: provenance.orgId, actorId: provenance.actorId, bindingKey: binding(provenance),
     } });
-    if (!row || !await findResource(tx, row)) throw notFound();
+    if (!row || (!hasVersionedReceipt(row, provenance.actorId) && !await findResource(tx, row))) throw notFound();
     return statusProjection(await refreshState(tx, row));
   });
 }

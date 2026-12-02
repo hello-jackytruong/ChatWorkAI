@@ -30,9 +30,10 @@ const users = [owner, member, outsider];
 const importedIssuer = 'https://imported-fixture.example.invalid';
 const liveClient = 'previous-client';
 const searchText = 'Isolated MCP fixture contact';
-const contactId = randomUUID();
 const accountId = randomUUID();
+const omittedAccountId = randomUUID();
 const conversationId = randomUUID();
+const omittedConversationId = randomUUID();
 const fixtureRecipient = 'Nhóm thử nghiệm MCP';
 const fixtureMessage = 'Chỉ gửi bằng SDK cục bộ';
 const timeoutMessage = 'Thử theo dõi sau khi SDK mất phản hồi';
@@ -151,6 +152,7 @@ async function run() {
       APP_URL: crmPublicOrigin,
       REDIS_URL: redisFixture.socket, JWT_SECRET: randomUUID(), MCP_OAUTH_ENABLED: 'true',
       MCP_PAT_ENABLED: 'true', MCP_PAT_ISSUE_ENABLED: 'true', MCP_APPROVALS_ENABLED: 'true',
+      MCP_PAT_INBOX_ENABLED: 'true',
       MCP_INTERNAL_ENABLED: 'true', CHATBOT_ENABLED: 'true', CHATBOT_LIVE_SEND_ENABLED: 'false',
       OPENAI_BASE_URL: modelOrigin, OPENAI_AUTH_TOKEN: 'local-fixture',
       ANTHROPIC_AUTH_TOKEN: '', GEMINI_AUTH_TOKEN: '', QWEN_AUTH_TOKEN: '', KIMI_AUTH_TOKEN: '',
@@ -171,10 +173,15 @@ async function run() {
         id, orgId, role, email, fullName: email, passwordHash, passwordChangedAt: date,
         permissionGroupId: id === member.id ? memberGroup : null,
       })) });
-      await prisma.contact.create({ data: { id: contactId, orgId: org, fullName: searchText } });
-      await prisma.zaloAccount.create({ data: { id: accountId, orgId: org, ownerUserId: owner.id, displayName: 'Nick giả lập', status: 'connected', zaloUid: 'fixture-nick' } });
-      await prisma.conversation.create({ data: { id: conversationId, orgId: org, zaloAccountId: accountId,
-        externalThreadId: 'fixture-group', groupName: fixtureRecipient, threadType: 'group' } });
+      await prisma.contact.create({ data: { orgId: org, fullName: searchText } });
+      await prisma.zaloAccount.createMany({ data: [
+        { id: accountId, orgId: org, ownerUserId: owner.id, displayName: 'Nick giả lập', status: 'connected', zaloUid: 'fixture-nick' },
+        { id: omittedAccountId, orgId: org, ownerUserId: owner.id, displayName: 'Nick ngoài token', status: 'connected', zaloUid: 'omitted-nick' },
+      ] });
+      await prisma.conversation.createMany({ data: [
+        { id: conversationId, orgId: org, zaloAccountId: accountId, externalThreadId: 'fixture-group', groupName: fixtureRecipient, threadType: 'group' },
+        { id: omittedConversationId, orgId: org, zaloAccountId: omittedAccountId, externalThreadId: 'omitted-group', groupName: 'Nhóm ngoài token', threadType: 'group' },
+      ] });
 
       const { createWorkspaceConnections } = await import('../../backend/src/modules/mcp-auth/workspace-connections.js');
       const { authorizeMcpDispatch, readMcpWorkspacePolicy } = await import('../../backend/src/modules/mcp-auth/workspace-policy.js');
@@ -369,10 +376,43 @@ async function run() {
           await adminMain.getByRole('tab', { name: 'Token', exact: true }).click();
           await adminMain.getByRole('button', { name: 'Tạo token', exact: true }).click();
           await adminMain.getByLabel('Tên token').fill('Codex fixture');
-          await adminMain.getByRole('checkbox', { name: /Đọc dữ liệu CRM/ }).check();
+          const toolSearch = adminMain.getByLabel('Tìm công cụ hoặc nhóm');
+          for (const name of ['get_ai_usage', 'get_my_crm_profile']) {
+            await toolSearch.fill(name);
+            assert.equal(await adminMain.getByRole('checkbox', { name, exact: true }).isEnabled(), true);
+            assert.equal(await adminMain.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+          }
+          await adminMain.getByLabel('Loại phạm vi').selectOption('nick');
+          await adminMain.getByRole('checkbox', { name: /Nick giả lập/ }).check();
+          await toolSearch.fill('get_zalo_sync_operation');
+          await adminMain.getByRole('checkbox', { name: 'get_zalo_sync_operation', exact: true }).waitFor();
+          await toolSearch.fill('pin_conversation');
+          const pin = adminMain.getByRole('checkbox', { name: 'pin_conversation', exact: true });
+          assert.equal(await pin.isDisabled(), true);
+          assert.equal(await adminMain.locator('#mcp-token-tool-help-pin_conversation').getByRole('link').getAttribute('href'), '/chat');
+          await toolSearch.fill('');
+          const inboxGroup = adminMain.locator('#mcp-token-group-inbox_read');
+          assert.equal(await inboxGroup.getAttribute('open'), null);
+          await inboxGroup.locator('summary').press('Enter');
+          await inboxGroup.getByRole('checkbox', { name: 'list_conversations', exact: true }).check();
+          await inboxGroup.getByRole('checkbox', { name: 'list_conversation_messages', exact: true }).check();
+          const previewResponse = admin.page.waitForResponse(response => response.url() === origin + apiPath + '/tokens/preview'
+            && response.request().method() === 'POST');
+          await adminMain.getByRole('button', { name: 'Xem trước quyền cấp', exact: true }).click();
+          const selection = await previewResponse;
+          assert.equal(selection.status(), 200);
+          assert.match(selection.headers()['cache-control'] ?? '', /no-store/);
+          const selectionBody = await selection.json();
+          assert.deepEqual(selectionBody.tools, ['list_conversations', 'list_conversation_messages']);
+          assert.deepEqual(selectionBody.zaloAccountIds, [accountId]);
+          assert.equal('secret' in selectionBody, false);
+          const review = adminMain.locator('#mcp-token-review');
+          await review.getByText('Nick giả lập', { exact: true }).waitFor();
+          assert.equal(await review.getByText('Nick ngoài token', { exact: true }).count(), 0);
+          assert.equal(await review.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           const createdResponse = admin.page.waitForResponse(response => response.url() === origin + apiPath + '/tokens'
             && response.request().method() === 'POST');
-          await adminMain.getByRole('button', { name: 'Cấp token', exact: true }).click();
+          await review.getByRole('button', { name: 'Cấp token', exact: true }).click();
           const created = await createdResponse;
           assert.equal(created.status(), 201);
           assert.match(created.headers()['cache-control'] ?? '', /no-store/);
@@ -383,12 +423,17 @@ async function run() {
           assert.equal(admin.page.url().includes(personalToken), false);
           assert.equal(await admin.page.evaluate(token => [localStorage, sessionStorage].some(storage =>
             Object.values(storage).some((value: string) => value.includes(token))), personalToken), false);
-          const patRead = await callMcp(issuer, personalToken, 'get_contact', { contactId });
+          const readArgs = { threadType: 'group' };
+          const patRead = await callMcp(issuer, personalToken, 'list_conversations', readArgs);
           assert.equal(patRead.status, 200);
-          assert.ok(JSON.stringify((await patRead.json()).result.structuredContent).includes(searchText));
-          const patWrite = await callMcp(issuer, personalToken, 'add_contact_note', { contactId, body: 'Must not execute' });
-          assert.equal(patWrite.status, 403);
-          assert.equal((await patWrite.json()).code, 'MCP_TOOL_NOT_ALLOWED');
+          const listed = (await patRead.json()).result.structuredContent;
+          assert.deepEqual(listed.conversations.map((row: { id: string }) => row.id), [conversationId]);
+          assert.equal(listed.total, 1);
+          const omittedHistory = await callMcp(issuer, personalToken, 'list_conversation_messages', { conversationId: omittedConversationId });
+          assert.equal((await omittedHistory.json()).result.isError, true);
+          const unselectedTool = await callMcp(issuer, personalToken, 'get_conversation', { conversationId });
+          assert.equal(unselectedTool.status, 403);
+          assert.equal((await unselectedTool.json()).code, 'MCP_TOOL_NOT_ALLOWED');
           await adminMain.getByRole('button', { name: 'Đóng', exact: true }).click();
           await secretBox.waitFor({ state: 'detached' });
           await admin.page.setViewportSize({ width: 1280, height: 720 });
@@ -398,8 +443,8 @@ async function run() {
           await confirm(admin.page, 'Xoay token');
           const replacement = await secretBox.innerText();
           assert.ok(replacement.startsWith('zcrm_mcp_') && replacement !== personalToken);
-          assert.equal((await callMcp(issuer, personalToken, 'get_contact', { contactId })).status, 401);
-          assert.equal((await callMcp(issuer, replacement, 'get_contact', { contactId })).status, 200);
+          assert.equal((await callMcp(issuer, personalToken, 'list_conversations', readArgs)).status, 401);
+          assert.equal((await callMcp(issuer, replacement, 'list_conversations', readArgs)).status, 200);
           await adminMain.getByRole('button', { name: 'Đóng', exact: true }).click();
           await adminMain.getByRole('tab', { name: 'Quyền & chính sách' }).click();
           await adminMain.getByLabel('Thời hạn tối đa (ngày)').fill('10');
@@ -411,7 +456,7 @@ async function run() {
           await adminMain.getByRole('button', { name: 'Thu hồi token Codex fixture' }).click();
           await confirm(admin.page, 'Thu hồi token');
           await tokenList.getByText('Đã thu hồi', { exact: true }).waitFor();
-          assert.equal((await callMcp(issuer, replacement, 'get_contact', { contactId })).status, 401);
+          assert.equal((await callMcp(issuer, replacement, 'list_conversations', readArgs)).status, 401);
           assert.equal((await callMcp(issuer, tokens.access_token)).status, 200);
 
           const requestApproval = async (args: { conversationId: string; content: string; echoId: string }) => {

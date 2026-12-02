@@ -11,6 +11,15 @@ vi.mock('../src/shared/redis-client.js', () => ({
 }));
 const pool = vi.hoisted(() => ({ getObservedStatus: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: pool }));
+let fixturePatScope: string[] | undefined;
+vi.mock('../src/modules/mcp-auth/workspace-policy.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/modules/mcp-auth/workspace-policy.js')>();
+  return { ...actual, authorizeMcpDispatch: async (...args: Parameters<typeof actual.authorizeMcpDispatch>) => {
+    const denial = await actual.authorizeMcpDispatch(...args);
+    if (!denial && fixturePatScope) args[2]?.(fixturePatScope);
+    return denial;
+  } };
+});
 
 describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with PostgreSQL and observed status fixtures', () => {
   const org = randomUUID();
@@ -62,6 +71,12 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
     }
     await db.pool.query('INSERT INTO zalo_account_status_log(id,account_id,org_id,status,started_at) VALUES($1,$2,$3,$4,now()-\'2 days\'::interval)',
       [randomUUID(), observed, org, 'connected']);
+    for (const [accountId, sent] of [[observed, 1], [manual, 3]] as const) {
+      const chat = randomUUID();
+      await db.pool.query('INSERT INTO conversations(id,org_id,zalo_account_id) VALUES($1,$2,$3)', [chat, org, accountId]);
+      await db.pool.query(`INSERT INTO messages(id,conversation_id,sender_type,sent_at)
+        SELECT $1 || '-' || seq, $1, 'self', now() FROM generate_series(1,$2::integer) AS seq`, [chat, sent]);
+    }
     for (const [accountId, limit] of [[manual, 17], [hidden, 19]]) {
       await db.pool.query('INSERT INTO sdk_limits(id,org_id,zalo_account_id,category,daily_limit,burst_limit,burst_window_ms,updated_at) VALUES ($1,$2,$3,$4,$5,3,30000,now())',
         [randomUUID(), org, accountId, 'message', limit]);
@@ -101,7 +116,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
     expect(older).toMatchObject([{ id: stale, status: 'unknown', statusSource: 'unobserved', storedStatus: 'connected' }]);
     expect((await get('health?status=archived')).json().accounts).toMatchObject([{ id: archived, status: 'archived' }, { id: archivedNoLogin, status: 'archived' }]);
     expect((await get('health/' + manual)).json()).toMatchObject({ status: 'disconnected', statusSource: 'stored', requiresLogin: true, syncStatus: 'not_tracked' });
-    expect((await get('health-summary')).json()).toMatchObject({ total: 3, byStatus: { connected: 1, disconnected: 1, unknown: 1 } });
+    expect((await get('health-summary')).json()).toMatchObject({
+      total: 3, byStatus: { connected: 1, disconnected: 1, unknown: 1 }, today: { sent: 4 },
+    });
   });
 
   it('denies hidden/foreign nicks and projects effective limits only for a visible nick', async () => {
@@ -118,5 +135,23 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('MCP Zalo health with Postgr
       limits: { message: { daily: 200, source: 'default' } },
     });
     expect((await get('health?limit=101')).statusCode).toBe(400);
+  });
+
+  it('applies trusted nick scope before status observation, aggregate and pagination', async () => {
+    fixturePatScope = [observed, stale, hidden, foreign];
+    try {
+      pool.getObservedStatus.mockClear();
+      const first = (await get('health?limit=1&includeArchived=true')).json();
+      expect(first.accounts.map(({ id }: { id: string }) => id)).toEqual([observed]);
+      expect(first.nextCursor).toBe(observed);
+      expect(pool.getObservedStatus.mock.calls).toEqual([[observed]]);
+      expect((await get('health?limit=1&cursor=' + first.nextCursor)).json()).toMatchObject({ accounts: [{ id: stale }], nextCursor: null });
+      expect((await get('health?status=archived')).json().accounts).toEqual([]);
+      expect((await get('health-summary')).json()).toMatchObject({
+        total: 2, byStatus: { connected: 1, disconnected: 0, unknown: 1 }, today: { sent: 1 },
+      });
+    } finally {
+      fixturePatScope = undefined;
+    }
   });
 });

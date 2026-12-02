@@ -97,29 +97,71 @@ export interface McpAccessToken {
   status: 'active' | 'paused' | 'access_lost' | 'expired' | 'revoked' | 'disabled';
 }
 
+export type McpNickPermission = 'read' | 'chat' | 'admin';
+
+export interface McpCatalogTool {
+  name: string;
+  scope: string;
+  available: boolean;
+  reason?: string;
+  requiresApproval: boolean;
+  nickPermission?: McpNickPermission;
+  webPath?: string;
+  requiredGrants?: string[];
+  anyGrants?: string[];
+  organizationAdmin?: boolean;
+  personalOnly?: boolean;
+}
+
+export interface McpCatalogGroup {
+  id: string;
+  label: string;
+  description?: string;
+  scopes: string[];
+  allowsAccountRestriction: boolean;
+  requiresAccountRestriction?: boolean;
+  toolCount: number;
+  tools?: McpCatalogTool[];
+}
+
+export interface McpCatalogAccount {
+  id: string;
+  label: string;
+  permissions: McpNickPermission[];
+}
+
 export interface McpTokenCatalog {
-  groups: {
-    id: string;
-    label: string;
-    scopes: string[];
-    allowsAccountRestriction: boolean;
-    requiresAccountRestriction?: boolean;
-    toolCount: number;
-  }[];
+  groups: McpCatalogGroup[];
+  accounts?: McpCatalogAccount[];
   scopes: string[];
   defaultTokenAgeDays: number;
   maxTokenAgeDays: number;
   allowNonExpiringTokens: boolean;
 }
 
-export interface McpTokenCreate {
-  label: string;
+export interface McpTokenPrincipal {
   userId?: string;
   principalType?: McpAccessToken['principalType'];
+}
+
+export interface McpTokenCreate extends McpTokenPrincipal {
+  label: string;
   toolGroups: string[];
+  toolNames?: string[];
   scopes: string[];
   zaloAccountIds?: string[];
   expiresAt?: string | null;
+  selectionVersion?: string;
+}
+
+export interface McpTokenPreview {
+  tools: string[];
+  toolGroups: string[];
+  scopes: string[];
+  zaloAccountIds: string[];
+  expiresAt: string | null;
+  automaticTools?: string[];
+  selectionVersion: string;
 }
 
 export interface McpTokenIssued {
@@ -171,6 +213,15 @@ export interface McpApproval {
       replyText?: string;
       mentions?: { label: string }[];
       sharedContact?: string;
+      owner?: string;
+      ownerId?: string;
+      version?: string;
+      revision?: number;
+      nextRevision?: number;
+      changedFields?: string[];
+      tools?: string[];
+      accountIds?: string[];
+      mode?: string;
       recipientNick?: string;
       stickerId?: number;
       cateId?: number;
@@ -215,8 +266,11 @@ export const mcpSettingsApi = {
   async tokens(params: McpFilters, signal: AbortSignal) {
     return (await api.get<McpPage<McpAccessToken>>(`${root}/tokens`, { params, signal })).data;
   },
-  async tokenCatalog(signal: AbortSignal) {
-    return (await api.get<McpTokenCatalog>(`${root}/token-catalog`, { signal })).data;
+  async tokenCatalog(params: McpTokenPrincipal, signal: AbortSignal) {
+    return (await api.get<McpTokenCatalog>(`${root}/token-catalog`, { params, signal })).data;
+  },
+  async previewToken(input: McpTokenCreate, signal: AbortSignal) {
+    return (await api.post<McpTokenPreview>(`${root}/tokens/preview`, input, { signal })).data;
   },
   async createToken(input: McpTokenCreate) {
     return (await api.post<McpTokenIssued>(`${root}/tokens`, input)).data;

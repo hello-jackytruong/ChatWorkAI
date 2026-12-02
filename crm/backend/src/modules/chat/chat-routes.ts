@@ -12,6 +12,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { checkZaloAccess, requireZaloAccess, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
@@ -41,6 +42,8 @@ import { buildSendFileName } from '../media/media-routes.js';
 import { bumpUsage } from '../media/media-service.js';
 import { getOwnerScope } from '../rbac/owner-scope.js';
 import { blockVisibilityWhere } from '../../shared/ee-registry/automation.js';
+import { patCrmNickWhere } from '../contacts/pat-crm-scope.js';
+import { listPatConversations, patInboxAccountIds, patContactReadWhere, patConversationContactWhere, projectPatMessage } from './chat-pat-read.js';
 
 type QueryParams = Record<string, string>;
 
@@ -138,7 +141,8 @@ export async function chatRoutes(app: FastifyInstance) {
     const { accountId = '', tab = '', threadType = '' } = request.query as QueryParams;
 
     // T5-A (YC2): nick đã XÓA-có-uid vẫn hiện hội thoại (đọc-only) → DISPLAYABLE thay archivedAt:null.
-    const baseWhere: any = { orgId: user.orgId, deletedAt: null, zaloAccount: DISPLAYABLE_NICK_WHERE };
+    const patNick = patCrmNickWhere(request);
+    const baseWhere: any = { orgId: user.orgId, deletedAt: null, zaloAccount: patNick ?? DISPLAYABLE_NICK_WHERE };
     if (accountId) baseWhere.zaloAccountId = accountId;
     if (tab) baseWhere.tab = tab;
     // 2026-06-11 — đếm theo cùng key tab như list: Cá nhân/Nhóm (threadType) loại
@@ -153,7 +157,10 @@ export async function chatRoutes(app: FastifyInstance) {
     // 'role===member' bypass — user legacy admin nhưng RBAC group Sale vẫn bị scope).
     const { getZaloScope } = await import('../zalo/zalo-scope.js');
     const zScope = await getZaloScope(user.id, user.orgId, user.role);
-    if (!zScope.isOrgAdmin) {
+    if (request.mcpPatNickScope) {
+      baseWhere.zaloAccountId = { in: await patInboxAccountIds(user, request.mcpPatNickScope, request.query as QueryParams) };
+      baseWhere.AND = [patConversationContactWhere(await patContactReadWhere(user))];
+    } else if (!zScope.isOrgAdmin) {
       // T6-consumer (YC2): XEM dùng displayableIds (gồm nick xóa-có-uid đọc-only).
       const displayableIds = zScope.displayableIds;
       if (accountId && displayableIds.includes(accountId)) {
@@ -168,6 +175,7 @@ export async function chatRoutes(app: FastifyInstance) {
     // khác). Tái dùng scope zalo ở baseWhere (org + accessible nicks), bỏ tab/threadType.
     const otherScopeWhere: any = { orgId: user.orgId, deletedAt: null, tab: 'other', unreadCount: { gt: 0 } };
     if (baseWhere.zaloAccountId) otherScopeWhere.zaloAccountId = baseWhere.zaloAccountId;
+    if (patNick) Object.assign(otherScopeWhere, { zaloAccount: patNick, AND: baseWhere.AND });
 
     const [unread, unreplied, total, otherUnread] = await Promise.all([
       prisma.conversation.count({ where: { ...baseWhere, unreadCount: { gt: 0 } } }),
@@ -238,7 +246,26 @@ export async function chatRoutes(app: FastifyInstance) {
     } else {
       effectiveAccountIds = zScope.isOrgAdmin ? [] : zScope.accessibleIds;
     }
-    const noNickRestriction = scopedAccountIds === null && zScope.isOrgAdmin;
+    const patNickIds = request.mcpPatNickScope;
+    if (patNickIds) effectiveAccountIds = await patInboxAccountIds(user, patNickIds, request.query as QueryParams);
+    const noNickRestriction = !patNickIds && scopedAccountIds === null && zScope.isOrgAdmin;
+    const contactScope = patNickIds ? await patContactReadWhere(user) : undefined;
+    const personalContactIds = contactScope?.id && typeof contactScope.id !== 'string' ? contactScope.id.in : undefined;
+    const contactPrivacySql = patNickIds ? Prisma.sql`
+      AND cv.org_id = ${user.orgId} AND ct.merged_into IS NULL
+      AND NOT EXISTS (SELECT 1 FROM friends f JOIN zalo_accounts private_nick
+        ON private_nick.id = f.zalo_account_id AND private_nick.org_id = f.org_id
+        WHERE f.org_id = ${user.orgId} AND f.contact_id = ct.id AND private_nick.privacy_mode = 'main')
+      ${Array.isArray(personalContactIds) ? Prisma.sql`AND ct.id = ANY(${personalContactIds}::text[])` : Prisma.empty}
+    ` : Prisma.empty;
+    const nickPrivacySql = patNickIds ? Prisma.sql`
+      AND NOT cv.is_virtual
+      AND EXISTS (SELECT 1 FROM zalo_accounts nick WHERE nick.id = cv.zalo_account_id
+        AND nick.org_id = ${user.orgId} AND nick.archived_at IS NULL AND nick.privacy_mode = 'sub'
+        AND (nick.owner_user_id = ${user.id} OR EXISTS (SELECT 1 FROM zalo_account_access acl
+          WHERE acl.zalo_account_id = nick.id AND acl.user_id = ${user.id} AND acl.permission IN ('read', 'chat', 'admin'))))
+    ` : Prisma.empty;
+    const apptWhereSql = patNickIds ? Prisma.sql`AND ap.org_id = ${user.orgId} AND ap.source = 'manual' AND ap.zalo_message_id IS NULL` : Prisma.empty;
 
     // 3) Dựng điều kiện SQL: admin+mọi-nick → không lọc; có danh sách → IN; rỗng → FALSE (đếm 0).
     const nickScopeSql =
@@ -248,11 +275,12 @@ export async function chatRoutes(app: FastifyInstance) {
           ? Prisma.sql`AND cv.zalo_account_id IN (${Prisma.join(effectiveAccountIds)})`
           : Prisma.sql`AND FALSE`;
 
+    const includeAppointments = !patNickIds || (!!contactScope && await userHasGrant(user.id, 'appointment', 'access'));
     const [birthdayRows, apptSoonRows, apptOverdueRows, replyStateRows] = await Promise.all([
       // Sinh nhật 7 ngày tới — so ngày/tháng (bỏ năm, wrap qua năm mới).
       // 2026-06-11 — đếm Contact DISTINCT CÓ hội thoại khớp tab + nick scope đang xem
       // (trước đây đếm toàn org, không theo tab). EXISTS join conversations cv.
-      prisma.$queryRaw<Array<{ n: bigint }>>`
+      patNickIds && !contactScope ? [] : prisma.$queryRaw<Array<{ n: bigint }>>`
         SELECT COUNT(DISTINCT ct.id)::bigint AS n
         FROM contacts ct
         JOIN conversations cv ON cv.contact_id = ct.id AND cv.deleted_at IS NULL
@@ -263,9 +291,11 @@ export async function chatRoutes(app: FastifyInstance) {
           )
           ${convTabSql}
           ${nickScopeSql}
+          ${nickPrivacySql}
+          ${contactPrivacySql}
       `,
       // Lịch hẹn scheduled trong 24h tới (distinct Contact, theo tab + nick scope).
-      prisma.$queryRaw<Array<{ n: bigint }>>`
+      includeAppointments ? prisma.$queryRaw<Array<{ n: bigint }>>`
         SELECT COUNT(DISTINCT ct.id)::bigint AS n
         FROM contacts ct
         JOIN conversations cv ON cv.contact_id = ct.id AND cv.deleted_at IS NULL
@@ -275,9 +305,12 @@ export async function chatRoutes(app: FastifyInstance) {
           AND ap.appointment_date >= ${now} AND ap.appointment_date <= ${in24h}
           ${convTabSql}
           ${nickScopeSql}
-      `,
+          ${nickPrivacySql}
+          ${contactPrivacySql}
+          ${apptWhereSql}
+      ` : [],
       // Hẹn scheduled đã quá giờ (distinct Contact, theo tab + nick scope).
-      prisma.$queryRaw<Array<{ n: bigint }>>`
+      includeAppointments ? prisma.$queryRaw<Array<{ n: bigint }>>`
         SELECT COUNT(DISTINCT ct.id)::bigint AS n
         FROM contacts ct
         JOIN conversations cv ON cv.contact_id = ct.id AND cv.deleted_at IS NULL
@@ -287,7 +320,10 @@ export async function chatRoutes(app: FastifyInstance) {
           AND ap.appointment_date < ${now}
           ${convTabSql}
           ${nickScopeSql}
-      `,
+          ${nickPrivacySql}
+          ${contactPrivacySql}
+          ${apptWhereSql}
+      ` : [],
       // 2026-06-09 — Badge đếm nhóm "Tin nhắn" (user vs bot). Chỉ 1-1 (threadType='user').
       // Mốc khách nhắn cuối tính PER-CONVERSATION từ messages (KHÔNG dùng Contact.lastInboundAt
       // — aggregate cross-nick gây sai khi 1 KH nhiều nick). Khớp 100% logic filter ở GET list.
@@ -321,6 +357,7 @@ export async function chatRoutes(app: FastifyInstance) {
           AND agg.last_inbound IS NOT NULL
           ${tab === 'other' ? Prisma.sql`AND cv.tab = 'other'` : Prisma.sql`AND cv.tab = 'main'`}
           ${nickScopeSql}
+          ${nickPrivacySql}
       `,
     ]);
 
@@ -377,10 +414,12 @@ export async function chatRoutes(app: FastifyInstance) {
       effectiveAccountIds = zScope.isOrgAdmin ? [] : zScope.accessibleIds; // [] = không giới hạn (admin)
     }
     // Admin + ALL → effectiveAccountIds rỗng nghĩa là "mọi nick" (không filter theo account).
-    const restrictByAccount = !(scopedAccountIds === null && zScope.isOrgAdmin);
+    const patNick = patCrmNickWhere(request);
+    if (request.mcpPatNickScope) effectiveAccountIds = await patInboxAccountIds(user, request.mcpPatNickScope, request.query as QueryParams);
+    const restrictByAccount = !!patNick || !(scopedAccountIds === null && zScope.isOrgAdmin);
 
     // 3) crmTags — distinct Friend.crmTagsPerNick của các nick trong scope.
-    const friendWhere: any = { orgId: user.orgId };
+    const friendWhere: any = { orgId: user.orgId, ...(patNick && { zaloAccount: patNick, removedAt: null, relationshipKind: { not: 'ghost' } }) };
     if (restrictByAccount) {
       friendWhere.zaloAccountId = effectiveAccountIds.length > 0 ? { in: effectiveAccountIds } : 'NO_MATCH';
     }
@@ -400,7 +439,7 @@ export async function chatRoutes(app: FastifyInstance) {
     const crmTags = [...crmTagSet.keys()].sort((a, b) => a.localeCompare(b, 'vi'));
 
     // 4) zaloTags — ZaloLabel của các nick trong scope, distinct theo text (giữ màu đầu tiên).
-    const labelWhere: any = { orgId: user.orgId };
+    const labelWhere: any = { orgId: user.orgId, ...(patNick && { zaloAccount: patNick }) };
     if (restrictByAccount) {
       labelWhere.zaloAccountId = effectiveAccountIds.length > 0 ? { in: effectiveAccountIds } : 'NO_MATCH';
     }
@@ -423,6 +462,29 @@ export async function chatRoutes(app: FastifyInstance) {
   // ── List conversations (paginated, filterable) ──────────────────────────
   app.get('/api/v1/conversations', { preHandler: requireGrant('conversation', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
+    const patNickIds = request.mcpPatNickScope;
+    if (patNickIds) {
+      const query = request.query as QueryParams;
+      const fields = ['page', 'limit', 'search', 'accountId', 'unread', 'unreplied', 'threadType'];
+      if (request.mcpProvenance?.tool === 'filter_crm_inbox') fields.push(
+        'accountIds', 'folderId', 'tab', 'statusId', 'assignedUserId', 'hasZalo', 'scoreMin', 'scoreMax',
+        'sortMode', 'dateFrom', 'dateTo', 'relationshipKindAny', 'engagementPattern', 'stages', 'stuck', 'ready',
+        'tags', 'autoTagsAny', 'zaloLabels',
+      );
+      if (Object.entries(query).some(([key, value]) => typeof value !== 'string' || !fields.includes(key))) {
+        return reply.code(400).send({ error: 'Unsupported conversation filter' });
+      }
+      const page = Number(query.page ?? 1);
+      const limit = Number(query.limit ?? 20);
+      if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100 || (query.search?.length ?? 0) > 300) {
+        return reply.code(400).send({ error: 'Invalid conversation pagination or search' });
+      }
+      if (['dateFrom', 'dateTo'].some(key => query[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(query[key]) || Number.isNaN(+new Date(query[key])))) ||
+          ['scoreMin', 'scoreMax'].some(key => query[key] && !/^\d{1,3}$/.test(query[key]))) {
+        return reply.code(400).send({ error: 'Invalid conversation date or score filter' });
+      }
+      return listPatConversations(user, patNickIds, query);
+    }
     const {
       page = '1',
       limit = '50',
@@ -1285,11 +1347,23 @@ export async function chatRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const { page = '1', limit = '50', beforeMessageId } = request.query as QueryParams;
     const pageSize = parseInt(limit);
+    const patNickIds = request.mcpPatNickScope;
+    if (patNickIds && (!/^\d+$/.test(page) || Number(page) < 1 || Number(page) > 1000 ||
+        !/^\d+$/.test(limit) || pageSize < 1 || pageSize > 100)) {
+      return reply.code(400).send({ error: 'Invalid message pagination' });
+    }
+    const contactScope = patNickIds ? await patContactReadWhere(user) : null;
+    const scopedConversation = patNickIds && {
+      orgId: user.orgId, deletedAt: null, zaloAccountId: { in: [...patNickIds] },
+      zaloAccount: patCrmNickWhere(request),
+      ...patConversationContactWhere(contactScope),
+    };
+    const messageWhere = { conversationId: id, ...(scopedConversation && { conversation: scopedConversation }) };
 
     const conversation = await prisma.conversation.findFirst({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, ...scopedConversation },
       select: {
-        id: true,
+        id: true, zaloAccountId: true,
         // 2026-06-20: displayName+avatar của NICK để hiển thị reaction do sale thả qua CRM
         // theo DANH TÍNH NICK ZALO (anh chốt: không hiện email tài khoản sale CRM).
         zaloAccount: { select: { privacyMode: true, ownerUserId: true, displayName: true, avatarUrl: true } },
@@ -1302,7 +1376,7 @@ export async function chatRoutes(app: FastifyInstance) {
     }
     if (beforeMessageId) {
       const anchor = await prisma.message.findFirst({
-        where: { id: beforeMessageId, conversationId: id },
+        where: { ...messageWhere, id: beforeMessageId },
         select: { id: true },
       });
       if (!anchor) return reply.status(404).send({ error: 'Message cursor not found' });
@@ -1314,7 +1388,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
     const [messages, total] = await Promise.all([
       prisma.message.findMany({
-        where: { conversationId: id },
+        where: messageWhere,
         // Primary sort by Zalo Snowflake (zaloMsgIdNum) — match Zalo Web order.
         // sentAt fallback chỉ kick in cho row chưa có zaloMsgIdNum (CRM in-flight).
         orderBy: [{ zaloMsgIdNum: { sort: 'desc', nulls: 'last' } }, { sentAt: 'desc' }, { id: 'desc' }],
@@ -1332,7 +1406,7 @@ export async function chatRoutes(app: FastifyInstance) {
           sentAt: true,
           isDeleted: true,
           // Edit audit (2026-05-21) — FE render badge "(đã sửa)" + tooltip nội dung gốc
-          originalContent: true,
+          ...(!patNickIds && { originalContent: true }),
           editedAt: true,
           // Read receipts (Wave 1+2 2026-05-21) — FE render tick xám / tick xanh
           deliveredAt: true,
@@ -1346,8 +1420,7 @@ export async function chatRoutes(app: FastifyInstance) {
           // M55 2026-05-30 — sender attribution cho multi-sale cùng chăm.
           // Tin self (sale gửi qua CRM) lưu repliedByUserId — FE render mini avatar
           // tên sale phía trên bubble khi sale khác (không phải mình) gửi.
-          repliedByUserId: true,
-          repliedBy: { select: { id: true, fullName: true, email: true } },
+          ...(!patNickIds && { repliedByUserId: true, repliedBy: { select: { id: true, fullName: true, email: true } } }),
           // M55: isLocal/metadata cho virtual chat (đã có sẵn nhưng chưa expose)
           isLocal: true,
           metadata: true,
@@ -1361,7 +1434,7 @@ export async function chatRoutes(app: FastifyInstance) {
           mentions: true,
         },
       }),
-      beforeMessageId ? undefined : prisma.message.count({ where: { conversationId: id } }),
+      beforeMessageId ? undefined : prisma.message.count({ where: messageWhere }),
     ]);
 
     const ordered = messages.reverse();
@@ -1381,6 +1454,19 @@ export async function chatRoutes(app: FastifyInstance) {
           .map((m) => m.senderUid as string),
       ),
     );
+
+    if (patNickIds) {
+      const friends = contactScope && inboundUids.length ? await prisma.friend.findMany({
+        where: { orgId: user.orgId, zaloAccountId: conversation.zaloAccountId, removedAt: null,
+          zaloUidInNick: { in: inboundUids }, contact: contactScope },
+        select: { zaloUidInNick: true, contact: { select: { crmName: true, fullName: true } } },
+      }) : [];
+      const names = new Map(friends.map(({ zaloUidInNick, contact }) => [zaloUidInNick, contact.crmName ?? contact.fullName]));
+      const projected = ordered.map(message => projectPatMessage(redactMessage(message, conversation, privacyCtx),
+        conversation.zaloAccount.displayName, message.senderUid ? names.get(message.senderUid) : undefined));
+      return { messages: projected, total, page: parseInt(page), limit: pageSize,
+        nextBeforeMessageId: projected.length === pageSize ? projected[0]?.id ?? null : null };
+    }
     let resolverMaps: {
       internalNicks: Map<string, { displayName: string | null; ownerId: string | null; ownerFullName: string | null; avatarUrl: string | null }>;
       contacts: Map<string, { id: string; crmName: string | null; fullName: string | null; avatarUrl: string | null }>;
@@ -2374,9 +2460,13 @@ export async function chatRoutes(app: FastifyInstance) {
   app.post('/api/v1/conversations/:id/mark-read', { preHandler: requireGrant('conversation', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
+    const patNickIds = request.mcpPatNickScope;
+    const where = { id, orgId: user.orgId, ...(patNickIds && {
+      deletedAt: null, zaloAccountId: { in: [...patNickIds] }, zaloAccount: { orgId: user.orgId, archivedAt: null, privacyMode: 'sub' },
+    }) };
 
     const conversation = await prisma.conversation.findFirst({
-      where: { id, orgId: user.orgId }, select: { zaloAccountId: true, isVirtual: true, contactId: true },
+      where, select: { zaloAccountId: true, isVirtual: true, contactId: true },
     });
     if (!conversation) return reply.status(404).send({ error: 'Conversation not found' });
     const allowed = conversation.isVirtual
@@ -2389,7 +2479,7 @@ export async function chatRoutes(app: FastifyInstance) {
     if (!allowed) return reply.status(403).send({ error: 'Conversation access required' });
 
     await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId },
+      where,
       data: { unreadCount: 0 },
     });
 
@@ -2544,7 +2634,9 @@ export async function chatRoutes(app: FastifyInstance) {
     }
 
     const updated = await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId },
+      where: { id, orgId: user.orgId, ...(request.mcpPatNickScope && { deletedAt: null,
+        zaloAccount: { ...patCrmNickWhere(request), ...zaloContentWhere(user.id, 'chat') },
+      }) },
       data: { tab },
     });
 
@@ -2561,7 +2653,7 @@ export async function chatRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
 
     const updated = await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId, deletedAt: null, zaloAccount: { archivedAt: null, ...zaloContentWhere(user.id, 'chat') } },
+      where: { id, orgId: user.orgId, deletedAt: null, zaloAccount: { archivedAt: null, ...patCrmNickWhere(request), ...zaloContentWhere(user.id, 'chat') } },
       data: { deletedAt: new Date() },
     });
 
@@ -2575,7 +2667,7 @@ export async function chatRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
 
     const updated = await prisma.conversation.updateMany({
-      where: { id, orgId: user.orgId, zaloAccount: { archivedAt: null, ...zaloContentWhere(user.id, 'chat') } },
+      where: { id, orgId: user.orgId, ...(request.mcpPatNickScope && { deletedAt: { not: null } }), zaloAccount: { archivedAt: null, ...patCrmNickWhere(request), ...zaloContentWhere(user.id, 'chat') } },
       data: { deletedAt: null },
     });
 

@@ -46,7 +46,7 @@ export function registerCrmMediaTools(server: McpServer, crm: CrmClient) {
   read('download_crm_media', 'Download an authorized media asset by ID. Returns at most 512 KiB of base64 data or an authenticated web library path.',
     media + '/download', { ...asset, variant: z.enum(['original', 'watermarked']).optional() },
     'crm:read', ({ variant }) => ({ variant }), crmArtifact('/media', mimeType.options));
-  action('upload_crm_media', 'Upload a supported media file up to 512 KiB. Supply filename, MIME type and base64 bytes.',
+  action('upload_crm_media', 'Upload a supported media file up to 512 KiB. Supply filename, MIME type and base64 bytes. Workspace tokens upload privately.',
     '/media/upload', 'POST', {
       filename: title.refine(value => !/[\\/\x00-\x1f\x7f]/.test(value)), mimeType,
       data: z.base64().min(4).max(Math.ceil(maxInlineBytes / 3) * 4),

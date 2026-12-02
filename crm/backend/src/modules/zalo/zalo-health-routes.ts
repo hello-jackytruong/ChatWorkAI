@@ -34,10 +34,16 @@ const validStored = new Set<string>(storedStates);
 async function visibility(request: FastifyRequest): Promise<Visibility> {
   const { id, orgId, role } = request.user!;
   const scope = await getZaloScope(id, orgId, role);
+  const patNickIds = request.mcpPatNickScope;
+  const activeIds = patNickIds ? scope.accessibleIds.filter(accountId => patNickIds.includes(accountId)) : scope.accessibleIds;
   return {
-    orgId, activeIds: scope.accessibleIds,
-    active: { archivedAt: null, id: { in: scope.accessibleIds } },
-    archived: { archivedAt: { not: null }, ...(!scope.isOrgAdmin && { ownerUserId: id }) },
+    orgId, activeIds,
+    active: { archivedAt: null, id: { in: activeIds }, ...(patNickIds && { privacyMode: 'sub' }) },
+    archived: {
+      archivedAt: { not: null },
+      ...(!scope.isOrgAdmin && { ownerUserId: id }),
+      ...(patNickIds && { id: { in: [] } }),
+    },
   };
 }
 

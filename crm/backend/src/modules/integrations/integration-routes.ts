@@ -101,13 +101,18 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     if (!type || !(mcp ? supported.has(type) : supported.has(type) || type === 'facebook') || !validateInput(input)) {
       return reply.code(400).send({ code: 'INVALID_INTEGRATION_CONFIG' });
     }
+    const pat = request.mcpProvenance?.source === 'pat';
+    if (pat && (Object.keys(input).some(key => !['type', 'name', 'operationId', 'enabled'].includes(key)) ||
+        input.enabled === true)) {
+      return reply.code(400).send({ code: 'USE_WEB_TO_CONFIGURE_INTEGRATION' });
+    }
     let config: Prisma.InputJsonObject;
     try { config = applyConfig(type, {}, input, mcp); } catch (err) {
       return reply.code(400).send({ code: (err as Error).message });
     }
     return runOrganizationAction(request, reply, async () => {
       const row = await prisma.integration.create({
-        data: { orgId: actor.orgId, type, name: input.name?.trim() ?? type, config, enabled: (input.enabled ?? true) && configured(type, config) },
+        data: { orgId: actor.orgId, type, name: input.name?.trim() ?? type, config, enabled: !pat && (input.enabled ?? true) && configured(type, config) },
       }).catch(() => null);
       if (!row) return reply.code(500).send({ code: 'INTEGRATION_CREATE_FAILED' });
       await auditOrganizationAction(actor, 'integration.create', 'integration', row.id, { type });

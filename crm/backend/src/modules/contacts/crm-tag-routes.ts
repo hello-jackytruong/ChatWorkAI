@@ -25,7 +25,7 @@ const MSG_READ_ONLY = 'Tag này được đồng bộ từ Zalo. Đổi/gỡ tr�
 
 function hasOverride(request: FastifyRequest): boolean {
   const user = request.user;
-  if (!user) return false;
+  if (!user || request.mcpProvenance?.source === 'pat') return false;
   const headerVal = request.headers['x-override-managed'];
   const headerStr = Array.isArray(headerVal) ? headerVal[0] : headerVal;
   return headerStr === 'true' && (user.role === 'owner' || user.role === 'admin');
@@ -77,11 +77,12 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      const pat = request.mcpProvenance?.source === 'pat';
       const tags = await prisma.crmTag.findMany({
-        where: { orgId: user.orgId },
+        where: { orgId: user.orgId, ...(pat && { managedBy: null, archivedAt: null }) },
         orderBy: [{ category: 'asc' }, { order: 'asc' }, { name: 'asc' }],
       });
-      return { tags };
+      return { tags: pat ? tags.map(({ usageCount: _count, ...tag }) => tag) : tags };
     } catch (err) {
       logger.error('[crm-tags] List error:', err);
       return reply.status(500).send({ error: 'Failed to list crm tags' });
@@ -151,7 +152,9 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = request.user!;
       const tag = await prisma.crmTag.findFirst({ where: { id: request.params.id, orgId: user.orgId } });
-      if (!tag) return reply.status(404).send({ error: 'Tag not found' });
+      if (!tag || (request.mcpProvenance?.source === 'pat' && (tag.managedBy !== null || tag.archivedAt))) {
+        return reply.status(404).send({ error: 'Tag not found' });
+      }
 
       // ── Guard: Zalo-managed tag chỉ cho phép edit `order` (drag reorder trong UI).
       // Mọi field khác (name/color/emoji/description) phải đổi trên app Zalo. ──
@@ -181,6 +184,9 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
       // không break UI cũ trong dual-write window Wave 3-4.
       // Đổi tên → phải update Contact.tags references để giữ consistency
       if (body.name && body.name.trim() !== tag.name) {
+        if (request.mcpProvenance?.source === 'pat') {
+          return reply.code(403).send({ error: 'Rename CRM tags in the web app' });
+        }
         const newName = body.name.trim();
         const conflict = await prisma.crmTag.findUnique({
           where: { orgId_name: { orgId: user.orgId, name: newName } },
@@ -188,15 +194,19 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
         if (conflict) return reply.status(409).send({ error: 'Tag mới đã tồn tại' });
         data.name = newName;
 
-        // Rename trong Contact.tags JSON arrays
-        const contacts = await prisma.contact.findMany({
-          where: { orgId: user.orgId, tags: { array_contains: tag.name } },
-          select: { id: true, tags: true },
-        });
-        await Promise.all(contacts.map(c => {
-          const arr = Array.isArray(c.tags) ? (c.tags as string[]).map(t => t === tag.name ? newName : t) : [];
-          return prisma.contact.update({ where: { id: c.id }, data: { tags: arr } });
-        }));
+        // Transform the current JSON so this rename preserves concurrent assignments.
+        await prisma.$executeRaw`
+          UPDATE contacts AS c
+          SET tags = CASE WHEN jsonb_typeof(c.tags) = 'array' THEN (
+            SELECT jsonb_agg(
+              CASE WHEN entry.value = to_jsonb(${tag.name}::text) THEN to_jsonb(${newName}::text) ELSE entry.value END
+              ORDER BY entry.position
+            )
+            FROM jsonb_array_elements(c.tags) WITH ORDINALITY AS entry(value, position)
+          ) ELSE '[]'::jsonb END,
+          updated_at = NOW()
+          WHERE c.org_id = ${user.orgId} AND c.tags @> to_jsonb(${tag.name}::text)
+        `;
       }
 
       const updated = await prisma.crmTag.update({ where: { id: tag.id }, data });
@@ -227,14 +237,12 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
       }
 
       if (request.body?.removeFromContacts) {
-        const contacts = await prisma.contact.findMany({
-          where: { orgId: user.orgId, tags: { array_contains: tag.name } },
-          select: { id: true, tags: true },
-        });
-        await Promise.all(contacts.map(c => {
-          const arr = Array.isArray(c.tags) ? (c.tags as string[]).filter(t => t !== tag.name) : [];
-          return prisma.contact.update({ where: { id: c.id }, data: { tags: arr } });
-        }));
+        await prisma.$executeRaw`
+          UPDATE contacts AS c
+          SET tags = CASE WHEN jsonb_typeof(c.tags) = 'array' THEN c.tags - ${tag.name}::text ELSE '[]'::jsonb END,
+              updated_at = NOW()
+          WHERE c.org_id = ${user.orgId} AND c.tags @> to_jsonb(${tag.name}::text)
+        `;
       }
 
       await prisma.crmTag.delete({ where: { id: tag.id } });

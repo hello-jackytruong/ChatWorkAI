@@ -62,24 +62,41 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
       await registerMcpWorkspaceRuntime(app);
       await app.register(reportRoutes);
       await app.register(chatRoutes);
+      await app.register((await import('../src/modules/contacts/contact-routes.js')).contactRoutes);
+      await app.register((await import('../src/modules/contacts/appointment-routes.js')).appointmentRoutes);
+      await app.register((await import('../src/modules/auth/auth-routes.js')).authRoutes);
+      await app.register((await import('../src/modules/auth/user-routes.js')).userRoutes);
+      await app.register((await import('../src/modules/auth/org-routes.js')).orgRoutes);
+      await app.register((await import('../src/modules/ai/ai-routes.js')).aiRoutes);
+      await app.register((await import('../src/modules/lists/list-routes.js')).customerListRoutes);
+      await app.register((await import('../src/modules/zalo/zalo-routes.js')).zaloRoutes);
       await app.ready();
       await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
       expect(await app.listen({ host: '127.0.0.1', port })).toBe(base);
 
       const orgId = randomUUID();
       const userId = randomUUID();
+      const serviceUser = randomUUID();
       const nick = randomUUID();
       const otherNick = randomUUID();
       const conversation = randomUUID();
       const otherConversation = randomUUID();
       await database.pool.query('INSERT INTO organizations (id,name,updated_at) VALUES ($1,$1,now())', [orgId]);
       await database.pool.query(`INSERT INTO users (id,org_id,password_hash,full_name,role,password_changed_at,updated_at)
-        VALUES ($1,$2,'fixture',$1,'owner',now(),now())`, [userId, orgId]);
+        VALUES ($1,$2,'fixture',$1,'owner',now(),now()), ($3,$2,'fixture',$3,'admin',now(),now())`, [userId, orgId, serviceUser]);
       await database.pool.query('INSERT INTO zalo_accounts (id,org_id,owner_user_id) VALUES ($1,$3,$4),($2,$3,$4)', [nick, otherNick, orgId, userId]);
       await database.pool.query(`INSERT INTO conversations (id, org_id, zalo_account_id, external_thread_id)
         VALUES ($1,$5,$3,'1234'),($2,$5,$4,'4567')`, [conversation, otherConversation, nick, otherNick, orgId]);
       const jwtToken = await signFixtureAccess(app, database.pool, userId, orgId);
       const headers = { authorization: 'Bearer ' + jwtToken };
+      async function issueSelected(payload: object) {
+        const preview = await app.inject({ method: 'POST', url: settings + '/tokens/preview', headers, payload });
+        expect(preview.statusCode, preview.body).toBe(200);
+        const issue = await app.inject({ method: 'POST', url: settings + '/tokens', headers,
+          payload: { ...payload, selectionVersion: preview.json().selectionVersion } });
+        expect(issue.statusCode, issue.body).toBe(201);
+        return issue.json();
+      }
       const issue = await app.inject({ method: 'POST', url: settings + '/tokens', headers,
         payload: { label: 'Streamable HTTP fixture', toolGroups: ['reports_read'], scopes: ['crm:read'] } });
       expect(issue.statusCode, issue.body).toBe(201);
@@ -130,6 +147,86 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
       const status = await chatClient.callTool({ name: 'get_mcp_approval_status', arguments: { operationId: proposed.structuredContent.operationId } });
       expect(status.structuredContent).toMatchObject({ status: 'approval_required', operationId: proposed.structuredContent.operationId });
       expect((await database.pool.query('SELECT count(*)::int AS count FROM messages WHERE conversation_id=$1', [conversation])).rows).toEqual([{ count: 0 }]);
+
+      await database.pool.query(`INSERT INTO messages (id, conversation_id, sender_type, content, sent_at)
+        VALUES ($1,$2,'contact','In scope',now()),($3,$4,'contact','Out of scope',now())`,
+      [randomUUID(), conversation, randomUUID(), otherConversation]);
+      const inboxInput = { label: 'Read Inbox', toolGroups: ['inbox_read'], toolNames: ['list_conversations', 'list_conversation_messages'],
+        scopes: ['crm:read'], zaloAccountIds: [nick] };
+      const inbox = await connect((await issueSelected(inboxInput)).secret);
+      expect((await inbox.listTools()).tools.map((tool: { name: string }) => tool.name).sort()).toEqual(inboxInput.toolNames.sort());
+      const listedInbox = await inbox.callTool({ name: 'list_conversations', arguments: { page: 1, limit: 1 } });
+      expect(listedInbox.structuredContent).toMatchObject({ total: 1, conversations: [{ id: conversation }] });
+      const outsideNick = await inbox.callTool({ name: 'list_conversations', arguments: { accountId: otherNick } });
+      expect(JSON.stringify(outsideNick)).not.toContain(otherConversation);
+      const history = await inbox.callTool({ name: 'list_conversation_messages', arguments: { conversationId: conversation } });
+      expect(JSON.stringify(history.structuredContent)).toContain('In scope');
+      expect(JSON.stringify(history)).not.toContain('Out of scope');
+      const outsideHistory = await inbox.callTool({ name: 'list_conversation_messages', arguments: { conversationId: otherConversation } });
+      expect(outsideHistory.isError).toBe(true);
+
+      const contact = randomUUID();
+      const appointment = randomUUID();
+      await database.pool.query(`INSERT INTO contacts(id, org_id, full_name, updated_at)
+        VALUES ($1,$2,'Inbox fixture customer',now())`, [contact, orgId]);
+      await database.pool.query(`INSERT INTO appointments(id, org_id, contact_id, appointment_date)
+        VALUES ($1,$2,$3,now())`, [appointment, orgId, contact]);
+      const crm = await connect((await issueSelected({ label: 'Find customers and appointments',
+        toolGroups: ['crm_search'], scopes: ['crm:read'], toolNames: ['search_contacts', 'list_appointments'] })).secret);
+      expect((await crm.callTool({ name: 'search_contacts', arguments: { search: 'fixture customer' } })).structuredContent)
+        .toMatchObject({ total: 1, contacts: [{ id: contact }] });
+      expect((await crm.callTool({ name: 'list_appointments', arguments: { contactId: contact } })).structuredContent)
+        .toMatchObject({ total: 1, appointments: [{ id: appointment }] });
+
+      const catalog = (await app.inject({ url: settings + '/token-catalog', headers })).json();
+      function selectTool(name: string) {
+        const group = catalog.groups.find((item: { tools: { name: string }[] }) => item.tools.some(tool => tool.name === name));
+        expect(group, name).toBeDefined();
+        const definition = group.tools.find((tool: { name: string }) => tool.name === name);
+        expect(definition, name).toMatchObject({ available: true });
+        return { label: 'Single tool ' + name, toolGroups: [group.id], toolNames: [name], scopes: [definition.scope],
+          zaloAccountIds: group.requiresAccountRestriction ? [nick] : [] };
+      }
+      for (const [name, family] of [
+        ['get_ai_usage', 'ASSISTANT'],
+        ['get_crm_organization', 'ORGANIZATION'],
+        ['list_customer_lists', 'ZALO'],
+      ]) {
+        const selection = selectTool(name);
+        const client = await connect((await issueSelected(selection)).secret);
+        expect((await client.listTools()).tools.map((tool: { name: string }) => tool.name)).toEqual([name]);
+        const result = await client.callTool({ name, arguments: {} });
+        expect(result.isError, name + ' ' + JSON.stringify(result.content)).not.toBe(true);
+        const flag = 'MCP_PAT_' + family + '_ENABLED';
+        vi.stubEnv(flag, 'false');
+        try {
+          const blocked = await app.inject({ method: 'POST', url: settings + '/tokens/preview', headers, payload: selection });
+          expect(blocked.statusCode, name).toBe(400);
+          await expect(client.callTool({ name, arguments: {} })).rejects.toThrow();
+        } finally {
+          vi.stubEnv(flag, 'true');
+        }
+        const service = await issueSelected({ ...selection, userId: serviceUser, principalType: 'service' });
+        const delegated = await connect(service.secret);
+        expect((await delegated.listTools()).tools.map((tool: { name: string }) => tool.name)).toEqual([name]);
+        const serviceResult = await delegated.callTool({ name, arguments: {} });
+        expect(serviceResult.isError, name + ' via service token ' + JSON.stringify(serviceResult.content)).not.toBe(true);
+      }
+      for (const [name, args] of [
+        ['update_ai_assistant_config', { aiAssistantSkipNoisePattern: '^fixture$' }],
+        ['update_my_crm_profile', { fullName: 'Isolated CRM user' }],
+        ['update_zalo_nick_name', { accountId: nick, displayName: 'Isolated fixture nick' }],
+      ] as const) {
+        const writer = await connect((await issueSelected(selectTool(name))).secret);
+        const updated = await writer.callTool({ name, arguments: args });
+        expect(updated.isError, name + ' ' + JSON.stringify(updated.content)).not.toBe(true);
+        if (name === 'update_zalo_nick_name') {
+          const denied = await writer.callTool({ name, arguments: { ...args, accountId: otherNick } });
+          expect(denied.isError).toBe(true);
+        }
+      }
+      expect((await database.pool.query('SELECT id,display_name FROM zalo_accounts WHERE id=ANY($1) ORDER BY display_name NULLS LAST',
+        [[nick, otherNick]])).rows).toMatchObject([{ id: nick, display_name: 'Isolated fixture nick' }, { id: otherNick, display_name: null }]);
 
       const lineage = await exchange(issued.secret, operation);
       expect(lineage?.crmToken).toBeTruthy();

@@ -58,6 +58,11 @@ export async function saveOrganizationConnection(v: Viewer, body: Record<string,
     const prior = id ? found(options.find(connection => connection.id === id)) : undefined;
     if (prior) revision(body.expectedRevision, prior.revision);
     else check(options.length < 20, 'Đã đạt giới hạn kết nối MCP.', 429);
+    if (v.patNickScope) {
+      check(prior && !Object.hasOwn(body, 'url') && !Object.hasOwn(body, 'secretRef') &&
+        body.enabled !== true && (!prior.enabled || !Object.hasOwn(body, 'readOnlyTools')),
+        'Đổi điểm kết nối, thông tin xác thực hoặc bật công cụ trong CRM.', 403);
+    }
     const merged = { ...prior, ...body };
     const name = field(merged.name, 160, true);
     const url = endpoint(merged.url);

@@ -17,6 +17,7 @@ export async function authorizeDraftTrial(v: Viewer, origin: RunRow, botId: stri
   const db = tx ?? scopedSql;
   const bot = found(await loadBot(db, v.orgId, botId, false, true));
   check(bot.assistantId === origin.assistantId && bot.accountIds.includes(origin.accountId), 'Phạm vi bot đã thay đổi.', 409);
+  check(!v.patNickScope || bot.accountIds.every(id => v.patNickScope?.includes(id)), 'Không tìm thấy bot.', 404);
   await verifyScope(v, { accountId: origin.accountId, threadId: origin.threadId, assistantId: bot.assistantId }, tx);
   check(await accountPermission(db, v.orgId, v.userId, origin.accountId, 'admin'), 'Cần quyền quản lý nick.', 403);
   return { bot, accountId: origin.accountId, threadId: origin.threadId };
@@ -57,6 +58,7 @@ export async function executeDraftTrial(resolveViewer: () => Promise<Viewer>, or
   const v = await resolveViewer();
   const { bot, accountId, threadId } = await authorizeDraftTrial(v, origin, snapshot.botId);
   check(bot.assistantId === snapshot.assistantId, 'Phạm vi bot đã thay đổi.', 409);
+  if (v.patNickScope) check(bot.revision === snapshot.botRevision, 'Phiên bản bot đã thay đổi.', 409);
   const context = { ...snapshot.context, now: new Date(snapshot.context.now) };
   const decision = evaluatePolicy(snapshot.config, context);
   const recheck = async () => {
@@ -64,7 +66,8 @@ export async function executeDraftTrial(resolveViewer: () => Promise<Viewer>, or
       const actor = await resolveViewer();
       const original = await authorizedRun(actor, origin.id);
       const current = await authorizeDraftTrial(actor, original, snapshot.botId);
-      return current.bot.assistantId === snapshot.assistantId;
+      return current.bot.assistantId === snapshot.assistantId &&
+        (!actor.patNickScope || current.bot.revision === snapshot.botRevision);
     } catch {
       return false;
     }

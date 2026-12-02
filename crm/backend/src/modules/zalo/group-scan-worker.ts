@@ -20,8 +20,11 @@ import { logger } from '../../shared/utils/logger.js';
 import { checkZaloAccess } from './zalo-access-middleware.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { scanGroupRoster } from './group-roster.js';
+import { currentZaloGroupIds } from './zalo-route-helpers.js';
 import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
 import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
+
+class ScanAccessRevoked extends Error {}
 
 export async function processGroupScan(scanId: string, legacyRequester?: string): Promise<void> {
   const scan = await runSystemQuery(() => prisma.groupScan.findUnique({ where: { id: scanId } }));
@@ -82,6 +85,23 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
       }
     } else await markRunning(prisma);
 
+    const checkpoint = provenance?.source === 'pat' ? async () => {
+      let permitted = false;
+      const denial = await authorizeMcpDispatch(provenance, true, ids => { permitted = ids.includes(zaloAccountId); });
+      if (denial || !permitted) throw new ScanAccessRevoked(denial ?? 'access_revoked');
+    } : undefined;
+    let currentGroups: Set<string> | undefined;
+    if (checkpoint) {
+      try {
+        await checkpoint();
+        currentGroups = await currentZaloGroupIds(zaloAccountId);
+      } catch (error) {
+        if (!(error instanceof ScanAccessRevoked)) throw error;
+        await markDenied(error.message);
+        return;
+      }
+    }
+
     let anyFailed = false;
     let anyTruncated = false;
 
@@ -97,7 +117,11 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
       }
       const groupId = groupIds[i];
       try {
-        const added = await scanGroupRoster(orgId, zaloAccountId, groupId);
+        if (currentGroups && !currentGroups.has(groupId)) throw new Error('group_membership_changed');
+        const added = checkpoint
+          ? await scanGroupRoster(orgId, zaloAccountId, groupId, checkpoint)
+          : await scanGroupRoster(orgId, zaloAccountId, groupId);
+        await checkpoint?.();
         if (added.truncated) anyTruncated = true;
         // Cập nhật tiến độ + resumeCursor SAU khi group xong (atomic increment).
         // Member của group truncated VẪN được đếm (đã upsert) — chỉ scan = partial.
@@ -111,6 +135,10 @@ export async function processGroupScan(scanId: string, legacyRequester?: string)
           },
         });
       } catch (err) {
+        if (err instanceof ScanAccessRevoked) {
+          await markDenied(err.message);
+          return;
+        }
         anyFailed = true;
         logger.error(
           `[group-scan-worker] scan=${scanId} group=${groupId} failed: ${(err as Error).message}`,

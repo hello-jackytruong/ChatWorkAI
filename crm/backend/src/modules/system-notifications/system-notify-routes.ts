@@ -6,6 +6,7 @@ import { logger } from '../../shared/utils/logger.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { patCrmNickWhere } from '../contacts/pat-crm-scope.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
 import { getZaloScope, requireAccountVisible } from '../zalo/zalo-scope.js';
@@ -96,13 +97,17 @@ async function listRecipientRows(orgId: string) {
   }));
 }
 
-async function readRecipientState(orgId: string, query: { limit?: string; offset?: string }) {
+async function readRecipientState(request: FastifyRequest, orgId: string, query: { limit?: string; offset?: string }) {
   const org = await prisma.organization.findUnique({
     where: { id: orgId }, select: { systemNotifyZaloAccountId: true },
   });
   const sender = org?.systemNotifyZaloAccountId ?? null;
   const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '', 10) || 50, 1), 200);
   const offset = Math.max(Number.parseInt(query.offset ?? '', 10) || 0, 0);
+  const patNick = patCrmNickWhere(request);
+  if (patNick && (!sender || !await prisma.zaloAccount.findFirst({
+    where: { id: sender, AND: patNick }, select: { id: true },
+  }))) return { recipients: [], summary: {}, total: 0, limit, offset };
   const where = { orgId, isActive: true };
   const [members, total] = await Promise.all([
     prisma.user.findMany({
@@ -164,8 +169,9 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       const allowIds = scope.isOrgAdmin
         ? null
         : Array.from(new Set([...scope.accessibleIds, ...(org?.systemNotifyZaloAccountId ? [org.systemNotifyZaloAccountId] : [])]));
+      const patNick = patCrmNickWhere(request);
       const nicks = await prisma.zaloAccount.findMany({
-        where: {
+        where: patNick ?? {
           orgId: currentUser.orgId,
           archivedAt: null,
           ...(allowIds ? { id: { in: allowIds } } : {}),
@@ -178,9 +184,10 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       // sau re-QR dù pool đang connected → picker nick gửi hiện "(offline)"/Offline sai.
       const withLive = <T extends { id: string; status: string; displayName: string | null; avatarUrl: string | null }>(n: T) =>
         ({ ...(isOrganizationMcp(request) ? { id: n.id, displayName: n.displayName, avatarUrl: n.avatarUrl } : n), status: zaloPool.getStatus(n.id) });
+      const sender = patNick ? nicks.find(nick => nick.id === org?.systemNotifyZaloAccountId) : org?.systemNotifyNick;
       return {
-        systemNotifyZaloAccountId: org?.systemNotifyZaloAccountId ?? null,
-        systemNotifyNick: org?.systemNotifyNick ? withLive(org.systemNotifyNick) : null,
+        systemNotifyZaloAccountId: (patNick ? sender?.id : org?.systemNotifyZaloAccountId) ?? null,
+        systemNotifyNick: sender ? withLive(sender) : null,
         nicks: nicks.map(withLive),
       };
     },
@@ -221,7 +228,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: requireGrant('settings', 'access') },
     async (request: FastifyRequest) => {
       const currentUser = request.user!;
-      if (isOrganizationMcp(request)) return readRecipientState(currentUser.orgId, request.query as { limit?: string; offset?: string });
+      if (isOrganizationMcp(request)) return readRecipientState(request, currentUser.orgId, request.query as { limit?: string; offset?: string });
       const recipients = await listRecipientRows(currentUser.orgId);
       const summary = recipients.reduce<Record<string, number>>((acc, row) => {
         acc[row.recipient.status] = (acc[row.recipient.status] ?? 0) + 1;
@@ -236,7 +243,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: requireGrant('settings', 'access') },
     async (request: FastifyRequest) => {
       const currentUser = request.user!;
-      if (isOrganizationMcp(request)) return readRecipientState(currentUser.orgId, request.query as { limit?: string; offset?: string });
+      if (isOrganizationMcp(request)) return readRecipientState(request, currentUser.orgId, request.query as { limit?: string; offset?: string });
       const recipients = await listRecipientRows(currentUser.orgId);
       const summary = recipients.reduce<Record<string, number>>((acc, row) => {
         acc[row.recipient.status] = (acc[row.recipient.status] ?? 0) + 1;
@@ -513,7 +520,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       });
       return {
         welcomeMessageTemplate: org?.welcomeMessageTemplate ?? null,
-        welcomeImageUrl: org?.welcomeImageUrl ?? null,
+        welcomeImageUrl: request.mcpProvenance?.source === 'pat' ? null : org?.welcomeImageUrl ?? null,
         adminFallbackPhone: org?.adminFallbackPhone ?? null,
         defaultTemplate: DEFAULT_WELCOME_TEMPLATE,
       };
@@ -528,8 +535,12 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/v1/system-notifications/compile-template',
     { preHandler: requireGrant('settings', 'access') },
-    async (request: FastifyRequest) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
       const body = (request.body ?? {}) as { template?: string };
+      if (request.mcpProvenance?.source === 'pat' && (Object.keys(body).some(key => key !== 'template') ||
+          (body.template != null && (typeof body.template !== 'string' || body.template.length > 4000)))) {
+        return reply.code(400).send({ code: 'INVALID_TEMPLATE' });
+      }
       const raw = typeof body.template === 'string' ? body.template : DEFAULT_WELCOME_TEMPLATE;
       const formatted = formatMessage(raw);
       return {
@@ -635,12 +646,17 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/v1/system-notifications/preview-welcome',
     { preHandler: requireGrant('settings', 'access') },
-    async (request: FastifyRequest) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
       const currentUser = request.user!;
       const body = (request.body ?? {}) as {
         templateOverride?: string;
         variant?: 'friend' | 'stranger';
       };
+      if (request.mcpProvenance?.source === 'pat' && (Object.keys(body).some(key => !['templateOverride', 'variant'].includes(key)) ||
+          (body.templateOverride != null && (typeof body.templateOverride !== 'string' || body.templateOverride.length > 4000)) ||
+          (body.variant !== undefined && !['friend', 'stranger'].includes(body.variant)))) {
+        return reply.code(400).send({ code: 'INVALID_TEMPLATE' });
+      }
       const org = await prisma.organization.findUnique({
         where: { id: currentUser.orgId },
         select: { name: true, welcomeMessageTemplate: true, welcomeImageUrl: true, adminFallbackPhone: true },
@@ -657,7 +673,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         roleName: 'Nhân viên Sale',
         adminPhone: org?.adminFallbackPhone ?? '0908278807',
         variant: body.variant ?? 'stranger',
-      }, { welcomeImagePath: org?.welcomeImageUrl ?? null });
+      }, { welcomeImagePath: request.mcpProvenance?.source === 'pat' ? null : org?.welcomeImageUrl ?? null });
       return {
         text: payload.formatted.text,
         styles: payload.formatted.styles,
@@ -693,6 +709,8 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       const offset = Math.max(parseInt(q.offset ?? '0', 10) || 0, 0);
 
       const where: Record<string, unknown> = { orgId: currentUser.orgId };
+      const patNick = patCrmNickWhere(request);
+      if (patNick) where.OR = [{ senderZaloAccountId: null, channel: 'crm_panel' }, { senderZaloAccount: patNick }];
       if (q.type) where.type = q.type;
       if (q.status) where.status = q.status;
       if (q.channel) where.channel = q.channel;
@@ -748,7 +766,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
       // JOIN Message theo zaloMsgId (tin gửi qua Zalo) lấy delivered/seen.
       const msgIds = rows.map((r) => r.zaloMsgId).filter((x): x is string => !!x);
       const msgMap = new Map<string, { deliveredAt: Date | null; seenAt: Date | null }>();
-      if (msgIds.length) {
+      if (!patNick && msgIds.length) {
         const msgs = await prisma.message.findMany({
           where: { zaloMsgId: { in: msgIds }, senderType: 'self' },
           select: { zaloMsgId: true, deliveredAt: true, seenAt: true },
@@ -763,7 +781,7 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
         return {
           id: r.id,
           type: r.type,
-          title: r.title,
+          ...(patNick ? {} : { title: r.title }),
           ...(isOrganizationMcp(request) ? {} : {
             content: r.type === 'password_reset' ? PASSWORD_RESET_NOTICE : r.content,
             error: r.type === 'password_reset' ? null : r.error,
@@ -773,8 +791,9 @@ export async function systemNotifyRoutes(app: FastifyInstance): Promise<void> {
           status: r.status,
           createdAt: r.createdAt,
           sentAt: r.sentAt,
-          conversationId: r.conversationId,
-          targetUser: r.targetUser,
+          ...(patNick ? {
+            targetUser: r.targetUser ? { id: r.targetUser.id, fullName: r.targetUser.fullName } : null,
+          } : { conversationId: r.conversationId, targetUser: r.targetUser }),
           senderNick: r.senderZaloAccount,
           // Đã nhận / đã xem (chỉ tin gửi qua Zalo thành công mới có).
           deliveredAt: m?.deliveredAt ?? null,

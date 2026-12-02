@@ -12,6 +12,7 @@ import { logger } from '../../shared/utils/logger.js';
 import { logActivity, computeDiff } from '../activity/activity-logger.js';
 import { visibleZaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { buildPrivacyContext } from '../privacy/redact.js';
+import { patCrmNickWhere, patCrmContactPrivacyWhere, patCrmAppointmentSourceWhere } from './pat-crm-scope.js';
 import { getContactScope, assertContactVisible, contactWriteWhere } from './contact-scope.js';
 
 type QueryParams = Record<string, string>;
@@ -29,7 +30,7 @@ async function appointmentInclude(request: FastifyRequest) {
         // Per-nick Zalo avatar fallback — Contact.avatarUrl thường null cho KH import từ Zalo,
         // avatar thật ở Friend.zaloAvatarUrl. FE resolveAvatarUrl chọn cái nào có trước.
         friends: {
-          where: { orgId, zaloAccount: { orgId, archivedAt: null, ...visibleZaloContentWhere(id, privacyUnlocked) } },
+          where: { orgId, zaloAccount: patCrmNickWhere(request) ?? { orgId, archivedAt: null, ...visibleZaloContentWhere(id, privacyUnlocked) } },
           select: { id: true, zaloAvatarUrl: true, zaloDisplayName: true, lastInboundAt: true },
           orderBy: { lastInboundAt: { sort: 'desc' as const, nulls: 'last' as const } },
           take: 5,
@@ -66,11 +67,12 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
       // Phase Contact Scope Hybrid 2026-05-27: filter theo KH visible
       const cScope = await getContactScope(user.id, user.orgId, user.role);
-      const whereToday: any = { orgId: user.orgId, appointmentDate: { gte: start, lte: end } };
+      const whereToday: any = { orgId: user.orgId, appointmentDate: { gte: start, lte: end },
+        AND: patCrmAppointmentSourceWhere(request), contact: patCrmContactPrivacyWhere(request) };
       if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
         whereToday.contactId = { in: cScope.accessibleContactIds };
       }
-      const pagination = appointmentQueuePage(request.query as { page?: string; limit?: string });
+      const pagination = appointmentQueuePage(request.mcpPatNickScope ? { page: '1', ...request.query as QueryParams } : request.query as QueryParams);
       if (pagination === null) return reply.status(400).send({ error: 'Invalid pagination' });
       const [appointments, total] = await Promise.all([
         prisma.appointment.findMany({
@@ -100,14 +102,14 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       // Phase Contact Scope Hybrid 2026-05-27
       const cScope = await getContactScope(user.id, user.orgId, user.role);
       const whereUpcoming: any = {
-        orgId: user.orgId,
+        orgId: user.orgId, contact: patCrmContactPrivacyWhere(request), AND: patCrmAppointmentSourceWhere(request),
         appointmentDate: { gte: now, lte: in7Days },
         status: 'scheduled',
       };
       if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
         whereUpcoming.contactId = { in: cScope.accessibleContactIds };
       }
-      const pagination = appointmentQueuePage(request.query as { page?: string; limit?: string });
+      const pagination = appointmentQueuePage(request.mcpPatNickScope ? { page: '1', ...request.query as QueryParams } : request.query as QueryParams);
       if (pagination === null) return reply.status(400).send({ error: 'Invalid pagination' });
       const [appointments, total] = await Promise.all([
         prisma.appointment.findMany({
@@ -141,7 +143,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         source = '',
       } = request.query as QueryParams;
 
-      const where: any = { orgId: user.orgId };
+      const where: any = {
+        orgId: user.orgId, contact: patCrmContactPrivacyWhere(request), AND: patCrmAppointmentSourceWhere(request),
+      };
       if (status) where.status = status;
       if (contactId) where.contactId = contactId;
       if (source && source !== 'all') where.source = source;
@@ -169,6 +173,10 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
       const pageNum = parseInt(page);
       const limitNum = parseInt(limit);
+      if (request.mcpPatNickScope && (!Number.isSafeInteger(pageNum) || pageNum < 1 || pageNum > 1000 ||
+          !Number.isSafeInteger(limitNum) || limitNum < 1 || limitNum > 100)) {
+        return reply.code(400).send({ error: 'Invalid pagination' });
+      }
 
       const { source: _sourceFilter, ...countScope } = where;
       const [appointments, total, sourceCounts] = await Promise.all([
@@ -226,7 +234,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const { id } = request.params as { id: string };
 
       const appointment = await prisma.appointment.findFirst({
-        where: { id, orgId: user.orgId },
+        where: { id, orgId: user.orgId, contact: patCrmContactPrivacyWhere(request), AND: patCrmAppointmentSourceWhere(request) },
         include: await appointmentInclude(request),
       });
 
@@ -654,10 +662,16 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       const user = request.user!;
       const { id } = request.params as { id: string };
 
-      const existing = await prisma.appointment.findFirst({ where: { id, orgId: user.orgId, contact: writableContact(user) }, select: { id: true } });
+      const contact = writableContact(user);
+      const privacy = patCrmContactPrivacyWhere(request);
+      const where = {
+        id, orgId: user.orgId, contact: privacy ? { AND: [contact, privacy] } : contact,
+        ...patCrmAppointmentSourceWhere(request),
+      };
+      const existing = await prisma.appointment.findFirst({ where, select: { id: true } });
       if (!existing) return reply.status(404).send({ error: 'Appointment not found' });
 
-      await prisma.appointment.delete({ where: { id, orgId: user.orgId, contact: writableContact(user) } });
+      await prisma.appointment.delete({ where });
       return { success: true };
     } catch (err) {
       logger.error('[appointments] Delete error:', err);

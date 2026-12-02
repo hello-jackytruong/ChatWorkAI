@@ -53,6 +53,9 @@ async function sourceScope(v: Viewer, input: Input, tx: Tx, old: Lesson | null) 
   check(!draftId || runId, 'Cần chọn lượt gốc của bản nháp.');
   if (!runId) {
     const scope = await verifyScope(v, input, tx);
+    if (v.patNickScope && old) check(
+      old.assistantId === scope.assistantId && old.accountId === scope.accountId && old.threadId === scope.threadId,
+      'Đổi phạm vi bài học trong CRM.', 403);
     if (old?.originalThreadId && old.threadId !== scope.threadId)
       check(input.reviewedForSharing === true, 'Cần xác nhận chia sẻ ngoài hội thoại.');
     return {
@@ -96,6 +99,9 @@ async function sourceScope(v: Viewer, input: Input, tx: Tx, old: Lesson | null) 
     { assistantId: r.assistantId, accountId: r.accountId, threadId: r.threadId, ...input },
     tx,
   );
+  if (v.patNickScope) check(
+    scope.assistantId === r.assistantId && scope.accountId === r.accountId && scope.threadId === r.threadId,
+    'Chia sẻ nguồn của bài học trong CRM.', 403);
   check(
     (scope.assistantId === r.assistantId &&
       (!r.accountId || scope.accountId === r.accountId) && (!r.threadId || scope.threadId === r.threadId)) ||

@@ -98,6 +98,15 @@ interface FindOrCreateOpts {
 // để tránh xung đột giữa Prisma extension client (host) và TransactionClient default.
 type TxClient = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
+async function lockTagAssignmentOwner(tx: TxClient, scope: TagScope, owner: { id: string; orgId: string }) {
+  const table = scope === 'friend' ? PrismaNS.sql`friends` : PrismaNS.sql`contacts`;
+  // Take the owner lock before touching junction rows. Foreign-key checks can still take key-share locks.
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM ${table} WHERE id = ${owner.id} AND org_id = ${owner.orgId} FOR NO KEY UPDATE
+  `;
+  return rows.length > 0;
+}
+
 export async function findOrCreateTag(
   tx: TxClient,
   opts: FindOrCreateOpts
@@ -162,6 +171,7 @@ interface AddFriendTagInput {
   addedBy: string | null;
   autoCreate?: boolean;
   color?: string;
+  manualOnly?: boolean;
 }
 
 export async function addFriendTag(input: AddFriendTagInput): Promise<{ tag: Tag; friendTagId: string }> {
@@ -174,6 +184,8 @@ export async function addFriendTag(input: AddFriendTagInput): Promise<{ tag: Tag
   const result = await retryOnUniqueViolation(
     () =>
       tenantTransaction(async (tx) => {
+        if (!(await lockTagAssignmentOwner(tx, 'friend', friend))) throw new Error('FRIEND_NOT_FOUND');
+
         // 1. Resolve Tag
         let tag: Tag;
         if (input.tagId) {
@@ -181,6 +193,7 @@ export async function addFriendTag(input: AddFriendTagInput): Promise<{ tag: Tag
             where: {
               id: input.tagId, orgId: friend.orgId, scope: 'friend', archivedAt: null,
               OR: [{ zaloAccountId: null }, { zaloAccountId: friend.zaloAccountId }],
+              ...(input.manualOnly && { source: 'manual_per_nick', zaloAccountId: null }),
             },
           });
           if (!t) throw new Error('TAG_NOT_FOUND');
@@ -266,15 +279,13 @@ export async function removeFriendTag(input: {
   if (!friend) throw new Error('FRIEND_NOT_FOUND');
 
   const removedTag = await tenantTransaction(async (tx) => {
-    const existing = await tx.friendTag.findUnique({
-      where: { friendId_tagId: { friendId: friend.id, tagId: input.tagId } },
-    });
-    if (!existing || existing.removedAt) return null; // idempotent
+    if (!(await lockTagAssignmentOwner(tx, 'friend', friend))) return null;
 
-    await tx.friendTag.update({
-      where: { id: existing.id },
+    const { count } = await tx.friendTag.updateMany({
+      where: { friendId: friend.id, tagId: input.tagId, removedAt: null },
       data: { removedAt: new Date(), removedBy: input.removedBy },
     });
+    if (count === 0) return null;
 
     const tag = await tx.tag.findUnique({ where: { id: input.tagId } });
     if (tag) {
@@ -363,6 +374,7 @@ interface AddCrmTagInput {
   addedBy: string | null;
   autoCreate?: boolean;
   color?: string;
+  manualOnly?: boolean;
 }
 
 export async function addCrmTag(input: AddCrmTagInput, tx?: TxClient): Promise<{ tag: Tag; contactTagId: string }> {
@@ -378,12 +390,14 @@ async function addCrmTagToContact(tx: TxClient, input: AddCrmTagInput) {
     where: { id: input.contactId },
     select: { id: true, orgId: true },
   });
-  if (!contact) throw new Error('CONTACT_NOT_FOUND');
+  if (!contact || !(await lockTagAssignmentOwner(tx, 'crm', contact))) throw new Error('CONTACT_NOT_FOUND');
 
   let tag: Tag;
   if (input.tagId) {
     const t = await tx.tag.findFirst({
-      where: { id: input.tagId, orgId: contact.orgId, scope: 'crm', archivedAt: null },
+      where: { id: input.tagId, orgId: contact.orgId, scope: 'crm', archivedAt: null,
+        ...(input.manualOnly && { source: 'manual_crm', zaloAccountId: null }),
+      },
     });
     if (!t) throw new Error('TAG_NOT_FOUND');
     tag = t;
@@ -441,15 +455,17 @@ export async function removeCrmTag(input: {
   removedBy: string | null;
 }): Promise<void> {
   await tenantTransaction(async (tx) => {
-    const existing = await tx.contactTag.findUnique({
-      where: { contactId_tagId: { contactId: input.contactId, tagId: input.tagId } },
+    const contact = await tx.contact.findUnique({
+      where: { id: input.contactId },
+      select: { id: true, orgId: true },
     });
-    if (!existing || existing.removedAt) return;
+    if (!contact || !(await lockTagAssignmentOwner(tx, 'crm', contact))) return;
 
-    await tx.contactTag.update({
-      where: { id: existing.id },
+    const { count } = await tx.contactTag.updateMany({
+      where: { contactId: contact.id, tagId: input.tagId, removedAt: null },
       data: { removedAt: new Date(), removedBy: input.removedBy },
     });
+    if (count === 0) return;
 
     const tag = await tx.tag.findUnique({ where: { id: input.tagId } });
     if (tag) {
@@ -478,17 +494,22 @@ async function dualWriteLegacyContact(
 // Read APIs
 // ─────────────────────────────────────────────────────────────────────────
 
-export async function getFriendTags(friendId: string) {
+export async function getFriendTags(friendId: string, scope?: { orgId: string; zaloAccountId: string }) {
   return prisma.friendTag.findMany({
-    where: { friendId, removedAt: null },
+    where: { friendId, removedAt: null, ...(scope && {
+      friend: { orgId: scope.orgId, zaloAccountId: scope.zaloAccountId },
+      tag: { orgId: scope.orgId, scope: 'friend', OR: [{ zaloAccountId: null }, { zaloAccountId: scope.zaloAccountId }] },
+    }) },
     include: { tag: true },
     orderBy: [{ tag: { priority: 'asc' } }, { addedAt: 'desc' }],
   });
 }
 
-export async function getCrmTags(contactId: string) {
+export async function getCrmTags(contactId: string, orgId?: string) {
   return prisma.contactTag.findMany({
-    where: { contactId, removedAt: null },
+    where: { contactId, removedAt: null, ...(orgId && {
+      contact: { orgId }, tag: { orgId, scope: 'crm', zaloAccountId: null },
+    }) },
     include: { tag: true },
     orderBy: [{ tag: { priority: 'asc' } }, { addedAt: 'desc' }],
   });

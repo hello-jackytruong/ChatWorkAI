@@ -18,15 +18,16 @@ export async function crmTagGroupRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/crm-tag-groups', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
+      const pat = request.mcpProvenance?.source === 'pat';
       const groups = await prisma.crmTagGroup.findMany({
-        where: { orgId: user.orgId, archivedAt: null },
+        where: { orgId: user.orgId, archivedAt: null, ...(pat && { managedBy: null, zaloAccountId: null }) },
         include: {
           _count: { select: { tags: true } },
           zaloAccount: { select: { id: true, displayName: true, phone: true, avatarUrl: true } },
         },
         orderBy: [{ managedBy: 'asc' }, { order: 'asc' }, { name: 'asc' }],
       });
-      return { groups };
+      return { groups: pat ? groups.map(group => ({ id: group.id, name: group.name, order: group.order })) : groups };
     } catch (err) {
       logger.error('[crm-tag-groups] List error:', err);
       return reply.status(500).send({ error: 'Failed to list groups' });

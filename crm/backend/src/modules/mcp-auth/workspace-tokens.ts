@@ -8,8 +8,8 @@ import { AdministrationError, isOrganizationAdmin, requireCurrentGrant, withAdmi
 import { hasGrant, RESOURCE_ACTIONS, sanitizeGrants, type Resource } from '../rbac/permission-types.js';
 import { zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
-import { approvalStatusTool, canRequestPatApproval, isPatOperationAvailable, patAllowsOperation, patResourceId, patToolDefinition, patToolGroups,
-  type Grant } from './token-catalog.js';
+import { approvalStatusTool, availablePatOperations, canRequestPatApproval, legacyPatOperationGrants, patAllowsOperation,
+  patOperationGrant, patResourceId, patToolDefinition, patToolGroups, publicPatCatalog, type Grant, type NickPermission } from './token-catalog.js';
 import { writeWorkspaceMcpAudit } from './workspace-audit.js';
 import { lockMcpWorkspace } from './workspace-policy.js';
 
@@ -22,6 +22,7 @@ type ExpiryInput = { expiresAt?: Date | null };
 export type IssueTokenInput = ExpiryInput & {
   label: string; scopes: string[]; toolGroups: string[]; zaloAccountIds: string[];
   principalType: 'personal' | 'service'; userId?: string;
+  toolNames?: string[]; selectionVersion?: string;
 };
 export type TokenPolicyInput = {
   maxTokenAgeDays: number; allowNonExpiringTokens: boolean; expectedVersion: number;
@@ -43,7 +44,8 @@ const defaultPolicy = { enabled: true, version: 0, updatedBy: null, updatedAt: n
   maxTokenAgeDays: defaultTokenAgeDays, allowNonExpiringTokens: false };
 const tokenFields = {
   id: true, orgId: true, userId: true, createdBy: true, label: true, fingerprint: true,
-  toolGroups: true, tools: true, scopes: true, operations: true, zaloAccountIds: true,
+  toolGroups: true, tools: true, scopes: true, operations: true, operationGrants: true, zaloAccountIds: true,
+  issuerScopeHash: true,
   principalType: true, principalVersion: true, principalScopeHash: true, generation: true,
   issuedAt: true, createdAt: true, lastUsedAt: true, expiresAt: true, revokedAt: true, revokedReason: true,
 } as const satisfies Prisma.McpAccessTokenSelect;
@@ -117,8 +119,17 @@ function canUse(principal: Principal, [resource, action]: Grant) {
   return principal.admin || hasGrant(principal.grants, resource, action);
 }
 
-function allowsTool(principal: Principal, definition: NonNullable<ReturnType<typeof patToolDefinition>>) {
-  return (!definition.organizationAdmin || principal.admin) && definition.grants.every(grant => canUse(principal, grant));
+function canIssueToken(principal: Principal) {
+  return canUse(principal, ['mcp', 'access']) && canUse(principal, ['mcp_token', 'create']);
+}
+
+function canManageWorkspace(principal: Principal) {
+  return canUse(principal, ['mcp_workspace', 'access']) && canUse(principal, ['mcp_workspace', 'edit']);
+}
+
+function allowsTool(principal: Principal, definition: Pick<ToolDefinition, 'grants' | 'organizationAdmin' | 'anyGrant'>) {
+  return (!definition.organizationAdmin || principal.admin) && definition.grants.every(grant => canUse(principal, grant)) &&
+    (!definition.anyGrant || definition.anyGrant.some(grant => canUse(principal, grant)));
 }
 
 async function reportAccountIds(db: TxClient, orgId: string, userId: string) {
@@ -126,6 +137,11 @@ async function reportAccountIds(db: TxClient, orgId: string, userId: string) {
     where: { orgId, privacyMode: 'sub', AND: [DISPLAYABLE_NICK_WHERE, zaloContentWhere(userId)] },
     select: { id: true }, orderBy: { id: 'asc' },
   })).map(account => account.id);
+}
+
+function includesReportAccounts(issuerIds: string[], subjectIds: string[]) {
+  const issuerAccounts = new Set(issuerIds);
+  return subjectIds.every(id => issuerAccounts.has(id));
 }
 
 const scopedResources = Object.keys(RESOURCE_ACTIONS).filter(resource =>
@@ -137,6 +153,10 @@ function scopeCeiling(principal: Principal, reports?: string[]) {
   return hash(JSON.stringify([principal.identity.role, principal.admin ? null : principal.department,
     principal.admin ? [] : scopedResources.filter(resource => hasGrant(principal.grants, resource, 'view_all')),
     process.env.CONTACT_VIEW_ALL_ENABLED === 'true' && hasGrant(principal.grants, 'contact', 'view_all'), reports]));
+}
+
+function issuerCeilingHash(issuer: Principal) {
+  return hash(JSON.stringify([issuer.identity.tv, scopeCeiling(issuer)]));
 }
 
 function expiresAt(input: ExpiryInput, policy: Pick<typeof defaultPolicy, 'maxTokenAgeDays' | 'allowNonExpiringTokens'>, now: Date) {
@@ -171,7 +191,7 @@ function scopeWhere(orgId: string, id: string, scope: ManagementScope): TokenSco
   return { orgId, ...(scope === 'mine' && { userId: id }) };
 }
 
-async function activeNickIds(db: TxClient, orgId: string, ids: string[], users: string[], permission: 'read' | 'chat' | 'admin') {
+async function activeNickIds(db: TxClient, orgId: string, ids: string[], users: string[], permission: NickPermission) {
   if (!ids.length) return [];
   return (await db.zaloAccount.findMany({
     where: { orgId, id: { in: ids }, archivedAt: null, privacyMode: 'sub', AND: users.map(id => zaloContentWhere(id, permission)) },
@@ -179,7 +199,7 @@ async function activeNickIds(db: TxClient, orgId: string, ids: string[], users: 
   })).map(account => account.id);
 }
 
-function strongestNickPermission(tools: NonNullable<ReturnType<typeof patToolDefinition>>[]) {
+function strongestNickPermission(tools: Pick<ToolDefinition, 'nick'>[]) {
   if (tools.some(item => item.nick?.permission === 'admin')) return 'admin';
   if (tools.some(item => item.nick?.permission === 'chat')) return 'chat';
   return 'read';
@@ -189,15 +209,83 @@ async function issuerCeiling(db: TxClient, issuing: Principal, principal: Princi
   const { id, orgId } = principal.identity;
   const issuerId = issuing.identity.id;
   const other = id !== issuerId;
-  if (other && (!issuing.admin && (!ids.length || principal.admin))) forbidden();
-  if (other && principal.identity.role === 'owner' && issuing.identity.role !== 'owner') forbidden();
-  if (other && principal.identity.role === 'admin' && issuing.identity.role !== 'owner') forbidden();
+  if (other && !issuing.admin && !ids.length) forbidden();
+  checkDelegation(issuing, principal);
   const accounts = groups.includes('reports_read') ? await reportAccountIds(db, orgId, id) : undefined;
-  if (other && accounts?.length) {
-    const issuerAccounts = new Set(await reportAccountIds(db, orgId, issuerId));
-    if (accounts.some(account => !issuerAccounts.has(account))) forbidden();
-  }
+  if (other && accounts?.length && !includesReportAccounts(await reportAccountIds(db, orgId, issuerId), accounts)) forbidden();
   return scopeCeiling(principal, accounts);
+}
+
+type ToolDefinition = NonNullable<ReturnType<typeof patToolDefinition>>;
+type CanUpload = (userId: string) => Promise<boolean>;
+const noUpload: CanUpload = async () => false;
+const nickPermissions = ['read', 'chat', 'admin'] as const;
+
+function pairedGrants(token: Token) {
+  return token.operationGrants.length ? token.operationGrants : legacyPatOperationGrants(token.tools, token.operations);
+}
+
+function checkDelegation(issuing: Principal, principal: Principal) {
+  if (issuing.identity.id === principal.identity.id) return;
+  if (principal.admin && issuing.identity.role !== 'owner') forbidden();
+}
+
+function canDelegateTool(issuing: Principal, principal: Principal, definition: ToolDefinition) {
+  // For an administrator the CRM row scope is organization-wide, with nick and report
+  // data still intersected separately. A restricted delegate can issue the original
+  // nick-bound capabilities whose entire target is the selected nick or a record in it.
+  if (issuing.identity.id === principal.identity.id) return true;
+  return !definition.personalOnly && (issuing.admin || (!!definition.nick && !definition.rollout));
+}
+
+export function readMcpTokenCatalog(actor: AdministrationPrincipal, userId: string, issuance: boolean, canUpload: CanUpload = noUpload) {
+  const { orgId, id: actorId } = actor;
+  return withTenant(orgId, async () => {
+    const issuing = await loadPrincipal(prisma, orgId, actorId);
+    if (!issuing) return forbidden();
+    const other = userId !== actorId;
+    const canIssue = canIssueToken(issuing);
+    if (other && (!canIssue || !canManageWorkspace(issuing))) forbidden();
+    const principal = other ? await loadPrincipal(prisma, orgId, userId) : issuing;
+    if (!principal) return forbidden();
+    checkDelegation(issuing, principal);
+    if (other && !canUse(principal, ['mcp', 'access'])) forbidden();
+
+    const policy = await workspacePolicy(orgId, prisma);
+    const enabled = issuance && policy.enabled;
+    const eligible = enabled && canIssue;
+    const users = [actorId, userId];
+    const [records, upload, reportScopeAllowed] = await Promise.all([
+      eligible ? prisma.zaloAccount.findMany({
+        where: { orgId, archivedAt: null, privacyMode: 'sub', AND: users.map(id => zaloContentWhere(id)) },
+        select: { id: true, displayName: true, ownerUserId: true,
+          access: { where: { userId: { in: users } }, select: { userId: true, permission: true } } },
+        orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      }) : [],
+      eligible && canUpload(userId),
+      eligible && other && issuing.admin ? Promise.all([
+        reportAccountIds(prisma, orgId, actorId), reportAccountIds(prisma, orgId, userId),
+      ]).then(([issuer, subject]) => includesReportAccounts(issuer, subject)) : !other,
+    ]);
+    const accounts = records.map(record => ({
+      id: record.id, label: record.displayName || record.id,
+      permissions: nickPermissions.filter((_, index) => users.every(id =>
+        record.ownerUserId === id || record.access.some(access => access.userId === id &&
+          nickPermissions.indexOf(access.permission as NickPermission) >= index))),
+    }));
+    const accountPermissions = new Set(accounts.flatMap(account => account.permissions));
+    const groups = publicPatCatalog((item, groupId) => {
+      if (!enabled) return 'issuance_disabled';
+      if (item.personalOnly && other) return 'personal_only';
+      if (!canIssue || !allowsTool(issuing, item) || !allowsTool(principal, item) ||
+          !canDelegateTool(issuing, principal, patToolDefinition(item.name)!)) return 'missing_permission';
+      if (groupId === 'reports_read' && !reportScopeAllowed) return 'missing_permission';
+      if (item.nick && !accountPermissions.has(item.nick.permission)) return 'no_eligible_nick';
+      if (item.name === 'send_attachments' && !upload) return 'tool_unavailable';
+    });
+    const { maxTokenAgeDays, allowNonExpiringTokens } = policy;
+    return { groups, accounts, defaultTokenAgeDays, maxTokenAgeDays, allowNonExpiringTokens };
+  }, { userId: actorId });
 }
 
 function issueSelection(issuing: Principal, principal: Principal, input: IssueTokenInput) {
@@ -206,14 +294,42 @@ function issueSelection(issuing: Principal, principal: Principal, input: IssueTo
       groups.some(group => !!group.accountBound !== (input.zaloAccountIds.length > 0))) {
     rejected(400, 'MCP_TOKEN_RESTRICTION_UNAVAILABLE');
   }
+  const requested = input.toolNames && new Set(input.toolNames);
   const selected = groups.map(group => group.tools.filter(definition =>
-    input.scopes.includes(definition.scope) && definition.operations.some(isPatOperationAvailable)));
-  if (selected.some(tools => !tools.length) || input.scopes.some(scope => !selected.flat().some(item => item.scope === scope))) {
+    (!requested || requested.has(definition.name)) && input.scopes.includes(definition.scope) &&
+    availablePatOperations(definition.name).length));
+  const candidates = selected.flat();
+  if (selected.some(tools => !tools.length) || (requested && candidates.length !== requested.size) ||
+      input.scopes.some(scope => !candidates.some(item => item.scope === scope))) {
     rejected(400, 'MCP_TOKEN_SCOPE_UNAVAILABLE');
   }
-  const allowed = selected.map(tools => tools.filter(definition => allowsTool(issuing, definition) && allowsTool(principal, definition)));
-  if (allowed.some(tools => !tools.length) || input.scopes.some(scope => !allowed.flat().some(item => item.scope === scope))) forbidden();
-  return allowed.flat();
+  const allowed = selected.map(tools => tools.filter(definition =>
+    allowsTool(issuing, definition) && allowsTool(principal, definition) &&
+    canDelegateTool(issuing, principal, patToolDefinition(definition.name)!)));
+  const items = allowed.flat();
+  if (allowed.some(tools => !tools.length) || (requested && items.length !== requested.size) ||
+      input.scopes.some(scope => !items.some(item => item.scope === scope))) forbidden();
+  return items;
+}
+
+async function selectToken(tx: TxClient, actor: AdministrationPrincipal, issuing: Principal, principal: Principal,
+  input: IssueTokenInput, policy: Awaited<ReturnType<typeof workspacePolicy>>, now: Date, canUpload: CanUpload) {
+  const principalScopeHash = await issuerCeiling(tx, issuing, principal, input.toolGroups, input.zaloAccountIds);
+  const issuerScopeHash = issuing.identity.id === principal.identity.id ? null : issuerCeilingHash(issuing);
+  const selected = issueSelection(issuing, principal, input);
+  const accounts = await activeNickIds(tx, actor.orgId, input.zaloAccountIds,
+    [actor.id, principal.identity.id], strongestNickPermission(selected));
+  if (accounts.length !== input.zaloAccountIds.length) forbidden();
+  const tools = selected.map(item => item.name);
+  if (input.toolNames && tools.includes('send_attachments') && !await canUpload(principal.identity.id)) {
+    rejected(400, 'MCP_TOKEN_TOOL_UNAVAILABLE');
+  }
+  const operationGrants = selected.flatMap(item => availablePatOperations(item.name).map(operation => patOperationGrant(item.name, operation)));
+  const expiry = expiresAt(input, policy, now);
+  const selectionVersion = hash(JSON.stringify([actor.orgId, actor.id, principal.identity.id, principal.identity.tv,
+    principalScopeHash, issuerScopeHash, policy.version, input.principalType, input.label, input.expiresAt,
+    [...input.toolGroups].sort(), [...input.scopes].sort(), [...accounts].sort(), operationGrants]));
+  return { principalScopeHash, issuerScopeHash, tools, operationGrants, expiresAt: expiry, selectionVersion };
 }
 
 async function auditToken(tx: TxClient, orgId: string, actorId: string, operation: string, tokenId: string,
@@ -222,9 +338,18 @@ async function auditToken(tx: TxClient, orgId: string, actorId: string, operatio
     connectionId: tokenId, traceId: randomUUID(), reason, details: { changedFields } }, tx);
 }
 
-export function issueMcpToken(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean) {
+function authorizeIssuance(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean,
+  canUpload: CanUpload, preview: true): Promise<{
+    tools: string[]; scopes: string[]; toolGroups: string[]; zaloAccountIds: string[]; expiresAt: Date | null;
+    selectionVersion: string; automaticTools: string[];
+  }>;
+function authorizeIssuance(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean,
+  canUpload: CanUpload, preview: false): Promise<{ token: ReturnType<typeof project>; secret: string }>;
+function authorizeIssuance(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean,
+  canUpload: CanUpload, preview: boolean) {
   const { orgId, id: actorId } = actor;
   const userId = input.userId ?? actorId;
+  const includesExpandedGroup = patToolGroups.some(group => group.rollout && input.toolGroups.includes(group.id));
   return withTenant(orgId, () => withAdministration(actor, [], async (tx, manager) => {
     await requireCurrentGrant(tx, manager, 'mcp_token', 'create');
     if (userId !== actorId) await requireWorkspaceManagement(tx, manager);
@@ -233,17 +358,22 @@ export function issueMcpToken(actor: AdministrationPrincipal, input: IssueTokenI
     const policy = await workspacePolicy(orgId, tx);
     if (!policy.enabled) rejected(403, 'MCP_WORKSPACE_PAUSED');
     const { issuing, principal } = await issuancePrincipals(tx, orgId, actorId, userId);
-    const principalScopeHash = await issuerCeiling(tx, issuing, principal, input.toolGroups, input.zaloAccountIds);
-    const selected = issueSelection(issuing, principal, input);
-    const accounts = await activeNickIds(tx, orgId, input.zaloAccountIds, [actorId, userId], strongestNickPermission(selected));
-    if (accounts.length !== input.zaloAccountIds.length) return forbidden();
-    const { secret, ...verifier } = createSecret();
     const now = new Date();
+    const selected = await selectToken(tx, actor, issuing, principal, input, policy, now, canUpload);
+    const { selectionVersion, ...snapshot } = selected;
+    const { zaloAccountIds, toolGroups, scopes } = input;
+    if (preview) {
+      return { tools: selected.tools, expiresAt: selected.expiresAt, scopes, toolGroups, zaloAccountIds,
+        selectionVersion, automaticTools: canRequestPatApproval(selected.operationGrants) ? [approvalStatusTool] : [] };
+    }
+    if ((input.toolNames || includesExpandedGroup) && !input.selectionVersion) rejected(400, 'MCP_TOKEN_PREVIEW_REQUIRED');
+    if (input.selectionVersion && selectionVersion !== input.selectionVersion) rejected(409, 'MCP_TOKEN_SELECTION_CHANGED');
+
+    const { secret, ...verifier } = createSecret();
     const token = await tx.mcpAccessToken.create({
-      data: { orgId, userId, createdBy: actorId, label: input.label, ...verifier, principalScopeHash,
-        principalVersion: principal.identity.tv, principalType: input.principalType, scopes: input.scopes,
-        tools: selected.map(item => item.name), operations: [...new Set(selected.flatMap(item => item.operations.filter(isPatOperationAvailable)))],
-        zaloAccountIds: input.zaloAccountIds, toolGroups: input.toolGroups, issuedAt: now, expiresAt: expiresAt(input, policy, now) },
+      data: { ...snapshot, orgId, userId, createdBy: actorId, label: input.label, ...verifier,
+        principalVersion: principal.identity.tv, principalType: input.principalType, scopes, operations: [],
+        zaloAccountIds, toolGroups, issuedAt: now },
       select: tokenFields,
     });
     await auditToken(tx, orgId, actorId, 'token_issue', token.id);
@@ -251,29 +381,56 @@ export function issueMcpToken(actor: AdministrationPrincipal, input: IssueTokenI
   }), { userId: actorId });
 }
 
-async function effectiveTools(db: TxClient, token: Token, principal: Principal,
-  loadReportAccounts = () => reportAccountIds(db, token.orgId, token.userId)) {
-  if (!canUse(principal, ['mcp', 'access']) || principal.identity.tv !== token.principalVersion) return [];
-  const accounts = token.toolGroups.includes('reports_read') ? await loadReportAccounts() : undefined;
-  if (scopeCeiling(principal, accounts) !== token.principalScopeHash) return [];
-  const operations = new Set(token.operations.filter(isPatOperationAvailable));
-  const tools = token.tools.filter(name => {
+export function previewMcpToken(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean, canUpload = noUpload) {
+  return authorizeIssuance(actor, input, issuance, canUpload, true);
+}
+
+export function issueMcpToken(actor: AdministrationPrincipal, input: IssueTokenInput, issuance: () => boolean, canUpload = noUpload) {
+  return authorizeIssuance(actor, input, issuance, canUpload, false);
+}
+
+type EffectiveSelection = {
+  tools: string[];
+  operationGrants: string[];
+  accounts: Map<NickPermission, string[]>;
+};
+const emptySelection = (): EffectiveSelection => ({ tools: [], operationGrants: [], accounts: new Map() });
+
+type SelectionLookups = {
+  principal: (id: string) => Promise<Principal | null>;
+  reports: (id: string) => Promise<string[]>;
+};
+
+async function effectiveSelection(db: TxClient, token: Token, principal: Principal,
+  lookups: SelectionLookups = { principal: id => loadPrincipal(db, token.orgId, id),
+    reports: id => reportAccountIds(db, token.orgId, id) }): Promise<EffectiveSelection> {
+  if (!canUse(principal, ['mcp', 'access']) || principal.identity.tv !== token.principalVersion) return emptySelection();
+  const reportAccounts = token.toolGroups.includes('reports_read') ? await lookups.reports(token.userId) : undefined;
+  if (scopeCeiling(principal, reportAccounts) !== token.principalScopeHash) return emptySelection();
+  let issuing: Principal | null = null;
+  if (token.issuerScopeHash !== null) {
+    issuing = await lookups.principal(token.createdBy);
+    if (!issuing || !canIssueToken(issuing) || !canManageWorkspace(issuing) ||
+        issuerCeilingHash(issuing) !== token.issuerScopeHash) return emptySelection();
+    if (reportAccounts?.length && !includesReportAccounts(await lookups.reports(token.createdBy), reportAccounts)) return emptySelection();
+  }
+  const pairs = new Set(pairedGrants(token));
+  const entries = token.tools.flatMap(name => {
     const definition = patToolDefinition(name);
-    return definition && token.scopes.includes(definition.scope) && allowsTool(principal, definition) &&
-      definition.operations.some(operation => operations.has(operation));
+    if (!definition || !token.scopes.includes(definition.scope) || !allowsTool(principal, definition) ||
+        (definition.personalOnly && token.createdBy !== token.userId) ||
+        (issuing && !allowsTool(issuing, definition))) return [];
+    const grants = availablePatOperations(name).map(operation => patOperationGrant(name, operation))
+      .filter(pair => pairs.has(pair));
+    return grants.length ? [{ name, grants, permission: definition.nick?.permission }] : [];
   });
-  if (!token.zaloAccountIds.length) return tools;
-  const permissions = [...new Set(tools.flatMap(name => {
-    const permission = patToolDefinition(name)?.nick?.permission;
-    return permission ? [permission] : [];
-  }))];
-  const current = await Promise.all(permissions.map(async permission =>
-    [permission, (await activeNickIds(db, token.orgId, token.zaloAccountIds, [token.userId], permission)).length > 0] as const));
-  const allowed = new Set(current.flatMap(([permission, available]) => available ? [permission] : []));
-  return tools.filter(name => {
-    const permission = patToolDefinition(name)?.nick?.permission;
-    return permission && allowed.has(permission);
-  });
+  const users = issuing ? [token.userId, issuing.identity.id] : [token.userId];
+  const permissions = [...new Set(entries.flatMap(item => item.permission ? [item.permission] : []))];
+  const accounts = new Map(await Promise.all(permissions.map(async permission =>
+    [permission, await activeNickIds(db, token.orgId, token.zaloAccountIds, users, permission)] as const)));
+  const active = entries.filter(item => item.permission
+    ? (accounts.get(item.permission)?.length ?? 0) > 0 : !token.zaloAccountIds.length);
+  return { tools: active.map(item => item.name), operationGrants: active.flatMap(item => item.grants), accounts };
 }
 
 export async function authenticateMcpPat(secret: string) {
@@ -287,13 +444,16 @@ export async function authenticateMcpPat(secret: string) {
     if (!token) return null;
     const [policy, principal] = await Promise.all([workspacePolicy(token.orgId, prisma), loadPrincipal(prisma, token.orgId, token.userId)]);
     if (!principal || principal.identity.tv !== token.principalVersion) return null;
-    const tools = await effectiveTools(prisma, token, principal);
+    const { tools, operationGrants, accounts } = await effectiveSelection(prisma, token, principal);
     const now = new Date();
     if (!currentExpiry(token, policy, now)) return null;
-    const operations = token.operations;
     const scopes = [...new Set(tools.map(tool => patToolDefinition(tool)!.scope))];
-    if (canRequestPatApproval(tools, operations)) tools.push(approvalStatusTool);
-    const result = { identity: principal.identity, scopes, tools, operations, zaloAccountIds: token.zaloAccountIds,
+    if (canRequestPatApproval(operationGrants)) tools.push(approvalStatusTool);
+    const nickAccountsByTool = new Map(tools.flatMap(name => {
+      const permission = patToolDefinition(name)?.nick?.permission;
+      return permission ? [[name, accounts.get(permission) ?? []] as const] : [];
+    }));
+    const result = { identity: principal.identity, scopes, tools, operationGrants, nickAccountsByTool, zaloAccountIds: token.zaloAccountIds,
       principalType: token.principalType === 'service' ? 'service' as const : 'personal' as const,
       connectionId: token.id, generation: token.generation };
     if (!tools.length) return { ...result, denied: 'mcp_access_denied' };
@@ -309,7 +469,8 @@ export async function authenticateMcpPat(secret: string) {
   });
 }
 
-export async function validateMcpPatDispatch(input: PatDispatch, tx?: TxClient): Promise<boolean> {
+export async function validateMcpPatDispatch(input: PatDispatch, tx?: TxClient,
+  onNickScope?: (accountIds: readonly string[]) => void): Promise<boolean> {
   const { orgId, actorId, connectionId, generation, tool, operation, url } = input;
   if (!isMcpPatEnabled() || !connectionId || !Number.isSafeInteger(generation)) return false;
   const db = tx ?? prisma;
@@ -318,20 +479,32 @@ export async function validateMcpPatDispatch(input: PatDispatch, tx?: TxClient):
     if (!token) return false;
     const [policy, principal] = await Promise.all([workspacePolicy(orgId, db), loadPrincipal(db, orgId, actorId)]);
     if (!policy.enabled || !principal || !currentExpiry(token, policy, new Date())) return false;
-    const tools = await effectiveTools(db, token, principal);
+    const { tools, operationGrants, accounts } = await effectiveSelection(db, token, principal);
     if (!tools.length) return false;
-    if (!operation) return tool === approvalStatusTool ? canRequestPatApproval(tools, token.operations) : !tool || tools.includes(tool);
-    if (!patAllowsOperation({ ...token, tools }, operation, tool, url)) return false;
+    if (!operation) return tool === approvalStatusTool ? canRequestPatApproval(operationGrants) : !tool || tools.includes(tool);
+    if (!patAllowsOperation({ tools, operationGrants, zaloAccountIds: token.zaloAccountIds }, operation, tool, url)) return false;
     const definition = patToolDefinition(tool!)!;
     if (!definition.nick) return true;
-    const id = patResourceId(definition, url!)!;
+
+    const accountIds = accounts.get(definition.nick.permission);
+    if (!accountIds?.length) return false;
+    const id = patResourceId(definition, url!);
     if (definition.nick.viaConversation) {
-      return !!await db.conversation.findFirst({ where: {
-        id, orgId, zaloAccountId: { in: token.zaloAccountIds }, deletedAt: null,
+      const record = await db.conversation.findFirst({ where: {
+        id, orgId, zaloAccountId: { in: accountIds }, deletedAt: null,
         zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub', ...zaloContentWhere(actorId, definition.nick.permission) },
       }, select: { id: true } });
+      if (!record) return false;
+    } else if (definition.nick.viaFriend) {
+      const record = await db.friend.findFirst({ where: {
+        id, orgId, zaloAccountId: { in: accountIds }, removedAt: null,
+      }, select: { id: true } });
+      if (!record) return false;
+    } else if (id && !accountIds.includes(id)) {
+      return false;
     }
-    return (await activeNickIds(db, orgId, [id], [actorId], definition.nick.permission)).length === 1;
+    onNickScope?.(accountIds);
+    return true;
   }, { userId: actorId });
 }
 
@@ -340,18 +513,26 @@ function projectionContext(orgId: string, enabled: boolean) {
   const principals = new Map<string, ReturnType<typeof loadPrincipal>>();
   const reportAccounts = new Map<string, ReturnType<typeof reportAccountIds>>();
   const now = new Date();
+  const lookups: SelectionLookups = {
+    principal(id) {
+      const current = principals.get(id) ?? loadPrincipal(prisma, orgId, id);
+      principals.set(id, current);
+      return current;
+    },
+    reports(id) {
+      const current = reportAccounts.get(id) ?? reportAccountIds(prisma, orgId, id);
+      reportAccounts.set(id, current);
+      return current;
+    },
+  };
   return async (token: Token) => {
     if (token.revokedAt) return project(token, 'revoked');
     const limits = await (policy ??= workspacePolicy(orgId, prisma));
     if (!currentExpiry(token, limits, now)) return project(token, 'expired');
-    const principal = principals.get(token.userId) ?? loadPrincipal(prisma, orgId, token.userId);
-    principals.set(token.userId, principal);
-    const current = await principal;
-    if (!current || !(await effectiveTools(prisma, token, current, () => {
-      const accounts = reportAccounts.get(token.userId) ?? reportAccountIds(prisma, orgId, token.userId);
-      reportAccounts.set(token.userId, accounts);
-      return accounts;
-    })).length) return project(token, 'access_lost');
+    const current = await lookups.principal(token.userId);
+    if (!current || !(await effectiveSelection(prisma, token, current, lookups)).tools.length) {
+      return project(token, 'access_lost');
+    }
     if (!limits.enabled) return project(token, 'paused');
     return project(token, enabled ? 'active' : 'disabled');
   };
@@ -397,9 +578,10 @@ export function rotateMcpToken(actor: AdministrationPrincipal, scope: Management
     const { issuing, principal } = await issuancePrincipals(tx, orgId, actorId, token.userId);
     if (principal.identity.tv !== token.principalVersion) return forbidden();
     const ceiling = await issuerCeiling(tx, issuing, principal, token.toolGroups, token.zaloAccountIds);
-    if (ceiling !== token.principalScopeHash) return forbidden();
+    if (ceiling !== token.principalScopeHash || !(await effectiveSelection(tx, token, principal)).tools.length) return forbidden();
     const definitions = token.tools.map(patToolDefinition);
-    if (definitions.some(definition => !definition || !allowsTool(issuing, definition) || !allowsTool(principal, definition))) return forbidden();
+    if (definitions.some(definition => !definition || !allowsTool(issuing, definition) || !allowsTool(principal, definition) ||
+        !canDelegateTool(issuing, principal, definition))) return forbidden();
     const accounts = await activeNickIds(tx, orgId, token.zaloAccountIds, [actorId, token.userId], strongestNickPermission(definitions.filter(item => item !== undefined)));
     if (accounts.length !== token.zaloAccountIds.length) return forbidden();
     const { secret, ...verifier } = createSecret();

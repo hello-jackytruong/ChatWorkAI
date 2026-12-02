@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { seedDefaultPermissionGroups, migrateLegacyUsersToPermissionGroups } from './seed-default-groups.js';
+import { getOwnerScope } from './owner-scope.js';
 import { requireGrant } from './rbac-middleware.js';
 import { isOrganizationMcp } from '../mcp-auth/organization-actions.js';
 import { mayManageEmployee } from './permission-delegation.js';
@@ -39,6 +40,13 @@ export async function registerUserAssignmentRoutes(app: FastifyInstance): Promis
     }
 
     if (isOrganizationMcp(request)) {
+      const scope = request.mcpProvenance?.source === 'pat' ? await getOwnerScope({
+        orgId: user.orgId, userId: user.id, legacyRole: user.role,
+      }) : null;
+      if (scope && !scope.canViewAll) {
+        where.id = { in: scope.visibleUserIds };
+        if (query.q) where.OR = [{ fullName: { contains: query.q, mode: 'insensitive' } }];
+      }
       const { departmentId, active, limit, offset } = request.query as {
         departmentId?: string; active?: string; limit?: string; offset?: string;
       };
@@ -58,7 +66,9 @@ export async function registerUserAssignmentRoutes(app: FastifyInstance): Promis
         prisma.user.count({ where }),
       ]);
       const users = rows.map((row) => ({
-        id: row.id, email: row.email, phone: row.phone, fullName: row.fullName, avatarUrl: row.avatarUrl,
+        id: row.id, fullName: row.fullName, avatarUrl: row.avatarUrl,
+        email: !scope || scope.canViewAll || row.id === user.id ? row.email : null,
+        phone: !scope || scope.canViewAll || row.id === user.id ? row.phone : null,
         role: row.role, isActive: row.isActive, permissionGroupId: row.permissionGroupId,
         permissionGroup: row.permissionGroup, departmentMember: row.departmentMember,
       }));

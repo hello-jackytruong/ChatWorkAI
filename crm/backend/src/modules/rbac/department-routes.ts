@@ -15,6 +15,7 @@ import {
   removeUserFromDepartment,
   getUsersUnderDepartment,
 } from './department-service.js';
+import { getOwnerScope } from './owner-scope.js';
 import { requireGrant } from './rbac-middleware.js';
 import { isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
 import { mayManageEmployee } from './permission-delegation.js';
@@ -27,13 +28,22 @@ export async function registerDepartmentRoutes(app: FastifyInstance): Promise<vo
   app.get('/api/v1/departments', { preHandler: [authMiddleware, requireGrant('department', 'access')] }, async (request, reply) => {
     const user = (request as any).user;
     if (!user) return reply.status(401).send({ error: 'unauthorized' });
-    const tree = await getOrgDepartmentTree(user.orgId);
+    const scope = request.mcpProvenance?.source === 'pat' ? await getOwnerScope({
+      orgId: user.orgId, userId: user.id, legacyRole: user.role,
+    }) : null;
+    const tree = await getOrgDepartmentTree(user.orgId, scope && !scope.canViewAll ? scope.visibleUserIds : undefined);
     return reply.send({ tree });
   });
 
   app.post('/api/v1/departments', { preHandler: authMiddleware }, async (request, reply) => {
     if (!isOrganizationAdmin(request.user!.role)) return reply.code(403).send({ code: 'DEPARTMENT_ASSIGNMENT_DENIED' });
     const body = (request.body ?? {}) as { name?: string; parentId?: string | null; displayOrder?: number };
+    if (request.mcpProvenance?.source === 'pat' &&
+        (Object.keys(body).some(key => !['name', 'parentId', 'displayOrder', 'operationId'].includes(key)) ||
+          (body.parentId != null && typeof body.parentId !== 'string') ||
+          (body.displayOrder !== undefined && !Number.isSafeInteger(body.displayOrder)))) {
+      return reply.code(400).send({ code: 'INVALID_DEPARTMENT' });
+    }
     return runOrganizationAction(request, reply, async () => {
       const department = await withAdministration(request.user!, [], async (tx, actor) => {
         requireOrganizationAdmin(actor);
@@ -141,7 +151,10 @@ export async function registerDepartmentRoutes(app: FastifyInstance): Promise<vo
     const user = (request as any).user;
     if (!user) return reply.status(401).send({ error: 'unauthorized' });
     const { id } = request.params as { id: string };
-    const userIds = await getUsersUnderDepartment(user.orgId, id);
+    const scope = request.mcpProvenance?.source === 'pat' ? await getOwnerScope({
+      orgId: user.orgId, userId: user.id, legacyRole: user.role,
+    }) : null;
+    const userIds = await getUsersUnderDepartment(user.orgId, id, scope && !scope.canViewAll ? scope.visibleUserIds : undefined);
     return reply.send({ userIds });
   });
 }

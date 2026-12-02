@@ -6,6 +6,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { patCrmNickWhere, patCrmContactPrivacyWhere, patCrmAppointmentSourceWhere } from './pat-crm-scope.js';
 import { assertContactVisible, getContactScope } from './contact-scope.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
 import { buildOffendingContactIds, buildPrivacyContext, redactContact } from '../privacy/redact.js';
@@ -18,7 +19,7 @@ import { logger } from '../../shared/utils/logger.js';
 async function readableNick(request: FastifyRequest) {
   const { id, orgId } = request.user;
   const privacy = await buildPrivacyContext(request);
-  return { privacy, where: { orgId, AND: [DISPLAYABLE_NICK_WHERE, visibleZaloContentWhere(id, privacy.privacyUnlocked)] } };
+  return { privacy, where: patCrmNickWhere(request) ?? { orgId, AND: [DISPLAYABLE_NICK_WHERE, visibleZaloContentWhere(id, privacy.privacyUnlocked)] } };
 }
 
 export async function contactSubResourceRoutes(app: FastifyInstance): Promise<void> {
@@ -39,7 +40,7 @@ export async function contactSubResourceRoutes(app: FastifyInstance): Promise<vo
       }
 
       const appointments = await prisma.appointment.findMany({
-        where: { contactId: id, orgId: user.orgId },
+        where: { contactId: id, orgId: user.orgId, contact: patCrmContactPrivacyWhere(request), ...patCrmAppointmentSourceWhere(request) },
         include: {
           assignedUser: { select: { id: true, fullName: true, email: true } },
           statusChangedBy: { select: { id: true, fullName: true, email: true } },
@@ -48,7 +49,7 @@ export async function contactSubResourceRoutes(app: FastifyInstance): Promise<vo
         take: 20,
       });
 
-      return { appointments };
+      return { appointments: request.mcpPatNickScope ? appointments.map(row => ({ ...row, zaloMessageId: null })) : appointments };
     } catch (err) {
       logger.error('[contacts] Appointments by contact error:', err);
       return reply.status(500).send({ error: 'Failed to fetch appointments' });
@@ -63,16 +64,18 @@ export async function contactSubResourceRoutes(app: FastifyInstance): Promise<vo
       const { uid } = request.params as { uid: string };
       const { accountId } = request.query as { accountId?: string };
       const { privacy, where: nickWhere } = await readableNick(request);
-      if (accountId && !await prisma.zaloAccount.findFirst({ where: { id: accountId, ...nickWhere }, select: { id: true } })) {
+      if (request.mcpPatNickScope && !accountId) return { contact: null };
+      if (accountId && !await prisma.zaloAccount.findFirst({ where: { AND: [{ id: accountId }, nickWhere] }, select: { id: true } })) {
         return { contact: null };
       }
 
       const scope = await getContactScope(user.id, user.orgId, user.role);
       const contact = await prisma.contact.findFirst({
         where: {
-          orgId: user.orgId, mergedInto: null,
+          orgId: user.orgId, mergedInto: null, AND: patCrmContactPrivacyWhere(request),
           ...(accountId ? {
-            friends: { some: { orgId: user.orgId, zaloAccountId: accountId, zaloUidInNick: uid, relationshipKind: { not: 'ghost' } } },
+            friends: { some: { orgId: user.orgId, zaloAccountId: accountId, zaloUidInNick: uid, relationshipKind: { not: 'ghost' },
+              ...(request.mcpPatNickScope && { removedAt: null, zaloAccount: nickWhere }) } },
           } : { zaloUid: uid }),
           ...(scope.accessibleContactIds !== null ? { id: { in: scope.accessibleContactIds } } : {}),
         },
@@ -141,7 +144,7 @@ export async function contactSubResourceRoutes(app: FastifyInstance): Promise<vo
       const { where: nickWhere } = await readableNick(request);
       const { zaloAccountId } = request.query;
       if (zaloAccountId && !await prisma.zaloAccount.findFirst({
-        where: { id: zaloAccountId, ...nickWhere }, select: { id: true },
+        where: { AND: [{ id: zaloAccountId }, nickWhere] }, select: { id: true },
       })) {
         return reply.status(404).send({ error: 'Zalo account not found' });
       }
@@ -153,7 +156,7 @@ export async function contactSubResourceRoutes(app: FastifyInstance): Promise<vo
       }
       const rows = await prisma.conversation.findMany({
         where: {
-          orgId, contactId, deletedAt: null, contact: { orgId, mergedInto: null }, zaloAccount: nickWhere,
+          orgId, contactId, deletedAt: null, contact: patCrmContactPrivacyWhere(request) ?? { orgId, mergedInto: null }, zaloAccount: nickWhere,
           ...(zaloAccountId ? { zaloAccountId } : {}),
         },
         orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],

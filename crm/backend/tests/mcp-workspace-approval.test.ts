@@ -3,16 +3,29 @@ import jwt from '@fastify/jwt';
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { approvalDisposition } from '../src/modules/mcp-auth/approval-operation-policy.js';
+import { approvalDisposition, normalizeApprovalInput } from '../src/modules/mcp-auth/approval-operation-policy.js';
+import type { CredentialIdentity } from '../src/modules/mcp-auth/credential.js';
 import type { McpProvenance } from '../src/modules/mcp-auth/workspace-policy.js';
 import type { PrincipalClaim } from '../src/modules/auth/current-principal.js';
 import type { WorkspaceApprovalDispatch } from '../src/modules/mcp-auth/workspace-approvals.js';
 import { createChatbotDb } from './chatbot-db-fixture.js';
-import { signFixtureAccess } from './auth-session-fixture.js';
+import { injectFixtureStdio, signFixtureAccess } from './auth-session-fixture.js';
 
 const api = '/api/v1';
 const chat = api + '/conversations/:id';
 const settings = api + '/settings/mcp/approvals';
+const savedReports = api + '/saved-reports/';
+const consumedNonces = new Set<string>();
+vi.mock('../src/shared/redis-client.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/shared/redis-client.js')>(),
+  getRedis: async () => ({ set: async (nonce: string) => consumedNonces.has(nonce) ? null : (consumedNonces.add(nonce), 'OK') }),
+}));
+
+const sendCard = vi.hoisted(() => vi.fn());
+vi.mock('../src/shared/zalo-operations.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/shared/zalo-operations.js')>();
+  return { ...actual, zaloOps: { ...actual.zaloOps, sendCard } };
+});
 
 it('routes reviewed single effects through approval and blocks unsafe outgoing and destructive variants', () => {
   for (const path of ['/messages', '/sticker', '/link', '/attachments', '/card']) {
@@ -33,6 +46,17 @@ it('routes reviewed single effects through approval and blocks unsafe outgoing a
   expect(approvalDisposition('GET', chat + '/messages')).toBe('allow');
 });
 
+it('reviews saved report deletion only for PAT provenance', () => {
+  expect(approvalDisposition('DELETE', savedReports + ':id', 'pat')).toBe('approval');
+  for (const source of [undefined, 'oauth', 'stdio', 'worker', 'internal']) {
+    expect(approvalDisposition('DELETE', savedReports + ':id', source)).toBe('deny');
+  }
+  for (const payload of [undefined, {}]) expect(normalizeApprovalInput(savedReports + ':id', payload)).toEqual({ payload: {} });
+  for (const payload of [null, [], { confirm: true }, { reportId: 'other' }]) {
+    expect(normalizeApprovalInput(savedReports + ':id', payload)).toBeUndefined();
+  }
+});
+
 describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E === '1')('durable MCP workspace approvals', () => {
   const orgId = randomUUID(), actorId = randomUUID(), sameOrgOwner = randomUUID();
   const otherOrg = randomUUID(), otherOrgOwner = randomUUID(), noApproval = randomUUID();
@@ -41,6 +65,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
   const connectionId = randomUUID();
   const provenance: McpProvenance = { orgId, actorId, source: 'oauth', connectionId, generation: 0, tv: 0, tool: 'send_message' };
   const app = Fastify();
+  const reportApp = Fastify();
   let database: Awaited<ReturnType<typeof createChatbotDb>>;
   let db: typeof import('../src/shared/database/prisma-client.js').prisma;
   let actorAuth: string, wrongActorAuth: string, otherOrgAuth: string, noApprovalAuth: string;
@@ -50,6 +75,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
   let updatePolicy: typeof import('../src/modules/mcp-auth/workspace-policy.js').updateMcpWorkspacePolicy;
   let lookup: typeof import('../src/modules/mcp-auth/workspace-approvals.js').readWorkspaceApprovalStatus;
   let beforeSdk: (() => Promise<void>) | undefined;
+  let duringReportDispatch: (() => Promise<void>) | undefined;
+  let signedCredential: (method: 'DELETE' | 'GET' | 'POST', url: string, tool: string,
+    tokenId?: string, authorization?: string) => Record<string, string>;
   const sdk = vi.fn();
   const fixtureProvenance = new Map<string, McpProvenance>();
   const proofCookies = new Map<string, string>();
@@ -58,6 +86,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
     database = await createChatbotDb();
     vi.stubEnv('DATABASE_URL', database.url);
     vi.stubEnv('APP_URL', 'https://crm.fixture.invalid');
+    vi.stubEnv('MCP_OAUTH_ENABLED', 'true');
+    vi.stubEnv('MCP_PAT_ENABLED', 'true');
+    vi.stubEnv('MCP_PAT_ISSUE_ENABLED', 'true');
+    vi.stubEnv('MCP_APPROVALS_ENABLED', 'true');
+    vi.stubEnv('MCP_REPORTS_ENABLED', 'true');
     const modules = await Promise.all([
       import('../src/modules/mcp-auth/workspace-approvals.js'),
       import('../src/modules/mcp-auth/workspace-approval-routes.js'),
@@ -72,10 +105,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
     const groupId = randomUUID();
     await database.pool.query('INSERT INTO organizations(id,name,updated_at) VALUES ($1,$1,now()),($2,$2,now())', [orgId, otherOrg]);
     await database.pool.query('INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES ($1,$2,$1,$3,now())',
-      [groupId, orgId, JSON.stringify({ mcp: { access: true }, conversation: { access: true, edit: true } })]);
-    await database.pool.query(`INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,updated_at)
-      VALUES ($1,$5,'test',$1,'owner',NULL,now()),($2,$5,'test',$2,'admin',NULL,now()),
-      ($3,$6,'test',$3,'owner',NULL,now()),($4,$5,'test',$4,'member',$7,now())`,
+      [groupId, orgId, JSON.stringify({ mcp: { access: true }, conversation: { access: true, edit: true },
+        engagement_score: { access: true }, mcp_token: { create: true } })]);
+    await database.pool.query(`INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,password_changed_at,updated_at)
+      VALUES ($1,$5,'test',$1,'owner',NULL,now(),now()),($2,$5,'test',$2,'admin',NULL,now(),now()),
+      ($3,$6,'test',$3,'owner',NULL,now(),now()),($4,$5,'test',$4,'member',$7,now(),now())`,
     [actorId, sameOrgOwner, otherOrgOwner, noApproval, orgId, otherOrg, groupId]);
     await database.pool.query('INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ($1,$2,$3)', [accountId, orgId, actorId]);
     await database.pool.query(`INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id,group_name,"threadType")
@@ -134,6 +168,39 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
       const proof = modules[4].signMcpWebProof(claim, new Date(Date.now() + 15 * 60_000));
       proofCookies.set(authorization, 'zcrm_mcp_web_proof=' + proof);
     }
+    const [{ mountWorkspaceApprovalRuntime }, { mountMcpWorkspaceTokens }, { mountMcpStdioAuthorization },
+      { savedReportRoutes }, { issueCredential, restSecrets }, { chatOperationsRoutes }, { chatRoutes }] = await Promise.all([
+      import('../src/modules/mcp-auth/approval-runtime.js'), import('../src/modules/mcp-auth/workspace-token-routes.js'),
+      import('../src/modules/mcp-auth/routes.js'), import('../src/modules/analytics/saved-report-routes.js'),
+      import('../src/modules/mcp-auth/credential.js'), import('../src/modules/chat/chat-operations-routes.js'),
+      import('../src/modules/chat/chat-routes.js'),
+    ]);
+    await reportApp.register(jwt, { secret: 'mcp-approval-test' });
+    reportApp.addHook('onRoute', route => {
+      if (route.method !== 'DELETE' || route.url !== savedReports + ':id') return;
+      const preHandlers = Array.isArray(route.preHandler) ? route.preHandler : route.preHandler ? [route.preHandler] : [];
+      route.preHandler = [...preHandlers, async request => {
+        if (request.mcpApprovalBeforeEffect) await duringReportDispatch?.();
+      }];
+    });
+    mountMcpStdioAuthorization(reportApp);
+    mountWorkspaceApprovalRuntime(reportApp);
+    mountMcpWorkspaceTokens(reportApp, { patEnabled: () => true, issuanceEnabled: () => true });
+    await reportApp.register(savedReportRoutes);
+    await reportApp.register(chatOperationsRoutes);
+    await reportApp.register(chatRoutes);
+    await reportApp.ready();
+    signedCredential = (method, url, tool, tokenId, authorization = actorAuth) => {
+      const { id, orgId, role, email, tv } = app.jwt.decode<CredentialIdentity>(authorization.slice('Bearer '.length))!;
+      return {
+        'x-zalocrm-mcp-bridge': restSecrets.peer,
+        'x-zalocrm-mcp-credential': issueCredential(restSecrets.key, { id, orgId, role, email, tv }, { method, url },
+          tokenId ? 'pat' : 'human', tokenId ?? 'fixture', {
+            connectionId: tokenId ?? connectionId, generation: 0,
+            scope: method === 'GET' ? 'crm:read' : 'crm:write', tool,
+          }),
+      };
+    };
     runEffect = async input => {
       const marker = randomUUID();
       fixtureProvenance.set(marker, { ...input.provenance, approvalId: input.id });
@@ -148,6 +215,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
 
   afterAll(async () => {
     await app.close();
+    await reportApp.close();
     await db?.$disconnect();
     await database?.close();
     vi.unstubAllEnvs();
@@ -163,6 +231,187 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
     app.inject({ method: 'GET', url: settings + '/' + id, headers: webHeaders(authorization) });
   const approve = (id: string, expectedVersion: string, authorization = actorAuth) =>
     app.inject({ method: 'POST', url: settings + '/' + id + '/approve', payload: { expectedVersion }, headers: webHeaders(authorization) });
+
+  async function createReport(owner = actorId, tenant = orgId) {
+    const id = randomUUID();
+    await database.pool.query(`INSERT INTO saved_reports(id,org_id,name,type,created_by)
+      VALUES ($1,$2,'Fixture report','conversion_funnel',$3)`, [id, tenant, owner]);
+    return id;
+  }
+
+  const reportPreview = (id: string, authorization = actorAuth) =>
+    reportApp.inject({ method: 'GET', url: settings + '/' + id, headers: webHeaders(authorization) });
+  const approveReport = (id: string, expectedVersion: string) =>
+    reportApp.inject({ method: 'POST', url: settings + '/' + id + '/approve', payload: { expectedVersion }, headers: webHeaders(actorAuth) });
+  async function issueToken(group = 'reports_delete', zaloAccountIds: string[] = [], authorization = actorAuth) {
+    const url = api + '/settings/mcp/tokens';
+    const payload = { label: 'Approval fixture', toolGroups: [group], scopes: ['crm:write'], zaloAccountIds };
+    const preview = await reportApp.inject({ method: 'POST', url: url + '/preview', headers: { authorization }, payload });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const issued = await reportApp.inject({ method: 'POST', url, headers: { authorization },
+      payload: { ...payload, selectionVersion: preview.json().selectionVersion } });
+    expect(issued.statusCode, issued.body).toBe(201);
+    return issued.json().token.id as string;
+  }
+  const proposeReport = (reportId: string, tokenId: string, idempotencyKey: string, payload?: Record<string, unknown>) => {
+    const url = savedReports + reportId;
+    return reportApp.inject({ method: 'DELETE', url, payload,
+      headers: { ...signedCredential('DELETE', url, 'delete_saved_report', tokenId), 'idempotency-key': idempotencyKey } });
+  };
+
+  it('previews one saved report and commits only one competing deletion', async () => {
+    const tokenId = await issueToken();
+    const reportId = await createReport();
+    const otherOwner = await createReport(sameOrgOwner);
+    const foreign = await createReport(otherOrgOwner, otherOrg);
+    const key = randomUUID();
+    const url = savedReports + reportId;
+    expect((await reportApp.inject({ method: 'DELETE', url, headers: signedCredential('DELETE', url, 'delete_saved_report') })).statusCode).toBe(403);
+    expect((await injectFixtureStdio(reportApp, actorAuth.slice('Bearer '.length), 'DELETE', url)).statusCode).toBe(403);
+    expect((await proposeReport(foreign, tokenId, randomUUID())).statusCode).toBe(403);
+    expect((await proposeReport(reportId, tokenId, key, { confirm: true })).statusCode).toBe(400);
+    expect((await proposeReport(reportId, tokenId, key, { reportId: otherOwner })).statusCode).toBe(400);
+    const queryUrl = url + '?reportId=' + otherOwner;
+    expect((await reportApp.inject({ method: 'DELETE', url: queryUrl,
+      headers: signedCredential('DELETE', queryUrl, 'delete_saved_report', tokenId) })).statusCode).toBe(400);
+    const first = await proposeReport(reportId, tokenId, key);
+    expect(first.statusCode, first.body).toBe(202);
+    const firstId = first.json().operationId;
+    expect((await proposeReport(reportId, tokenId, key)).json().operationId).toBe(firstId);
+    const secondKey = randomUUID();
+    const second = await proposeReport(reportId, tokenId, secondKey);
+    expect(second.statusCode, second.body).toBe(202);
+    const secondId = second.json().operationId;
+    expect(secondId).not.toBe(firstId);
+    expect((await reportPreview(firstId, wrongActorAuth)).statusCode).toBe(404);
+    const one = (await reportPreview(firstId)).json();
+    const two = (await reportPreview(secondId)).json();
+    expect(one).toMatchObject({ canDecide: true, preview: { effect: 'delete_saved_report', recipient: 'Fixture report',
+      details: { ownerId: actorId, owner: actorId, version: expect.any(String) } } });
+    expect(one.preview.details).not.toHaveProperty('config');
+    const statuses = await Promise.all([approveReport(firstId, one.expectedVersion), approveReport(secondId, two.expectedVersion)]);
+    expect(statuses.filter(result => result.json().status === 'success')).toHaveLength(1);
+    const winner = statuses.find(result => result.json().status === 'success')!.json().operationId;
+    const statusUrl = api + '/mcp/approvals/' + winner;
+    const status = await reportApp.inject({ method: 'GET', url: statusUrl,
+      headers: signedCredential('GET', statusUrl, 'get_mcp_approval_status', tokenId) });
+    expect(status.json()).toMatchObject({ status: 'success' });
+    expect((await reportPreview(winner)).json()).toMatchObject({ status: 'success', preview: null });
+    expect((await proposeReport(reportId, tokenId, winner === firstId ? key : secondKey)).json())
+      .toMatchObject({ operationId: winner, status: 'success' });
+    expect((await database.pool.query('SELECT id FROM saved_reports WHERE id=ANY($1)', [[reportId, otherOwner, foreign]]))
+      .rows.map(row => row.id).sort()).toEqual([otherOwner, foreign].sort());
+    expect((await reportApp.inject({ method: 'DELETE', url: savedReports + otherOwner, headers: { authorization: actorAuth } })).statusCode).toBe(200);
+  });
+
+  it('scopes a member PAT to reports the same member can delete in CRM', async () => {
+    const tokenId = await issueToken('reports_delete', [], noApprovalAuth);
+    const ownReport = await createReport(noApproval);
+    const otherReport = await createReport();
+    const browserDelete = (id: string) => reportApp.inject({ method: 'DELETE', url: savedReports + id, headers: { authorization: noApprovalAuth } });
+    const propose = (id: string) => {
+      const url = savedReports + id;
+      return reportApp.inject({ method: 'DELETE', url, headers: signedCredential('DELETE', url, 'delete_saved_report', tokenId, noApprovalAuth) });
+    };
+    expect((await browserDelete(otherReport)).statusCode).toBe(404);
+    expect((await propose(otherReport)).statusCode).toBe(403);
+    const staged = await propose(ownReport);
+    expect(staged.statusCode, staged.body).toBe(202);
+    const { operationId } = staged.json();
+    const approval = await reportPreview(operationId, noApprovalAuth);
+    expect(approval.json()).toMatchObject({ canDecide: false, preview: { details: { ownerId: noApproval } } });
+    const approveUrl = settings + '/' + operationId + '/approve';
+    expect((await reportApp.inject({ method: 'POST', url: approveUrl, headers: webHeaders(noApprovalAuth),
+      payload: { expectedVersion: approval.json().expectedVersion } })).statusCode).toBe(403);
+    expect((await browserDelete(ownReport)).statusCode).toBe(200);
+  });
+
+  it('retains a saved report when its content or owner changes or the PAT is revoked before the effect', async () => {
+    for (const change of ['report content', 'report owner', 'connection revocation']) {
+      const tokenId = await issueToken();
+      const reportId = await createReport();
+      const { operationId } = (await proposeReport(reportId, tokenId, randomUUID())).json();
+      const details = (await reportPreview(operationId)).json();
+      expect(details.canDecide).toBe(true);
+      let reachedDispatch = false;
+      duringReportDispatch = async () => {
+        reachedDispatch = true;
+        if (change === 'report content') {
+          await database.pool.query('UPDATE saved_reports SET config=$2 WHERE id=$1', [reportId, { changed: true }]);
+        } else if (change === 'report owner') {
+          await database.pool.query('UPDATE saved_reports SET created_by=$2 WHERE id=$1', [reportId, sameOrgOwner]);
+        } else {
+          const revoked = await reportApp.inject({ method: 'POST', url: api + '/settings/mcp/tokens/' + tokenId + '/revoke',
+            headers: { authorization: actorAuth } });
+          expect(revoked.statusCode, revoked.body).toBe(200);
+        }
+      };
+      try {
+        expect((await approveReport(operationId, details.expectedVersion)).json()).toMatchObject({ status: 'denied',
+          reason: change === 'connection revocation' ? 'authorization_changed' : 'resource_changed' });
+      } finally {
+        duringReportDispatch = undefined;
+      }
+      expect(reachedDispatch).toBe(true);
+      expect((await database.pool.query('SELECT id FROM saved_reports WHERE id=$1', [reportId])).rowCount).toBe(1);
+    }
+  });
+
+  it('denies a pending report deletion when the Inbox expansion is disabled', async () => {
+    const tokenId = await issueToken();
+    const reportId = await createReport();
+    const proposal = await proposeReport(reportId, tokenId, randomUUID());
+    expect(proposal.statusCode, proposal.body).toBe(202);
+    const { operationId } = proposal.json();
+    const details = (await reportPreview(operationId)).json();
+    expect(details.canDecide).toBe(true);
+    vi.stubEnv('MCP_PAT_INBOX_ENABLED', 'false');
+    try {
+      expect((await approveReport(operationId, details.expectedVersion)).json()).toMatchObject({
+        status: 'denied', reason: 'authorization_changed',
+      });
+      expect((await database.pool.query('SELECT id FROM saved_reports WHERE id=$1', [reportId])).rowCount).toBe(1);
+    } finally {
+      vi.stubEnv('MCP_PAT_INBOX_ENABLED', 'true');
+    }
+  });
+
+  it('requires a same-nick Zalo friend UID and confirms a PAT contact card through the CRM route', async () => {
+    const otherNick = randomUUID(), otherConversation = randomUUID(), contact = randomUUID(), friend = randomUUID();
+    const ownUid = '500010001', otherUid = '500010002';
+    const tokenId = await issueToken('inbox_send_card', [accountId]);
+    await database.pool.query('INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ($1,$2,$3)', [otherNick, orgId, actorId]);
+    await database.pool.query(`INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id,"threadType")
+      VALUES ($1,$2,$3,'500010003','user')`, [otherConversation, orgId, otherNick]);
+    await database.pool.query('INSERT INTO contacts(id,org_id,updated_at) VALUES ($1,$2,now())', [contact, orgId]);
+    await database.pool.query(`INSERT INTO friends(id,org_id,contact_id,zalo_account_id,zalo_uid_in_nick,zalo_display_name,relationship_kind,updated_at)
+      VALUES ($1,$3,$4,$5,$7,'Same nick friend','friend',now()),($2,$3,$4,$6,$8,'Other nick friend','friend',now())`,
+    [friend, randomUUID(), orgId, contact, accountId, otherNick, ownUid, otherUid]);
+    sendCard.mockReset().mockImplementation(async (_nick, _thread, _type, _uid, assertCurrent) => {
+      await assertCurrent();
+      return { msgId: 'fixture-card-message' };
+    });
+    const propose = (id: string, contactId: string, key = randomUUID()) => {
+      const url = api + '/conversations/' + id + '/card';
+      return reportApp.inject({ method: 'POST', url, payload: { contactId },
+        headers: { ...signedCredential('POST', url, 'send_contact_card', tokenId), 'idempotency-key': key } });
+    };
+    expect((await propose(conversationId, friend)).statusCode).toBe(400);
+    expect((await propose(conversationId, contact)).statusCode).toBe(400);
+    expect((await propose(conversationId, otherUid)).statusCode).toBe(403);
+    expect((await propose(otherConversation, otherUid)).statusCode).toBe(403);
+    const key = randomUUID();
+    const staged = await propose(conversationId, ownUid, key);
+    expect(staged.statusCode, staged.body).toBe(202);
+    const { operationId } = staged.json();
+    expect((await propose(conversationId, ownUid, key)).json().operationId).toBe(operationId);
+    expect(sendCard).not.toHaveBeenCalled();
+    const approval = (await reportPreview(operationId)).json();
+    expect(approval).toMatchObject({ canDecide: true, preview: { effect: 'send_contact_card', details: { sharedContact: 'Same nick friend' } } });
+    expect((await approveReport(operationId, approval.expectedVersion)).json()).toMatchObject({ status: 'success' });
+    expect((await approveReport(operationId, approval.expectedVersion)).json()).toMatchObject({ status: 'success' });
+    expect(sendCard).toHaveBeenCalledExactlyOnceWith(accountId, 'remote-group', 1, ownUid, expect.any(Function));
+  });
 
   it('keeps intent separate from authority, binds repeat requests, and claims an effect once across concurrent approvals', async () => {
     sdk.mockReset();
@@ -321,6 +570,34 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' || process.env.MCP_OAUTH_E2E 
     await database.pool.query("UPDATE friends SET relationship_kind='stranger',removed_at=now() WHERE id=$1", [friend]);
     expect((await approve(cardId, cardPreview.expectedVersion)).json()).toMatchObject({ status: 'denied', reason: 'resource_changed' });
     expect(sdk).toHaveBeenCalledTimes(1);
+  });
+
+  it('stages a PAT handoff only from the selected nick even when the actor owns both nicks', async () => {
+    sdk.mockReset();
+    const excludedNick = randomUUID(), recipientNick = randomUUID(), contact = randomUUID(), recipient = randomUUID();
+    await database.pool.query(`INSERT INTO users (id,org_id,password_hash,full_name,role,password_changed_at,updated_at)
+      VALUES ($1,$2,'fixture','Scoped teammate','member',now(),now())`, [recipient, orgId]);
+    await database.pool.query(`INSERT INTO zalo_accounts(id,org_id,owner_user_id,zalo_uid,phone,display_name)
+      VALUES ($1,$2,$3,'19002',NULL,'Other sender nick'), ($4,$2,$5,'19003','0987612345','Scoped teammate nick')`,
+      [excludedNick, orgId, actorId, recipientNick, recipient]);
+    await database.pool.query('INSERT INTO contacts(id,org_id,phone_normalized,updated_at) VALUES ($1,$2,$3,now())',
+      [contact, orgId, '84987612345']);
+    for (const sender of [accountId, excludedNick]) {
+      await database.pool.query(`INSERT INTO friends(id,org_id,contact_id,zalo_account_id,zalo_uid_in_nick,zalo_display_name,relationship_kind,updated_at)
+        VALUES ($1,$2,$3,$4,'19003','Scoped teammate','friend',now())`, [randomUUID(), orgId, contact, sender]);
+    }
+    const tokenId = await issueToken('inbox-handoff', [accountId]);
+    const url = api + '/chat/send-handoff';
+    const stageHandoff = (senderZaloAccountId: string) => reportApp.inject({ method: 'POST', url,
+      payload: { senderZaloAccountId, targetUserId: recipient, content: 'Isolated fixture handoff' },
+      headers: { ...signedCredential('POST', url, 'send_crm_handoff_notice', tokenId), 'idempotency-key': randomUUID() },
+    });
+    expect((await stageHandoff(excludedNick)).statusCode).toBe(403);
+    const allowed = await stageHandoff(accountId);
+    expect(allowed.statusCode, allowed.body).toBe(202);
+    const staged = (await reportPreview(allowed.json().operationId)).json();
+    expect(staged).toMatchObject({ preview: { effect: 'send_handoff', text: 'Isolated fixture handoff' } });
+    expect(sdk).not.toHaveBeenCalled();
   });
 
   it('allows an independently granted CRM actor to approve a workflow with both actors scoped to the nick', async () => {

@@ -27,6 +27,7 @@ export interface ResolveConvArgs {
   externalThreadId: string;       // UID per-nick (zaloUidInNick)
   contactId: string | null;
   globalId?: string | null;       // Zalo globalId nếu caller có (ưu tiên — chắc nhất)
+  activeFriendsOnly?: boolean;
 }
 
 /**
@@ -35,6 +36,10 @@ export interface ResolveConvArgs {
  */
 export async function findExistingUserConversation(args: ResolveConvArgs): Promise<string | null> {
   const { nickId, externalThreadId, contactId } = args;
+  const activeFriendWhere = args.activeFriendsOnly ? {
+    orgId: args.orgId, removedAt: null,
+    zaloAccount: { orgId: args.orgId, archivedAt: null, privacyMode: 'sub' },
+  } : {};
 
   // 1. Khớp đúng UID này trên nick.
   const byThread = await prisma.conversation.findFirst({
@@ -52,14 +57,14 @@ export async function findExistingUserConversation(args: ResolveConvArgs): Promi
   let globalId = (args.globalId ?? '').trim();
   if (!globalId) {
     const thisFriend = await prisma.friend.findFirst({
-      where: { zaloAccountId: nickId, zaloUidInNick: externalThreadId },
+      where: { zaloAccountId: nickId, zaloUidInNick: externalThreadId, ...activeFriendWhere },
       select: { zaloGlobalId: true },
     });
     globalId = (thisFriend?.zaloGlobalId ?? '').trim();
   }
   if (globalId) {
     const siblingFriends = await prisma.friend.findMany({
-      where: { zaloAccountId: nickId, zaloGlobalId: globalId, zaloUidInNick: { not: externalThreadId } },
+      where: { zaloAccountId: nickId, zaloGlobalId: globalId, zaloUidInNick: { not: externalThreadId }, ...activeFriendWhere },
       select: { zaloUidInNick: true },
     });
     const uids = siblingFriends.map((f) => f.zaloUidInNick).filter((u): u is string => !!u);

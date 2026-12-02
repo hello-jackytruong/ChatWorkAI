@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { id, page, segment, tool, type CrmClient } from './client.ts';
+import { CrmAuthorizationDenied, id, page, segment, tool, type CrmClient } from './client.ts';
 
 const nick = { accountId: id };
 const zaloUid = z.string().regex(/^\d{1,30}$/).describe('Zalo UID under this specific nick');
@@ -65,21 +65,30 @@ export function registerZaloOperationsTools(server: McpServer, crm: CrmClient) {
   }, ({ accountIds, action }) => crm('/zalo-accounts/bulk-action', { method: 'POST', body: { ids: [...new Set(accountIds)], action } }), false, true, scope);
   const syncPath = (accountId: string) => account(accountId) + '/sync-operations';
   const syncTarget = z.enum(['contacts', 'history']);
-  tool(server, 'sync_zalo_nicks', 'Queue a contacts or history import for each selected nick. Poll its operation ID for the outcome. Reuse the same idempotency key for the same intent and look up the latest status after a timeout.', {
-    accountIds: z.array(id).min(1).max(10), target: syncTarget, confirm,
+  const syncDescription = crm.preflight
+    ? 'Queue a contacts import for each selected nick. History import is available in ZaloCRM under Settings > Zalo accounts.'
+    : 'Queue a contacts or history import for each selected nick.';
+  tool(server, 'sync_zalo_nicks', syncDescription + ' Poll its operation ID for the outcome. Reuse the same idempotency key for the same intent and look up the latest status after a timeout.', {
+    accountIds: z.array(id).min(1).max(10), target: crm.preflight ? z.literal('contacts') : syncTarget, confirm,
     idempotencyKey: z.string().regex(/^[\w.:-]{1,128}$/),
-  }, async ({ accountIds, target, confirm, idempotencyKey }) => ({
-    results: await Promise.all([...new Set(accountIds)].map(async accountId => {
-      try {
-        const { operation, requestStatus } = await crm(syncPath(accountId), { method: 'POST', body: { target, confirm, idempotencyKey } });
-        if (!operation?.operationId) return { accountId, requestStatus: 'unconfirmed' };
-        return { accountId, requestStatus: requestStatus ?? 'accepted', operation };
-      } catch (err) {
-        const error = err instanceof Error ? err.message : 'Sync request could not be confirmed.';
-        return { accountId, requestStatus: /^CRM returned HTTP 4\d\d/.test(error) ? 'rejected' : 'unconfirmed', error };
-      }
-    })),
-  }), false, true);
+  }, async ({ accountIds, target, confirm, idempotencyKey }) => {
+    const accounts = [...new Set(accountIds)];
+    const preflight = crm.preflight;
+    if (preflight) await Promise.all(accounts.map(accountId => preflight(syncPath(accountId), { method: 'POST' })));
+    return {
+      results: await Promise.all(accounts.map(async accountId => {
+        try {
+          const { operation, requestStatus } = await crm(syncPath(accountId), { method: 'POST', body: { target, confirm, idempotencyKey } });
+          if (!operation?.operationId) return { accountId, requestStatus: 'unconfirmed' };
+          return { accountId, requestStatus: requestStatus ?? 'accepted', operation };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : 'Sync request could not be confirmed.';
+          const rejected = err instanceof CrmAuthorizationDenied || /^CRM returned HTTP 4\d\d/.test(error);
+          return { accountId, requestStatus: rejected ? 'rejected' : 'unconfirmed', error };
+        }
+      })),
+    };
+  }, false, true);
   tool(server, 'get_zalo_sync_operation', 'Read a contacts or history sync operation by ID, or the latest record for this nick. Specify a target to filter the latest record.', {
     ...nick, operationId: id.optional(), target: syncTarget.optional(),
   }, ({ accountId, operationId, target }) => operationId

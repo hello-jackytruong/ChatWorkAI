@@ -20,6 +20,7 @@ import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { zaloPool } from './zalo-pool.js';
 import { logActivity } from '../activity/activity-logger.js';
+import { patCrmNickWhere } from '../contacts/pat-crm-scope.js';
 import { getZaloScope, requireAccountManagement, requireAccountVisible } from './zalo-scope.js';
 
 type LabelDataFromSdk = {
@@ -364,7 +365,7 @@ export async function syncLabelsForAccount(
     where: isDelta
       ? { zaloAccountId: accountId, zaloUidInNick: { in: opts!.affectedUidsOnly! } }
       : { zaloAccountId: accountId },
-    select: { id: true, zaloUidInNick: true, contactId: true, zaloLabels: true, crmTagsPerNick: true },
+    select: { id: true, zaloUidInNick: true, contactId: true, zaloLabels: true },
   });
   let friendsUpdated = 0;
   for (const f of friendsFull) {
@@ -375,32 +376,25 @@ export async function syncLabelsForAccount(
     const addedLabels = [...newNames].filter(n => !oldNames.has(n));
     const removedLabels = [...oldNames].filter(n => !newNames.has(n));
 
-    // Mirror sang crmTagsPerNick: strip all "🔵 ..." cũ + add "🔵 {name}" cho TẤT CẢ
-    // labels hiện tại. Phải mirror toàn bộ (không chỉ addedLabels) để handle case
-    // legacy data: friend đã có zaloLabels nhưng crmTagsPerNick chưa mirror — sync
-    // chạy lại thấy addedLabels=[] (không có label mới) → không add mirror → bug.
-    //
-    // Lưu ý: emoji 🔵 (U+1F535) là surrogate pair — JS string length = 2 code units,
-    // cộng dấu cách = 3 ký tự. PHẢI dùng prefix constant để strip; slice(2) sẽ để lại
-    // dấu cách → labelName = " 1688" → never matches newNames → strip toàn bộ mirror tag.
-    const MIRROR_PREFIX = '🔵 ';
-    const oldCrmTags = Array.isArray(f.crmTagsPerNick) ? (f.crmTagsPerNick as string[]) : [];
-    // Giữ lại các tag user-CRM (không phải Zalo-mirror), strip toàn bộ mirror cũ
-    const newCrmTags = oldCrmTags.filter(t => !t.startsWith(MIRROR_PREFIX));
-    // Add mirror cho TẤT CẢ Zalo labels hiện tại (không chỉ added)
-    for (const labelName of newNames) {
-      const mirroredTag = `🔵 ${labelName}`;
-      if (!newCrmTags.includes(mirroredTag)) newCrmTags.push(mirroredTag);
-    }
-
-    await prisma.friend.update({
-      where: { id: f.id },
-      data: {
-        zaloLabels: newLabels,
-        zaloLabelsSyncedAt: new Date(),
-        crmTagsPerNick: newCrmTags,
-      },
-    });
+    // Rebuild all mirror entries, including missing entries for already-synced labels.
+    // Keep manual assignments from the current row, including ones committed during sync.
+    const mirrorPrefix = '🔵 ';
+    const mirroredTags = [...newNames].map(name => mirrorPrefix + name);
+    const updated = await prisma.$executeRaw`
+      UPDATE friends AS f
+      SET zalo_labels = ${JSON.stringify(newLabels)}::jsonb,
+          zalo_labels_synced_at = NOW(),
+          crm_tags_per_nick = COALESCE((
+            SELECT jsonb_agg(entry.value ORDER BY entry.position)
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(f.crm_tags_per_nick) = 'array' THEN f.crm_tags_per_nick ELSE '[]'::jsonb END
+            ) WITH ORDINALITY AS entry(value, position)
+            WHERE jsonb_typeof(entry.value) <> 'string' OR NOT starts_with(entry.value #>> '{}', ${mirrorPrefix})
+          ), '[]'::jsonb) || ${JSON.stringify(mirroredTags)}::jsonb,
+          updated_at = NOW()
+      WHERE f.id = ${f.id} AND f.org_id = ${orgId} AND f.zalo_account_id = ${accountId}
+    `;
+    if (updated === 0) continue;
     friendsUpdated++;
 
     // 2026-06-06 (Anh chốt) — emit 'friend:updated' patch.zaloLabels để sync realtime tag Zalo Real
@@ -555,14 +549,19 @@ export async function zaloLabelsRoutes(app: FastifyInstance): Promise<void> {
       const user = request.user!;
       if (!(await requireAccountVisible(request, reply, request.params.id))) return reply;
       const account = await prisma.zaloAccount.findFirst({
-        where: { id: request.params.id, orgId: user.orgId },
+        where: { id: request.params.id, orgId: user.orgId, AND: patCrmNickWhere(request) },
         select: { id: true, displayName: true, avatarUrl: true, status: true },
       });
       if (!account) return reply.status(404).send({ error: 'Zalo account not found' });
 
       const threadId = request.query.threadId || '';
+      if (request.mcpPatNickScope && threadId && !await prisma.conversation.findFirst({
+        where: { orgId: user.orgId, zaloAccountId: account.id, externalThreadId: threadId,
+          deletedAt: null, isVirtual: false, zaloAccount: patCrmNickWhere(request) },
+        select: { id: true },
+      })) return reply.code(404).send({ error: 'Thread not found' });
       const labels = await prisma.zaloLabel.findMany({
-        where: { zaloAccountId: account.id },
+        where: { orgId: user.orgId, zaloAccountId: account.id, zaloAccount: patCrmNickWhere(request) },
         orderBy: { offset: 'asc' },
       });
       return {
@@ -597,7 +596,7 @@ export async function zaloLabelsRoutes(app: FastifyInstance): Promise<void> {
       // để trưởng phòng thấy labels của nick cấp dưới (cascade dept tree).
       const scope = await getZaloScope(user.id, user.orgId, user.role);
       const accounts = await prisma.zaloAccount.findMany({
-        where: {
+        where: patCrmNickWhere(request) ?? {
           orgId: user.orgId,
           ...(scope.isOrgAdmin ? {} : { id: { in: scope.accessibleIds } }),
         },

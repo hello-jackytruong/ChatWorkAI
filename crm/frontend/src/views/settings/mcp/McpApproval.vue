@@ -15,7 +15,14 @@
       <span class="mcp-badge" :data-state="status" role="status">{{ statusLabels[status] || 'Chưa xác định' }}</span>
     </div>
     <dl class="mcp-metadata">
-      <div v-if="preview?.recipient"><dt>Đối tượng nhận</dt><dd>{{ preview.recipient }}</dd></div>
+      <div v-if="preview?.recipient"><dt>{{ recipientLabel }}</dt><dd>{{ preview.recipient }}</dd></div>
+      <div v-if="deletingReport && (details?.owner || details?.ownerId)"><dt>Chủ báo cáo</dt><dd>{{ details.owner || details.ownerId }}</dd></div>
+      <div v-if="deletingReport && details?.version"><dt>Phiên bản báo cáo</dt><dd><code>{{ details.version }}</code></dd></div>
+      <div v-if="details?.revision !== undefined">
+        <dt>Phiên bản cấu hình</dt><dd>{{ details.revision }}<template v-if="details.nextRevision !== undefined"> → {{ details.nextRevision }}</template></dd>
+      </div>
+      <div v-if="details?.mode"><dt>Chế độ trực</dt><dd>{{ botModes[details.mode] || details.mode }}</dd></div>
+      <div v-if="details?.accountIds?.length"><dt>ID các nick bị ảnh hưởng</dt><dd>{{ details.accountIds.join(', ') }}</dd></div>
       <div v-if="details?.recipientNick"><dt>Nick người nhận</dt><dd>{{ details.recipientNick }}</dd></div>
       <div v-if="details?.sender || details?.accountId"><dt>Tài khoản gửi</dt><dd>{{ details.sender || details.accountId }}</dd></div>
       <div v-if="details?.sharedContact"><dt>Liên hệ được chia sẻ</dt><dd>{{ details.sharedContact }}</dd></div>
@@ -36,6 +43,13 @@
       <h4>Tin nhắn được trả lời</h4>
       <p>{{ details.replyText || details.replyMessageId }}</p>
     </div>
+    <details v-if="details?.changedFields?.length || details?.tools?.length" class="mcp-advanced">
+      <summary>Cấu hình và công cụ trong bản xuất bản</summary>
+      <p v-if="details?.changedFields?.length">Trường đã đổi · {{ details.changedFields.join(', ') }}</p>
+      <ul v-if="details?.tools?.length" class="mcp-item-results">
+        <li v-for="tool in details.tools" :key="tool"><code>{{ tool }}</code></li>
+      </ul>
+    </details>
     <details v-if="details?.assetIds?.length" class="mcp-advanced">
       <summary>ID tệp sẽ bị xóa</summary>
       <ul class="mcp-item-results"><li v-for="assetId in details.assetIds" :key="assetId"><code>{{ assetId }}</code></li></ul>
@@ -77,8 +91,10 @@ const statusLabels: Record<McpApproval['status'], string> = {
 const effectLabels: Record<string, string> = {
   send_message: 'Gửi tin nhắn Zalo', send_sticker: 'Gửi nhãn dán Zalo', send_link: 'Gửi liên kết qua Zalo',
   send_attachment: 'Gửi tệp qua Zalo', send_contact_card: 'Chia sẻ danh thiếp Zalo', send_handoff: 'Gửi lời giới thiệu qua Zalo',
-  empty_media_trash: 'Xóa vĩnh viễn tệp trong thùng rác',
+  empty_media_trash: 'Xóa vĩnh viễn tệp trong thùng rác', delete_saved_report: 'Xóa báo cáo đã lưu',
+  publish_chatbot_assistant: 'Xuất bản Trợ lý AI', enable_chatbot_bot: 'Bật bot trực', disable_chatbot_bot: 'Tắt bot trực',
 };
+const botModes: Record<string, string> = { human: 'Nhân viên', draft: 'Gợi ý', auto: 'Tự động' };
 const heading = ref<HTMLElement>();
 const now = ref(Date.now());
 const deadline = computed(() => Date.parse(approval.value?.expiresAt ?? ''));
@@ -92,6 +108,13 @@ const effect = computed(() => {
   return (name && (effectLabels[name] || name)) || 'Thao tác MCP';
 });
 const details = computed(() => preview.value?.details);
+const deletingReport = computed(() => preview.value?.effect === 'delete_saved_report');
+const recipientLabel = computed(() => {
+  if (deletingReport.value) return 'Báo cáo đã lưu';
+  if (preview.value?.effect === 'publish_chatbot_assistant') return 'Trợ lý';
+  if (preview.value?.effect === 'enable_chatbot_bot' || preview.value?.effect === 'disable_chatbot_bot') return 'Bot trực';
+  return 'Đối tượng nhận';
+});
 const canDecide = computed(() => status.value === 'approval_required' && Number.isFinite(deadline.value)
   && approval.value?.canDecide && approval.value.expectedVersion && approval.value.preview);
 const busy = ref<'approve' | 'reject' | ''>('');

@@ -1594,6 +1594,8 @@ model McpAccessToken {
   toolGroups     String[]  @map("tool_groups")
   tools          String[]
   operations     String[]
+  operationGrants String[] @default([]) @map("operation_grants")
+  issuerScopeHash String? @map("issuer_scope_hash")
   zaloAccountIds String[]  @map("zalo_account_ids")
   principalType  String    @map("principal_type")
   principalVersion Int     @map("principal_version")
