@@ -101,4 +101,92 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
       (await db.pool.query("SELECT text FROM chatbot_drafts WHERE conversation_id='slow'")).rows,
     ).toEqual([{ text: 'Reply' }]);
   });
+
+  it('shows group typing only while composing an eligible automatic reply', async () => {
+    const { withTenant } = await import('../src/shared/tenant/tenant-context.js');
+    const { zaloPool } = await import('../src/modules/zalo/zalo-pool.js');
+    const { dispatchNext } = await import('../src/modules/chatbot/delivery.js');
+    const calls: string[] = [];
+    let verdict: 'reply' | 'silent' = 'reply';
+    const typingFinished = Promise.withResolvers<void>();
+    const sdk = {
+      sendTypingEvent: vi.fn(async () => {
+        calls.push('typing');
+        await typingFinished.promise;
+        calls.push('typing finished');
+      }),
+    };
+    const adapter = {
+      session: () => sdk,
+      allowed: async () => true,
+      sent: () => {},
+      send: async () => {
+        calls.push('sent');
+        return '9301';
+      },
+    };
+    const session = vi.spyOn(zaloPool, 'getApi').mockReturnValue(sdk as unknown as ReturnType<typeof zaloPool.getApi>);
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      const judge = request.messages[0].content.includes('Decide whether the group');
+      calls.push(judge ? 'judge' : 'answer');
+      const response = judge
+        ? { verdict, confidence: 0.9 }
+        : { decision: 'reply', text: 'Chào bạn!' };
+      return Response.json({
+        model: 'gpt-4.1',
+        choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }],
+      });
+    });
+    vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'true');
+    vi.stubEnv('REDIS_URL', '');
+    try {
+      await db.pool.query(`
+        INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+        VALUES('typing-revision','org','assistant',1,'{"provider":"openai","model":"gpt-4.1","reasoning":"default","skillRevisionIds":[],"toolAllowlist":[],"documentIds":[],"mcpToolIds":[]}', 'sale');
+        UPDATE chatbot_assistants SET published_revision_id='typing-revision' WHERE id='assistant';
+        UPDATE chatbot_bots SET mode='auto',config='{"audience":"all","replyWhen":"auto","typing":true}' WHERE id='bot';
+        INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES
+          ('typing-key','org','ai_openai_api_key','fixture',now()),('typing-url','org','ai_openai_base_url','http://127.0.0.1:1',now());
+      `);
+      await seed('typing-group', 1);
+      await db.pool.query(`UPDATE conversations SET "threadType"='group' WHERE id='typing-group'`);
+      const process = withTenant('org', () => worker.processNext('org', 'nick'));
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await db.pool.query("SELECT decision FROM chatbot_runs WHERE thread_id='typing-group'");
+          expect(rows[0]?.decision).toBe('reply');
+        });
+        expect(calls).toEqual(['judge', 'typing', 'answer']);
+        expect(sdk.sendTypingEvent).toHaveBeenCalledWith('typing-group', 1);
+        expect(await withTenant('org', () => dispatchNext('org', 'nick', adapter, async () => true))).toBe(false);
+      } finally {
+        typingFinished.resolve();
+        await process;
+      }
+      expect(await withTenant('org', () => dispatchNext('org', 'nick', adapter, async () => true))).toBe(true);
+      expect(calls).toEqual(['judge', 'typing', 'answer', 'typing finished', 'sent']);
+
+      const cases = [
+        { id: 'typing-judge-silent', mode: 'auto', typing: true, verdict: 'silent', expected: ['judge'] },
+        { id: 'typing-off', mode: 'auto', typing: false, verdict: 'reply', expected: ['judge', 'answer'] },
+        { id: 'typing-draft', mode: 'draft', typing: true, verdict: 'reply', expected: ['judge', 'answer'] },
+        { id: 'typing-human', mode: 'human', typing: true, verdict: 'reply', expected: [] },
+      ] as const;
+      for (const test of cases) {
+        calls.length = 0;
+        verdict = test.verdict;
+        const config = JSON.stringify({ audience: 'all', replyWhen: 'auto', typing: test.typing });
+        await db.pool.query("UPDATE chatbot_bots SET mode=$1,config=$2 WHERE id='bot'", [test.mode, config]);
+        await seed(test.id, 1);
+        await db.pool.query(`UPDATE conversations SET "threadType"='group' WHERE id=$1`, [test.id]);
+        await withTenant('org', () => worker.processNext('org', 'nick'));
+        expect(calls, test.id).toEqual(test.expected);
+      }
+    } finally {
+      provider.mockRestore();
+      session.mockRestore();
+      vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'false');
+    }
+  });
 });

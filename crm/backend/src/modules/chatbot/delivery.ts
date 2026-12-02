@@ -33,7 +33,6 @@ export type Transport = {
   allowed: (account: string) => Promise<boolean>;
   sent: (account: string) => void;
   send: (session: object, text: string, external: string, group: boolean) => Promise<string | null>;
-  typing?: (session: object, external: string) => Promise<unknown>;
 };
 const transport: Transport = {
   session: (account) => zaloPool.getApi(account),
@@ -51,10 +50,6 @@ const transport: Transport = {
     };
     const result = await api.sendMessage({ msg: text }, external, group ? 1 : 0);
     return result?.message?.msgId ? String(result.message.msgId) : null;
-  },
-  typing: async (session, external) => {
-    const api = session as { sendTypingEvent?: (id: string, type: number) => Promise<unknown> };
-    await api.sendTypingEvent?.(external, 1);
   },
 };
 export async function dispatchNext(
@@ -150,7 +145,6 @@ export async function dispatchNext(
       attempt,
       ctx,
       name: bot.name,
-      typing: bot.config.typing && (thread?.override ?? bot.mode) === 'auto',
     };
   });
   if (!job) return false;
@@ -175,7 +169,6 @@ export async function dispatchNext(
     return false;
   }
   try {
-    if (job.typing && ctx.group) void adapter.typing?.(session, ctx.external).catch(() => {});
     remote = await adapter.send(session, d.text, ctx.external, ctx.group);
   } catch {
     /* SDK may have accepted the request. Reconciliation owns this attempt. */

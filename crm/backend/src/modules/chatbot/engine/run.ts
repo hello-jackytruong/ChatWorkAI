@@ -286,6 +286,10 @@ export async function runAssistant(i: RunInput) {
       }
       if (!admitted) return await done('silent', 'judge_silent');
     }
+    if (i.kind === 'customer' && i.onCompose) {
+      await permitted();
+      i.onCompose();
+    }
     const docs = await knowledge(i);
     const desiredTools = cfg.provider !== 'openai' ? [] : assistant.mcpToolIds != null
       ? [...assistant.toolAllowlist, ...assistant.mcpToolIds]

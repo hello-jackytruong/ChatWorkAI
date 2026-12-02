@@ -29,6 +29,7 @@ export interface RunInput {
   batchId?: string;
   mode?: 'human' | 'draft' | 'auto';
   recheck?: () => Promise<boolean>;
+  onCompose?: () => void;
   sessionId?: string;
   originId?: string;
   originalThreadId?: string;

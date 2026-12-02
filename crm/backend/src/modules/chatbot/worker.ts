@@ -26,6 +26,40 @@ type Event = {
     quoteOwner: string | null;
   };
 };
+
+function groupTyping(account: string, external: string, recheck: () => Promise<boolean>) {
+  const session = zaloPool.getApi(account);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | undefined;
+  let stopped = false;
+
+  function pulse() {
+    if (stopped || !sendsOn() || !session?.sendTypingEvent || zaloPool.getApi(account) !== session) return;
+    inFlight = (async () => {
+      try {
+        await session.sendTypingEvent(external, 1);
+      } catch {
+        return;
+      }
+      if (stopped) return;
+      timer = setTimeout(async () => {
+        if (await recheck().catch(() => false)) pulse();
+      }, 4000);
+      timer.unref();
+    })();
+  }
+
+  return {
+    start: pulse,
+    async stop() {
+      stopped = true;
+      clearTimeout(timer);
+      // A late typing event would otherwise overtake the reply queued by this turn.
+      await inFlight;
+    },
+  };
+}
+
 async function claimBatch(org: string, account: string) {
   return transaction(org, async (tx) => {
     const [row] = await tx.$queryRaw<
@@ -151,6 +185,9 @@ export async function processNext(org: string, account: string, generate = runAs
     );
   };
   const available = await recheck();
+  const typing = available && ctx.group && mode === 'auto' && bot.config.typing && sendsOn()
+    ? groupTyping(account, ctx.external, recheck)
+    : undefined;
   const result = await generate({
     orgId: org,
     principalId: bot.principalId,
@@ -177,7 +214,8 @@ export async function processNext(org: string, account: string, generate = runAs
         : undefined,
     batchId: job.batchId,
     recheck,
-  });
+    onCompose: typing?.start,
+  }).finally(() => typing?.stop());
   await transaction(org, async (tx) => {
     const current = await readThread(tx, org, thread.conversationId, true);
     if (current?.claim !== claim || current.epoch !== thread.epoch) return;
