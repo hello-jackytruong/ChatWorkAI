@@ -91,12 +91,13 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 
 ### Mỗi lần merge hoặc push vào crm
 
-Workflow chạy song song hai job:
+PR vào `crm` chạy song song năm nhóm kiểm thử và `build_smoke`. Các nhóm kiểm tra backend, chatbot, MCP workspace và phân quyền, browser E2E, frontend và MCP. Docker smoke test chạy cài mới và các cấu hình MCP trên PostgreSQL/Redis biệt lập. Với PR nội bộ, CI có thể đẩy image đã smoke-test sang GHCR với tag `pr-<run-id>-<attempt>`. GitHub ký xác nhận nguồn gốc của digest sau khi toàn bộ các nhóm kiểm thử và smoke test đạt.
 
-- `tests` kiểm tra backend dành cho cấu hình và MCP, chạy toàn bộ test frontend và MCP, kiểm tra kiểu dữ liệu MCP và chạy ShellCheck. Bộ test backend tổng hiện còn các ca phụ thuộc module Enterprise hoặc mock cũ và cần được xử lý trước khi dùng làm điều kiện deploy.
-- `build_smoke` build production image và thử cài mới trên PostgreSQL/Redis riêng. Khi push vào `crm`, job đẩy image đã thử sang GHCR.
+Khi merge một PR nội bộ, workflow có thể dùng lại image nếu cây Git mà GitHub Actions đã kiểm tra **giống hệt cây Git của commit vừa push vào `crm`**. Workflow xác minh digest và chữ ký của nguồn đã qua CI, rồi giữ image bằng tag `sha-<commit>` cho lần phát hành và rollback. SHA commit kiểm tra trên PR có thể khác SHA commit sau merge. Nếu `crm` thay đổi khiến hai cây Git lệch nhau, workflow xác minh thay đổi, hoặc thiếu kết quả CI, image hay chữ ký hợp lệ, CI chạy đầy đủ kiểm thử và build lại từ commit đích. Push trực tiếp cũng đi qua bộ kiểm tra đầy đủ.
 
-Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_smoke` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
+Đặt biến repository `CRM_REUSE_PR_IMAGE=false` để tắt xuất image cho PR và dùng pipeline kiểm thử, build đầy đủ cho mỗi push. Khi dọn image ứng viên trên GHCR, giữ các digest mà tag `sha-*` hoặc các release cần rollback đang tham chiếu.
+
+Job `deploy` chuyển thông tin release qua SSH và kéo image đã xác minh theo digest. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
 
 Trước khi migrate, pipeline tạo và kiểm tra backup PostgreSQL. Sau khi bật bản mới, nó xác minh HTTPS, UI và health của đúng release, cùng OAuth discovery và yêu cầu xác thực nếu MCP bật. Nếu activation thất bại, pipeline thử khôi phục image và env trước. Migration đã áp dụng cần tương thích với bản trước để app có thể chạy lại trên schema mới. Thay đổi domain, cổng hoặc thông tin DB yêu cầu cutover riêng. Lần đầu deploy và các lần cập nhật sau dùng cùng workflow.
 

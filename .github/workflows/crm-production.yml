@@ -14,9 +14,72 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/crm' && vars.CRM_REUSE_PR_IMAGE != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      packages: write
+      pull-requests: read
+    outputs:
+      image: ${{ steps.candidate.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: registry
+        uses: docker/login-action@v4
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: candidate
+        name: Verify and retain the PR image for this release
+        if: steps.registry.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          source_dir=.
+          if [[ -f crm/docker/compose.production.yml ]]; then source_dir=crm; fi
+          if image="$(timeout 60s bash "$source_dir/scripts/deployment/resolve-ci-image.sh" "$BEFORE_SHA")"; then
+            echo "image=$image" >> "$GITHUB_OUTPUT"
+            echo "Reusing verified PR image \`$image\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verified PR image for this push. Running the full checks and build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   tests:
+    if: ${{ !cancelled() && (needs.resolve.result != 'success' || needs.resolve.outputs.image == '') }}
+    needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: backend
+            backend: true
+            frontend: false
+          - suite: chatbot
+            backend: true
+            frontend: false
+          - suite: workspace-and-authorization
+            backend: true
+            frontend: true
+          - suite: browser
+            backend: true
+            frontend: true
+          - suite: frontend-and-mcp
+            backend: false
+            frontend: true
+    env:
+      DATABASE_URL: postgresql://test:test@localhost:5432/test
+      MCP_OAUTH_E2E: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,6 +87,7 @@ jobs:
       - id: source
         name: Locate CRM source
         run: |
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
           if [[ -f crm/docker/compose.production.yml ]]; then
             echo "path=crm" >> "$GITHUB_OUTPUT"
           else
@@ -32,41 +96,89 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Run CRM, frontend and MCP tests
+          cache: npm
+          cache-dependency-path: |
+            ${{ steps.source.outputs.path }}/mcp/package-lock.json
+            ${{ matrix.backend && format('{0}/backend/package-lock.json', steps.source.outputs.path) || '' }}
+            ${{ matrix.frontend && format('{0}/frontend/package-lock.json', steps.source.outputs.path) || '' }}
+      - name: Prepare PostgreSQL and Redis fixtures
+        if: matrix.backend
         working-directory: ${{ steps.source.outputs.path }}
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:5432/test
-          MCP_OAUTH_E2E: "1"
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq redis-server shellcheck postgresql
-          npm --prefix backend ci
-          (cd backend && npm exec -- prisma generate)
-          npm --prefix frontend ci --legacy-peer-deps
+          sudo apt-get install -y -qq redis-server postgresql
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: Install npm dependencies
+        env:
+          INSTALL_BACKEND: ${{ matrix.backend }}
+          INSTALL_FRONTEND: ${{ matrix.frontend }}
+        working-directory: ${{ steps.source.outputs.path }}
+        run: |
+          if [[ "$INSTALL_BACKEND" == true ]]; then
+            npm --prefix backend ci
+            (cd backend && npm exec --offline -- prisma generate)
+          fi
+          if [[ "$INSTALL_FRONTEND" == true ]]; then npm --prefix frontend ci --legacy-peer-deps; fi
           npm --prefix mcp ci
+      - name: Core backend and integration tests
+        if: matrix.suite == 'backend'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: |
           npm --prefix backend test -- tests/feature-defaults.test.ts tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts
           npm --prefix backend test -- tests/group-roster-sync.test.ts tests/group-routes.test.ts tests/group-scan-worker.test.ts tests/group-scan-routes.test.ts tests/group-message-mentions.test.ts tests/friend-routes.test.ts tests/friend-routes-all-nicks.test.ts tests/mcp-attachments.test.ts
-          PATH="$(pg_config --bindir):$PATH" GROUP_ROSTER_DB_TEST=1 npm --prefix backend test -- tests/group-roster-db.test.ts
-          export PATH="$(pg_config --bindir):$PATH"
+          GROUP_ROSTER_DB_TEST=1 npm --prefix backend test -- tests/group-roster-db.test.ts
           npm --prefix backend test -- tests/custom-report-sqli.test.ts tests/report-access.test.ts tests/unit/internal-ai-routes.test.ts tests/unit/internal-ai-provider-http.test.ts
           CHATBOT_DB_TEST=1 npm --prefix backend test -- tests/mcp-zalo-health.test.ts tests/report-postgres.test.ts
           CHATBOT_DB_TEST=1 npm --prefix backend test -- tests/mcp-parity-policy.test.ts tests/mcp-organization.test.ts tests/mcp-organization-rbac.test.ts tests/mcp-crm-management-routes.test.ts tests/mcp-crm-management-postgres.test.ts tests/mcp-zalo-operations.test.ts tests/mcp-list-entry-lookup.test.ts tests/mcp-group-scan-recovery.test.ts
           CHATBOT_REDIS_TEST=1 npm --prefix backend test -- tests/zalo-sync-operations.test.ts tests/zalo-ghost-fix.test.ts tests/manual-disconnect-needs-qr.test.ts
-          CHATBOT_DB_TEST=1 CHATBOT_REDIS_TEST=1 MCP_OAUTH_E2E=1 npm --prefix backend test -- tests/mcp-workspace- --maxWorkers=3
           npm --prefix backend test -- tests/chat-routes.test.ts tests/chat-operations-routes.test.ts tests/direct-conversation-routes.test.ts tests/mcp-write-permissions.test.ts tests/zinstant-proxy-auth.test.ts tests/unit/tag-dual-write.test.ts tests/unit/tag-service-merge.test.ts
-          bash scripts/test-authorization.sh
-          CHATBOT_DB_TEST=1 CHATBOT_REDIS_TEST=1 npm --prefix backend test -- tests/chatbot- --maxWorkers=3
-          npm --prefix backend run build
-          (cd frontend && npm exec --offline -- playwright install --with-deps chromium)
-          npm --prefix frontend run test:e2e:chatbot
+      - name: Check backend compilation
+        if: matrix.suite == 'backend'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: npm --prefix backend run build
+      - name: Chatbot integration and migration tests
+        if: matrix.suite == 'chatbot'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: CHATBOT_DB_TEST=1 CHATBOT_REDIS_TEST=1 npm --prefix backend test -- tests/chatbot- --maxWorkers=3
+      - name: MCP workspace integration and migration tests
+        if: matrix.suite == 'workspace-and-authorization'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: CHATBOT_DB_TEST=1 CHATBOT_REDIS_TEST=1 npm --prefix backend test -- tests/mcp-workspace- --maxWorkers=3
+      - name: Check authorization
+        if: matrix.suite == 'workspace-and-authorization'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: bash scripts/test-authorization.sh
+      - name: Install Chromium headless shell
+        if: matrix.suite == 'browser'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: (cd frontend && npm exec --offline -- playwright install --with-deps --only-shell chromium)
+      - name: Build frontend and check chatbot in the browser
+        if: matrix.suite == 'browser'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: npm --prefix frontend run test:e2e:chatbot
+      - name: Check developer API and MCP in the browser
+        if: matrix.suite == 'browser'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: |
           (cd backend && npm exec --offline -- tsx ../frontend/e2e/developer-api-key-journey.ts)
           (cd backend && npm exec --offline -- tsx ../frontend/e2e/mcp-workspace-journey.ts)
+      - name: Check frontend, MCP and deployment scripts
+        if: matrix.suite == 'frontend-and-mcp'
+        working-directory: ${{ steps.source.outputs.path }}
+        run: |
           npm --prefix frontend test
           npm --prefix mcp test
           npm --prefix mcp run check
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
           shellcheck scripts/deployment/*.sh
+          python3 -m unittest discover -s scripts/deployment -p 'test_*.py'
 
   build_smoke:
+    if: ${{ !cancelled() && (needs.resolve.result != 'success' || needs.resolve.outputs.image == '') }}
+    needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -81,6 +193,7 @@ jobs:
       - id: source
         name: Locate CRM source
         run: |
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
           if [[ -f crm/docker/compose.production.yml ]]; then
             echo "path=crm" >> "$GITHUB_OUTPUT"
           else
@@ -90,7 +203,15 @@ jobs:
         with:
           node-version: 22
       - id: tag
-        run: echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}/zalocrm:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        name: Name the local image
+        run: |
+          package="ghcr.io/${GITHUB_REPOSITORY,,}/zalocrm"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            tag="pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          else
+            tag="sha-$GITHUB_SHA"
+          fi
+          echo "tag=$package:$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
@@ -99,7 +220,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ steps.tag.outputs.tag }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=zalocrm
           cache-to: type=gha,scope=zalocrm,mode=min
       - name: Verify first install and MCP opt-out in Docker
@@ -107,25 +230,66 @@ jobs:
         env:
           IMAGE_TAG: ${{ steps.tag.outputs.tag }}
         run: bash scripts/deployment/ci-smoke.sh "$IMAGE_TAG" "$GITHUB_SHA"
-      - uses: docker/login-action@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+      - id: publish_login
+        uses: docker/login-action@v4
+        if: |
+          (github.event_name == 'push' && github.ref == 'refs/heads/crm') ||
+          (github.event_name == 'pull_request' && vars.CRM_REUSE_PR_IMAGE != 'false' &&
+           github.event.pull_request.head.repo.id == github.repository_id && github.actor != 'dependabot[bot]')
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
       - id: publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+        name: Publish the smoke-tested image
+        if: steps.publish_login.outcome == 'success'
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           IMAGE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           docker push "$IMAGE_TAG"
           digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")"
           [[ "$digest_ref" =~ ^ghcr\.io/.+/zalocrm@sha256:[0-9a-f]{64}$ ]]
+          [[ "${digest_ref%@*}" == "${IMAGE_TAG%:*}" ]]
           echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
 
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/crm'
+  attest:
+    if: |
+      !cancelled() && github.event_name == 'pull_request' &&
+      needs.tests.result == 'success' && needs.build_smoke.result == 'success' &&
+      needs.build_smoke.outputs.image != ''
     needs: [tests, build_smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - id: subject
+        name: Read the smoke-tested digest
+        env:
+          IMAGE: ${{ needs.build_smoke.outputs.image }}
+        run: |
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+/zalocrm@sha256:[0-9a-f]{64}$ ]]
+          echo "name=${IMAGE%@*}" >> "$GITHUB_OUTPUT"
+          echo "digest=${IMAGE##*@}" >> "$GITHUB_OUTPUT"
+      - name: Attest the image after all PR checks pass
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        continue-on-error: true
+        with:
+          subject-name: ${{ steps.subject.outputs.name }}
+          subject-digest: ${{ steps.subject.outputs.digest }}
+
+  deploy:
+    if: |
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/crm' &&
+      ((needs.resolve.result == 'success' && needs.resolve.outputs.image != '' &&
+        needs.tests.result == 'skipped' && needs.build_smoke.result == 'skipped') ||
+       (needs.tests.result == 'success' && needs.build_smoke.result == 'success' &&
+        needs.build_smoke.outputs.image != ''))
+    needs: [resolve, tests, build_smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: production
@@ -145,7 +309,7 @@ jobs:
           PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
           CRM_PROD_ENV_FILE: ${{ secrets.CRM_PROD_ENV_FILE }}
           GHCR_TOKEN: ${{ github.token }}
-          CRM_IMAGE: ${{ needs.build_smoke.outputs.image }}
+          CRM_IMAGE: ${{ (needs.resolve.result == 'success' && needs.resolve.outputs.image) || needs.build_smoke.outputs.image }}
         run: |
           set -euo pipefail
           umask 077
