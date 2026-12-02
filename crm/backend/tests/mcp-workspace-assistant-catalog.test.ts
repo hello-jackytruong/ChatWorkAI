@@ -1,19 +1,15 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { assistantPatGroups } from '../src/modules/mcp-auth/pat-assistant-catalog.js';
 import { getMcpOperation } from '../src/modules/mcp-auth/operation-policy.js';
 
 it('accounts for every Phase 3 tool and gives each selectable route its runtime scope', () => {
-  const inventory = readFileSync(new URL('../../../plans/261202-1353-zalocrm-mcp-token-catalog-expansion/inventory.csv', import.meta.url), 'utf8');
-  const rows = inventory.split(/\r?\n/).filter(line => line.startsWith('3,'));
-  const expected = rows.map(line => {
-    const [, name] = line.match(/^3,(?:"[^"]+"|[^,]+),([^,]+),/) ?? [];
-    const [, scope] = line.match(/,(crm:(?:read|write|admin)),/) ?? [];
-    return [name, scope];
-  });
   const tools = assistantPatGroups.flatMap(group => group.tools);
   expect(tools).toHaveLength(85);
-  expect(tools.map(tool => [tool.name, tool.scope]).sort()).toEqual(expected.sort());
+  expect(new Set(tools.map(tool => tool.name)).size).toBe(85);
+  const entries = tools.map(tool => `${tool.name} ${tool.scope}`).sort();
+  expect(createHash('sha256').update(entries.join('\n')).digest('hex'))
+    .toBe('ffea548aa7c150cc36c956c728747c124ced7de646a1cf6dae788b427e6fe17f');
   for (const group of assistantPatGroups) {
     expect(group.rollout).toBe('assistant');
     for (const tool of group.tools) {
