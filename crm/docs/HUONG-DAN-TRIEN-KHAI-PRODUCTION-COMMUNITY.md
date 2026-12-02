@@ -93,6 +93,8 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 
 PR vào `crm` chạy song song năm nhóm kiểm thử và `build_smoke`. Các nhóm kiểm tra backend, chatbot, MCP workspace và phân quyền, browser E2E, frontend và MCP. Docker smoke test chạy cài mới và các cấu hình MCP trên PostgreSQL/Redis biệt lập. Với PR nội bộ, CI có thể đẩy image đã smoke-test sang GHCR với tag `pr-<run-id>-<attempt>`. GitHub ký xác nhận nguồn gốc của digest sau khi toàn bộ các nhóm kiểm thử và smoke test đạt.
 
+Ruleset của nhánh `crm` yêu cầu thay đổi qua PR. Check bắt buộc `CRM PR checks` chỉ đạt khi cả ma trận test và Docker smoke đều thành công trên nội dung đã được kiểm tra với nhánh `crm` mới nhất. PR chờ CI, có job thất bại hoặc thiếu kết quả sẽ bị chặn merge.
+
 Khi merge một PR nội bộ, workflow có thể dùng lại image nếu cây Git mà GitHub Actions đã kiểm tra **giống hệt cây Git của commit vừa push vào `crm`**. Workflow xác minh digest và chữ ký của nguồn đã qua CI, rồi giữ image bằng tag `sha-<commit>` cho lần phát hành và rollback. SHA commit kiểm tra trên PR có thể khác SHA commit sau merge. Nếu `crm` thay đổi khiến hai cây Git lệch nhau, workflow xác minh thay đổi, hoặc thiếu kết quả CI, image hay chữ ký hợp lệ, CI chạy đầy đủ kiểm thử và build lại từ commit đích. Push trực tiếp cũng đi qua bộ kiểm tra đầy đủ.
 
 Đặt biến repository `CRM_REUSE_PR_IMAGE=false` để tắt xuất image cho PR và dùng pipeline kiểm thử, build đầy đủ cho mỗi push. Khi dọn image ứng viên trên GHCR, giữ các digest mà tag `sha-*` hoặc các release cần rollback đang tham chiếu.

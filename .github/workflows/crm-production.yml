@@ -254,12 +254,33 @@ jobs:
           [[ "${digest_ref%@*}" == "${IMAGE_TAG%:*}" ]]
           echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
 
-  attest:
-    if: |
-      !cancelled() && github.event_name == 'pull_request' &&
-      needs.tests.result == 'success' && needs.build_smoke.result == 'success' &&
-      needs.build_smoke.outputs.image != ''
+  pr_checks:
+    name: CRM PR checks
+    if: ${{ always() && github.event_name == 'pull_request' }}
     needs: [tests, build_smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Reject failed or cancelled prerequisites
+        if: ${{ failure() || cancelled() }}
+        run: |
+          echo "::error::A required CRM CI job failed or was cancelled."
+          exit 1
+      - name: Require the test matrix and Docker smoke to pass
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          SMOKE_RESULT: ${{ needs.build_smoke.result }}
+        run: |
+          printf 'Tests: %s\nDocker smoke: %s\n' "$TESTS_RESULT" "$SMOKE_RESULT"
+          if [[ "$TESTS_RESULT" != success || "$SMOKE_RESULT" != success ]]; then
+            echo "::error::The CRM test matrix and Docker smoke must both succeed."
+            exit 1
+          fi
+
+  attest:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.pr_checks.result == 'success' && needs.build_smoke.outputs.image != '' }}
+    needs: [pr_checks, build_smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
