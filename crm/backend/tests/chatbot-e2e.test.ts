@@ -32,7 +32,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('bot account ownership and i
     const session = vi.spyOn(zaloPool, 'getApi').mockReturnValue({} as never);
     try {
       for (const mode of ['off', 'draft']) {
-        vi.stubEnv('CHATBOT_ENABLED', mode === 'draft' ? 'true' : 'false');
+        vi.stubEnv('CHATBOT_ENABLED', mode === 'draft' ? undefined : 'false');
         if (mode === 'draft') {
           const enable = await f.call('POST', '/bots/' + bot.id + '/enable', {
             expectedRevision: bot.revision,

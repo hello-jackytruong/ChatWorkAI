@@ -2,6 +2,7 @@ import { chatbotSchemaReady } from './schema-readiness.js';
 import { Prisma } from '@prisma/client';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
+import { isChatbotEnabled as runtimeOn } from '../../config/features.js';
 import { assistantPolicy, BotError, parseConfig, type AssistantResources, type BotConfig, type Mode } from './policy.js';
 
 export interface Db {
@@ -42,8 +43,8 @@ export type Thread = {
   claim: string | null;
   botId: string;
 };
-export const runtimeOn = () => process.env.CHATBOT_ENABLED === 'true';
-export const sendsOn = () => runtimeOn() && process.env.CHATBOT_LIVE_SEND_ENABLED === 'true';
+export { runtimeOn };
+export { isChatbotLiveSendEnabled as sendsOn } from '../../config/features.js';
 export const transaction = <T>(orgId: string, fn: (tx: Db) => Promise<T>) =>
   withTenant(orgId, () => tenantTransaction(fn));
 export function missing(): never {

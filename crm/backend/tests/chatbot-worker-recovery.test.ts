@@ -138,7 +138,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
         choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }],
       });
     });
-    vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'true');
+    vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', undefined);
     vi.stubEnv('REDIS_URL', '');
     try {
       await db.pool.query(`

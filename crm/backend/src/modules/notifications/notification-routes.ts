@@ -3,6 +3,7 @@
  * Sources: unreplied conversations, today/tomorrow appointments, disconnected Zalo accounts.
  */
 import { chatbotSchemaReady } from '../chatbot/schema-readiness.js';
+import { isChatbotEnabled } from '../../config/features.js';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
@@ -124,7 +125,7 @@ export async function notificationRoutes(app: FastifyInstance) {
       }
     }
 
-    if (process.env.CHATBOT_ENABLED === 'true' && await chatbotSchemaReady()) {
+    if (isChatbotEnabled() && await chatbotSchemaReady()) {
       const { tenantTransaction } = await import('../../shared/database/prisma-client.js');
       const gaps = await tenantTransaction(tx => tx.$queryRaw<{ id: string; created_at: Date }[]>`
         SELECT d.id,d.created_at FROM chatbot_assistance d JOIN zalo_accounts a ON a.id=d.account_id AND a.org_id=d.org_id

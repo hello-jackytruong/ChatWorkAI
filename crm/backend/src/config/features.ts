@@ -12,3 +12,15 @@ export function isMcpOAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 export function isEnabledByDefault(value: string | undefined): boolean {
   return !['0', 'false'].includes(value?.trim().toLowerCase() ?? '');
 }
+
+export function isChatbotEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isEnabledByDefault(env.CHATBOT_ENABLED);
+}
+
+export function isChatbotLiveSendEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isChatbotEnabled(env) && isEnabledByDefault(env.CHATBOT_LIVE_SEND_ENABLED);
+}
+
+export function isChatbotMcpWritesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isChatbotLiveSendEnabled(env) && isEnabledByDefault(env.CHATBOT_MCP_WRITES);
+}

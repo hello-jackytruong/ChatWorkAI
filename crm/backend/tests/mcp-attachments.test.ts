@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   sendFile: vi.fn(),
   uploadBuffer: vi.fn().mockResolvedValue({ url: 'https://example.test/a', size: 3 }),
 }));
-vi.mock('../src/shared/database/prisma-client.js', () => ({
+vi.mock('../src/shared/database/prisma-client.js', async () => ({
+  tenantTransaction: (await import('./test-helpers.js')).mockTransactionWithoutBotBindings,
   prisma: {
     user: { findUnique: async () => ({ fullName: 'Sale' }) },
     message: { create: mocks.createMessage, findUnique: mocks.findMessage, update: mocks.updateMessage },

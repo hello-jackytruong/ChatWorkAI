@@ -104,6 +104,13 @@ export function mockPrisma() {
   };
 }
 
+/** The chatbot schema is migrated, and these route fixtures have no bot bound to their nick. */
+export function mockTransactionWithoutBotBindings<T>(
+  action: (tx: { $queryRaw: ReturnType<typeof vi.fn> }) => Promise<T>,
+): Promise<T> {
+  return action({ $queryRaw: vi.fn().mockResolvedValueOnce([{ ready: true }]).mockResolvedValue([]) });
+}
+
 // ── ZaloOps mock factory — all methods as vi.fn() ──────────────────────────
 export function mockZaloOps() {
   return {

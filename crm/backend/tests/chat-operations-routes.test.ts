@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Fastify, { FastifyInstance } from 'fastify';
-import { mockUser, mockPrisma, mockZaloOps, mockEventBuffer, mockIO } from './test-helpers.js';
+import { mockUser, mockPrisma, mockZaloOps, mockEventBuffer, mockIO, mockTransactionWithoutBotBindings } from './test-helpers.js';
 
 // ── Hoisted mock state ────────────────────────────────────────────────────────
 const prismaMock = { ...mockPrisma(), user: { findUnique: vi.fn().mockResolvedValue({ fullName: 'Staff' }) } };
@@ -13,7 +13,10 @@ vi.mock('../src/shared/storage/minio-client.js', () => ({ uploadBuffer: storeMed
 const zaloOpsMock = mockZaloOps();
 const eventBufferMock = mockEventBuffer();
 
-vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }));
+vi.mock('../src/shared/database/prisma-client.js', () => ({
+  prisma: prismaMock,
+  tenantTransaction: mockTransactionWithoutBotBindings,
+}));
 vi.mock('../src/shared/zalo-operations.js', () => ({
   zaloOps: zaloOpsMock,
   ZaloOpError: class extends Error {

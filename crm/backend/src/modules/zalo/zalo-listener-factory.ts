@@ -14,6 +14,7 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { handleIncomingMessage, handleMessageUndo } from '../chat/message-handler.js';
 import { detectContentType, extractAlbumInfo, updateContactAvatar } from './zalo-message-helpers.js';
 import { handleFriendEvent } from './friend-event-handler.js';
+import { isChatbotEnabled } from '../../config/features.js';
 import { refreshGroupInfoNow } from './group-info-refresh.js';
 import { consumeIfExpected as consumeReactionEcho } from '../chat/reaction-echo-cache.js';
 import { emitChatMessage } from '../../shared/realtime/emit-chat.js';
@@ -820,7 +821,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
     try {
       const observedAt = new Date();
       await handleFriendEvent(accountId, event);
-      if (process.env.CHATBOT_ENABLED === 'true') {
+      if (isChatbotEnabled()) {
         const org = await resolveOrgId();
         if (org) {
           const { observeFriend } = await import('../chatbot/assistance.js');

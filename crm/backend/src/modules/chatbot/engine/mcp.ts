@@ -1,7 +1,7 @@
 import { botTools } from './connected-tools.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { config } from '../../../config/index.js';
-import { isMcpOAuthEnabled } from '../../../config/features.js';
+import { isChatbotMcpWritesEnabled, isMcpOAuthEnabled } from '../../../config/features.js';
 import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { withTenant } from '../../../shared/tenant/tenant-context.js';
 import { hasZaloAccess } from '../../zalo/zalo-access-middleware.js';
@@ -9,7 +9,7 @@ import { userHasGrant } from '../../rbac/permission-group-service.js';
 import { assertContactVisible } from '../../contacts/contact-scope.js';
 import { checkAssistantEvidence, getAssistantRevision, getAssistant } from '../catalog/service.js';
 import { getRun } from './store.js';
-import { sendsOn, loadBot, scopedSql } from '../store.js';
+import { loadBot, scopedSql } from '../store.js';
 import { visibleTools, validArgs } from './tools.js';
 import type { RunInput } from './store.js';
 
@@ -141,7 +141,7 @@ export async function resolveRunGrant(key: string, auth: Auth) {
         const contactId = await contactFor(i, g.runId);
         if (!contactId) throw new Error('scope_revoked');
         const live = i.kind === 'customer' && i.mode === 'auto';
-        if (live && (!sendsOn() || process.env.CHATBOT_MCP_WRITES !== 'true'))
+        if (live && !isChatbotMcpWritesEnabled())
           throw new Error('writes_disabled');
         const id = randomUUID();
         const status = live ? 'dispatching' : 'proposed';
@@ -158,7 +158,7 @@ export async function resolveRunGrant(key: string, auth: Auth) {
         if (!live) return { operationId: id, status };
         let outcome = 'unknown';
         try {
-          if (!sendsOn() || process.env.CHATBOT_MCP_WRITES !== 'true' || !(await contactFor(i, g.runId))) {
+          if (!isChatbotMcpWritesEnabled() || !(await contactFor(i, g.runId))) {
             outcome = 'denied';
             throw new Error('scope_revoked');
           }

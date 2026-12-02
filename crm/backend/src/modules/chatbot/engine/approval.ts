@@ -1,6 +1,7 @@
 import { botTools } from './connected-tools.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyRequest, FastifyInstance } from 'fastify';
+import { isChatbotMcpWritesEnabled } from '../../../config/features.js';
 import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 import { hasZaloAccess } from '../../zalo/zalo-access-middleware.js';
 import { assertContactVisible } from '../../contacts/contact-scope.js';
@@ -8,7 +9,7 @@ import { userHasGrant } from '../../rbac/permission-group-service.js';
 import { check, found, sql } from '../catalog/db.js';
 import { viewer } from '../catalog/scope.js';
 import { getAssistantRevision } from '../catalog/service.js';
-import { loadBot, readThread, scopedSql, sendsOn } from '../store.js';
+import { loadBot, readThread, scopedSql } from '../store.js';
 
 import { authorizedRun, runEvidenceAvailable } from './history.js';
 import { validArgs, visibleTools } from './tools.js';
@@ -41,7 +42,7 @@ export async function approveOperation(
     'Lượt này không có tác động CRM có thể duyệt.',
     409,
   );
-  check(sendsOn() && process.env.CHATBOT_MCP_WRITES === 'true', 'Thao tác ghi CRM đang tắt.', 409);
+  check(isChatbotMcpWritesEnabled(), 'Thao tác ghi CRM đang tắt.', 409);
   const actor = await prisma.user.findFirstOrThrow({
     where: { orgId: v.orgId, id: v.userId, isActive: true },
     select: { role: true },
@@ -142,8 +143,7 @@ export async function approveOperation(
     const current = await readThread(scopedSql, v.orgId, chat);
     const currentBot = await loadBot(scopedSql, v.orgId, botId);
     if (
-      !sendsOn() ||
-      process.env.CHATBOT_MCP_WRITES !== 'true' ||
+      !isChatbotMcpWritesEnabled() ||
       !currentBot?.enabled ||
       currentBot.revision !== r.botRevision ||
       !current ||

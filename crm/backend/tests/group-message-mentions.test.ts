@@ -1,11 +1,14 @@
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { mockIO, mockPrisma, mockUser } from './test-helpers.js';
+import { mockIO, mockPrisma, mockUser, mockTransactionWithoutBotBindings } from './test-helpers.js';
 
 const db = { ...mockPrisma(), user: { findUnique: async () => ({ fullName: 'Sale' }) } };
 const getGroupRoster = vi.fn();
 const sendMessage = vi.fn();
-vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: db }));
+vi.mock('../src/shared/database/prisma-client.js', () => ({
+  prisma: db,
+  tenantTransaction: mockTransactionWithoutBotBindings,
+}));
 vi.mock('../src/modules/zalo/group-roster.js', () => ({ getGroupRoster }));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser({ role: 'member' }); },

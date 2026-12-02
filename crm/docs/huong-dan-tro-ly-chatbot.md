@@ -34,13 +34,13 @@ Nếu lượt gửi hiện **Chờ đối soát**, kiểm tra trong Zalo của �
 
 ## Vận hành máy chủ
 
-Chạy các migration của bản phát hành trước khi khởi động ứng dụng mới. Khi database còn thiếu migration, Inbox hiển thị chế độ Nhân viên và trang quản trị Trợ lý báo cần nâng cấp. AI gợi ý tiếp tục dùng cách tính hạn mức của phiên bản CRM đang chạy. Với Docker dev, rebuild image và chạy migration theo [hướng dẫn local](../README.md#chạy-local-bằng-docker). Các cờ dưới đây có mặc định tắt. Sau khi đổi biến môi trường, khởi động lại backend bằng quy trình triển khai của tổ chức.
+Chạy các migration của bản phát hành trước khi khởi động ứng dụng mới. Khi database còn thiếu migration, Inbox hiển thị chế độ Nhân viên và trang quản trị Trợ lý báo cần nâng cấp. AI gợi ý tiếp tục dùng cách tính hạn mức của phiên bản CRM đang chạy. Với Docker dev, rebuild image và chạy migration theo [hướng dẫn local](../README.md#chạy-local-bằng-docker). Ba cờ dưới đây mặc định bật khi bỏ trống. Cấu hình `false` hoặc `0` để tắt từng tính năng, rồi khởi động lại backend. Bot mới vẫn ở trạng thái tắt cho đến khi người quản trị bật.
 
-| Cờ | Tác dụng khi bật |
+| Cấu hình để tắt | Tác dụng |
 |---|---|
-| `CHATBOT_ENABLED=true` | Theo dõi tin mới của nick có bot bật, xử lý lượt khách bằng worker. |
-| `CHATBOT_LIVE_SEND_ENABLED=true` | Mở đường tác động qua kênh cho những bot và chế độ được phép, gồm gửi nháp đã duyệt. |
-| `CHATBOT_MCP_WRITES=true` | Cho phép thao tác CRM đủ quyền qua MCP. Cần bộ cờ gửi, MCP OAuth, đăng ký worker và quyền ứng với nick cùng tổ chức. |
+| `CHATBOT_ENABLED=false` | Dừng xử lý tin mới của bot, gửi qua kênh và ghi CRM qua MCP. |
+| `CHATBOT_LIVE_SEND_ENABLED=false` | Dừng tác động qua kênh, gồm gửi tự động và gửi nháp đã duyệt. Đồng thời dừng ghi CRM qua MCP. |
+| `CHATBOT_MCP_WRITES=false` | Dừng thao tác ghi CRM qua MCP. Khi bật, vẫn cần MCP OAuth, đăng ký worker và quyền ứng với nick cùng tổ chức. |
 
 MCP dùng công cụ khai báo trước. Công cụ tài liệu gồm `list_documents`, `search_documents` và `read_document`. Với MCP ghi CRM, đăng ký client chuyên dụng trong cấu hình OAuth hiện có với `worker.chatbot=true`, đúng `orgId`, `userId` và scope `crm:write`. Tài khoản thực thi phải được quyền trên nick, khách và thao tác tương ứng. Trong triển khai hiện tại, đường MCP của bot cần được định tuyến về tiến trình backend đã mở lượt chạy để kiểm lại quyền theo lượt. Hai thao tác hỗ trợ là thêm ghi chú khách và tạo lịch hẹn. Nháp và chạy lại có thể hiển thị đề xuất thao tác. Phê duyệt thao tác là hành động riêng.
 

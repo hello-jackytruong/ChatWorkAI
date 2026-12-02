@@ -80,9 +80,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
       vi.stubEnv('MCP_OAUTH_ISSUER', issuer);
       vi.stubEnv('MCP_RESOURCE_URL', resource);
       vi.stubEnv('MCP_OAUTH_CLIENTS_JSON', JSON.stringify([worker]));
-      vi.stubEnv('CHATBOT_ENABLED', 'true');
-      vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'true');
-      vi.stubEnv('CHATBOT_MCP_WRITES', 'true');
+      vi.stubEnv('CHATBOT_ENABLED', undefined);
+      vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', undefined);
+      vi.stubEnv('CHATBOT_MCP_WRITES', undefined);
       const { createOAuthProvider } = await import('../src/modules/mcp-auth/provider.js');
       const { buildAccessPayload } = await import('../src/modules/auth/auth-service.js');
       const auth = createOAuthProvider({
@@ -167,6 +167,13 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
       await expect(
         live!.call('add_contact_note', { body: 'wrong target', contactId: 'other' }),
       ).rejects.toThrow();
+      vi.stubEnv('CHATBOT_MCP_WRITES', 'false');
+      try {
+        await expect(live!.call('add_contact_note', { body: 'writes disabled' })).rejects.toThrow();
+        expect(await crmNoteCount()).toBe(0);
+      } finally {
+        vi.stubEnv('CHATBOT_MCP_WRITES', undefined);
+      }
       expect(await live!.call('add_contact_note', { body: 'confirmed' })).toMatchObject({ status: 'ok' });
       expect(await crmNoteCount()).toBe(1);
       await expect(live!.call('add_contact_note', { body: 'duplicate' })).rejects.toThrow();
@@ -212,6 +219,13 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
         });
       const before = await crmNoteCount();
       expect((await send('modified')).statusCode).toBe(409);
+      vi.stubEnv('CHATBOT_MCP_WRITES', 'false');
+      try {
+        expect((await send('specific action')).statusCode).toBe(409);
+        expect(await crmNoteCount()).toBe(before);
+      } finally {
+        vi.stubEnv('CHATBOT_MCP_WRITES', undefined);
+      }
       const approved = await send('specific action');
       expect(approved.json(), approved.body).toMatchObject({ status: 'ok' });
       expect((await send('specific action')).statusCode).toBe(409);
