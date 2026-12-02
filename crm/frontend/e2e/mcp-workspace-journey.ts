@@ -542,7 +542,7 @@ async function run() {
           assert.equal(effects.length, 2);
 
           await approvalPage.goto(origin + '/assistants/profiles');
-          await approvalPage.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
+          await approvalPage.locator('.cb-page-toolbar').getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
           await approvalPage.getByLabel('Tên trợ lý').fill('Trợ lý MCP thử nghiệm');
           await approvalPage.getByLabel('Vai trò').fill('Trợ lý nội bộ');
           await approvalPage.getByLabel('Chỉ dẫn', { exact: true }).fill('Chuẩn bị tin nhắn theo yêu cầu trong CRM.');
