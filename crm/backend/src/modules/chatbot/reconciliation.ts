@@ -32,7 +32,8 @@ export async function reconcileDelivery(
   const [d] = await db.$queryRaw<
     { text: string; updated_at: Date; bot_id: string; run_id: string; approved_by: string | null }[]
   >`SELECT text,updated_at,bot_id,run_id,approved_by
-    FROM chatbot_deliveries WHERE org_id=${org} AND thread_id=${conversation} AND id=${id} AND status='unknown' FOR UPDATE`;
+    FROM chatbot_deliveries WHERE org_id=${org} AND thread_id=${conversation} AND id=${id}
+      AND (status='unknown' OR (status='dispatching' AND updated_at<now()-interval '3 minutes')) FOR UPDATE`;
   if (!d) stale();
   let remote: string | null = null;
   if (outcome === 'confirmed') {

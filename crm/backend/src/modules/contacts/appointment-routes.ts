@@ -5,6 +5,8 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { canAssignContact } from './contact-route-access.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { logActivity, computeDiff } from '../activity/activity-logger.js';
@@ -38,11 +40,19 @@ async function canAccessAppointmentContact(
   return assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId });
 }
 
+function appointmentQueuePage(query: { page?: string; limit?: string }) {
+  if (query.page === undefined && query.limit === undefined) return undefined;
+  const page = Number(query.page ?? 1);
+  const limit = Number(query.limit ?? 20);
+  if (!Number.isInteger(page) || page < 1 || page > 1000 || !Number.isInteger(limit) || limit < 1 || limit > 100) return null;
+  return { skip: (page - 1) * limit, take: limit };
+}
+
 export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
 
   // ── GET /api/v1/appointments/today — today's appointments ─────────────────
-  app.get('/api/v1/appointments/today', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/today', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const today = new Date();
@@ -55,13 +65,19 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
         whereToday.contactId = { in: cScope.accessibleContactIds };
       }
-      const appointments = await prisma.appointment.findMany({
-        where: whereToday,
-        include: APPOINTMENT_INCLUDE,
-        orderBy: [{ appointmentTime: 'asc' }, { appointmentDate: 'asc' }],
-      });
+      const pagination = appointmentQueuePage(request.query as { page?: string; limit?: string });
+      if (pagination === null) return reply.status(400).send({ error: 'Invalid pagination' });
+      const [appointments, total] = await Promise.all([
+        prisma.appointment.findMany({
+          where: whereToday,
+          include: APPOINTMENT_INCLUDE,
+          ...pagination,
+          orderBy: [{ appointmentTime: 'asc' }, { appointmentDate: 'asc' }, { id: 'asc' }],
+        }),
+        pagination ? prisma.appointment.count({ where: whereToday }) : undefined,
+      ]);
 
-      return { appointments, total: appointments.length };
+      return { appointments, total: total ?? appointments.length };
     } catch (err) {
       logger.error('[appointments] Today error:', err);
       return reply.status(500).send({ error: 'Failed to fetch today appointments' });
@@ -69,7 +85,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/appointments/upcoming — next 7 days ───────────────────────
-  app.get('/api/v1/appointments/upcoming', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/upcoming', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const now = new Date();
@@ -86,13 +102,19 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       if (!cScope.isOrgAdmin && cScope.accessibleContactIds !== null) {
         whereUpcoming.contactId = { in: cScope.accessibleContactIds };
       }
-      const appointments = await prisma.appointment.findMany({
-        where: whereUpcoming,
-        include: APPOINTMENT_INCLUDE,
-        orderBy: [{ appointmentDate: 'asc' }, { appointmentTime: 'asc' }],
-      });
+      const pagination = appointmentQueuePage(request.query as { page?: string; limit?: string });
+      if (pagination === null) return reply.status(400).send({ error: 'Invalid pagination' });
+      const [appointments, total] = await Promise.all([
+        prisma.appointment.findMany({
+          where: whereUpcoming,
+          include: APPOINTMENT_INCLUDE,
+          ...pagination,
+          orderBy: [{ appointmentDate: 'asc' }, { appointmentTime: 'asc' }, { id: 'asc' }],
+        }),
+        pagination ? prisma.appointment.count({ where: whereUpcoming }) : undefined,
+      ]);
 
-      return { appointments, total: appointments.length };
+      return { appointments, total: total ?? appointments.length };
     } catch (err) {
       logger.error('[appointments] Upcoming error:', err);
       return reply.status(500).send({ error: 'Failed to fetch upcoming appointments' });
@@ -101,7 +123,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
   // ── GET /api/v1/appointments — list with filters ──────────────────────────
   // Hỗ trợ filter source ('zalo' | 'manual' | 'all'); trả counts per source cho filter chip.
-  app.get('/api/v1/appointments', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const {
@@ -133,12 +155,17 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       if (dateFrom || dateTo) {
         where.appointmentDate = {};
         if (dateFrom) where.appointmentDate.gte = new Date(dateFrom);
-        if (dateTo) where.appointmentDate.lte = new Date(dateTo);
+        if (dateTo) {
+          const end = new Date(dateTo);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) end.setUTCHours(23, 59, 59, 999);
+          where.appointmentDate.lte = end;
+        }
       }
 
       const pageNum = parseInt(page);
       const limitNum = parseInt(limit);
 
+      const { source: _source, ...sourceScope } = where;
       const [appointments, total, sourceCounts] = await Promise.all([
         prisma.appointment.findMany({
           where,
@@ -151,7 +178,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
         // Counts per source — ignore current source filter để chip luôn show số đầy đủ
         prisma.appointment.groupBy({
           by: ['source'],
-          where: { orgId: user.orgId },
+          where: sourceScope,
           _count: true,
         }),
       ]);
@@ -186,7 +213,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── GET /api/v1/appointments/:id — detail ─────────────────────────────────
-  app.get('/api/v1/appointments/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/:id', { preHandler: requireGrant('contact', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
@@ -227,9 +254,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
       if (!contact || !(await canAccessAppointmentContact(user, contact.id))) {
         return reply.status(404).send({ error: 'Contact not found' });
       }
-      if (body.assignedUserId && !(await prisma.user.findFirst({
-        where: { id: body.assignedUserId, orgId: user.orgId }, select: { id: true },
-      }))) return reply.status(400).send({ error: 'Invalid appointment assignee' });
+      if (!(await canAssignContact(user, body.assignedUserId))) {
+        return reply.status(403).send({ error: 'Invalid appointment assignee' });
+      }
 
       // Chống trùng (anh chốt 2026-06-16): CHỈ chặn khi cùng KH + cùng NGÀY + cùng GIỜ và lịch
       // CÒN HIỆU LỰC (bỏ qua Hoàn thành/Huỷ/Vắng). Khác giờ trong ngày → cho phép. Khi trùng:
@@ -351,9 +378,9 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
           return reply.status(404).send({ error: 'Contact not found' });
         }
       }
-      if (body.assignedUserId && !(await prisma.user.findFirst({
-        where: { id: body.assignedUserId, orgId: user.orgId }, select: { id: true },
-      }))) return reply.status(400).send({ error: 'Invalid appointment assignee' });
+      if (!(await canAssignContact(user, body.assignedUserId))) {
+        return reply.status(403).send({ error: 'Invalid appointment assignee' });
+      }
 
       const statusChanging = body.status !== undefined && body.status !== existing.status;
       const dateChanging = body.appointmentDate && new Date(body.appointmentDate).getTime() !== existing.appointmentDate.getTime();
@@ -526,7 +553,7 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
 
   // ── Cài đặt Lịch hẹn → Nhắc hẹn Zalo (2026-06-16) ─────────────────────────
   // GET trả cấu hình org; PUT (admin/owner) lưu bật/tắt + delay (phút) gửi link đánh dấu.
-  app.get('/api/v1/appointments/settings', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/appointments/settings', { preHandler: requireGrant('settings', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const org = await prisma.organization.findUnique({
@@ -606,13 +633,13 @@ export async function appointmentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── DELETE /api/v1/appointments/:id — delete ──────────────────────────────
-  app.delete('/api/v1/appointments/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/appointments/:id', { preHandler: requireGrant('contact', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { id } = request.params as { id: string };
 
-      const existing = await prisma.appointment.findFirst({ where: { id, orgId: user.orgId }, select: { id: true } });
-      if (!existing) return reply.status(404).send({ error: 'Appointment not found' });
+      const existing = await prisma.appointment.findFirst({ where: { id, orgId: user.orgId }, select: { id: true, contactId: true } });
+      if (!existing || !(await canAccessAppointmentContact(user, existing.contactId))) return reply.status(404).send({ error: 'Appointment not found' });
 
       await prisma.appointment.delete({ where: { id } });
       return { success: true };

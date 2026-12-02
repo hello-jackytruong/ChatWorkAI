@@ -12,6 +12,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
+import { findAssignableGroup, mayDelegateGrants } from '../rbac/permission-delegation.js';
 import {
   UserCreateWithZaloError,
   checkZaloByPhone,
@@ -68,6 +69,17 @@ export async function userCreateWithZaloRoutes(app: FastifyInstance): Promise<vo
       }
       if (body.role === 'admin' && currentUser.role !== 'owner') {
         return reply.status(403).send({ error: 'Chỉ owner có thể tạo admin' });
+      }
+
+      if (body.role !== undefined && !['member', 'admin'].includes(body.role)) {
+        return reply.code(400).send({ code: 'INVALID_USER_ROLE' });
+      }
+      if (body.permissionGroupId) {
+        const group = await findAssignableGroup(currentUser, body.permissionGroupId);
+        if (!group) return reply.code(404).send({ code: 'PERMISSION_GROUP_NOT_FOUND' });
+        if (!await mayDelegateGrants(currentUser, group.grants)) {
+          return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
+        }
       }
 
       try {

@@ -103,6 +103,15 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
       ZALOCRM_URL: 'http://127.0.0.1:' + server.address().port,
       ZALOCRM_TOKEN: 'fixture-token',
       ZALOCRM_UPLOAD_DIR: uploads,
+      MCP_REPORTS_ENABLED: 'false',
+      MCP_ZALO_HEALTH_ENABLED: 'false',
+      MCP_INTERNAL_AI_ENABLED: 'false',
+      MCP_CHATBOT_HISTORY_ENABLED: 'false',
+      MCP_CHATBOT_ADMIN_ENABLED: 'false',
+      MCP_ORGANIZATION_ENABLED: 'false',
+      MCP_CRM_MANAGEMENT_ENABLED: 'false',
+      MCP_ZALO_OPERATIONS_ENABLED: 'false',
+      MCP_MARKETING_ENABLED: 'false',
     },
   });
   t.after(() => client.close());
@@ -302,4 +311,59 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
   }
   assert.equal((await call('remove_group_members', { accountId: 'a', groupId: 'g', userIds: ['-1'] })).isError, true);
   assert.equal(requests.length, count);
+});
+
+test('expanded reports, health, internal AI and replay are available via stdio', async (t) => {
+  const calls = [];
+  const routes = {
+    'GET /api/v1/saved-reports': { reports: [{ id: 'report-1' }] },
+    'GET /api/v1/zalo-accounts/health/nick-1': { id: 'nick-1', status: 'unknown', statusSource: 'unobserved' },
+    'GET /api/v1/ai/config': { provider: 'openai', model: 'fixture', maxDaily: 100, enabled: true },
+    'GET /api/v1/chatbot/runs/fixture-run/summary': { id: 'fixture-run', decision: 'reply' },
+    'POST /api/v1/chatbot/runs/fixture-run/replay-operations': { operationId: 'fixture-operation', status: 'accepted' },
+    'GET /api/v1/chatbot/replay-operations/fixture-operation': { operationId: 'fixture-operation', status: 'completed', runId: 'fixture-replay' },
+  };
+  const server = createServer(async (req, res) => {
+    const method = req.method + ' ' + req.url.split('?')[0];
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push({ method, args: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined,
+      adapter: req.headers['x-zalocrm-mcp-client'] });
+    res.writeHead(routes[method] ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(routes[method] ?? {}));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = new Client({ name: 'wave1-stdio-test', version: '1' });
+  t.after(async () => {
+    await client.close();
+    server.close();
+  });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [new URL('../src/index.ts', import.meta.url).pathname],
+    env: {
+      ZALOCRM_URL: 'http://127.0.0.1:' + server.address().port,
+      ZALOCRM_TOKEN: 'fixture-token',
+      MCP_REPORTS_ENABLED: 'true',
+      MCP_ZALO_HEALTH_ENABLED: 'true',
+      MCP_INTERNAL_AI_ENABLED: 'true',
+      MCP_CHATBOT_HISTORY_ENABLED: 'true',
+      MCP_CHATBOT_REPLAY_ENABLED: 'true',
+    },
+  }));
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.notEqual(result.isError, true, JSON.stringify(result.content));
+    return result.structuredContent;
+  };
+  assert.equal((await call('list_saved_reports')).reports[0].id, 'report-1');
+  assert.equal((await call('get_zalo_account_health', { accountId: 'nick-1' })).statusSource, 'unobserved');
+  assert.equal((await call('get_ai_config')).model, 'fixture');
+  assert.equal((await call('get_chatbot_run', { runId: 'fixture-run' })).decision, 'reply');
+  const replay = await call('start_chatbot_replay', { runId: 'fixture-run', revision: 'original', idempotencyKey: 'operation-key' });
+  assert.equal((await call('get_chatbot_replay_operation', { operationId: replay.operationId })).runId, 'fixture-replay');
+  assert.deepEqual(calls.map(entry => entry.method), Object.keys(routes));
+  assert.deepEqual(calls[4].args, { revision: 'original', idempotencyKey: 'operation-key' });
+  assert(calls.every(entry => entry.adapter === 'stdio'));
 });

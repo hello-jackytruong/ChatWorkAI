@@ -228,6 +228,9 @@ export async function groupModerationRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, request.user!.orgId);
       if (!(await checkAccess(request, reply, accountId, 'chat'))) return;
+      if (!(await hasGroupPoll(accountId, groupId, pollId))) {
+        return reply.status(404).send({ error: 'Poll was not found on this group board' });
+      }
       return { result: await zaloOps.sharePoll(accountId, pollId) };
     } catch (err) { return handleError(reply, err, 'sharePoll'); }
   });

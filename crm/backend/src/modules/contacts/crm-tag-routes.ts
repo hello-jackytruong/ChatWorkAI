@@ -10,6 +10,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
@@ -88,9 +89,9 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/crm-tags — create ──────────────────────────────────────
-  app.post('/api/v1/crm-tags', async (request: FastifyRequest<{
+  app.post<{
     Body: { name: string; color?: string; emoji?: string; description?: string; category?: string; groupId?: string };
-  }>, reply: FastifyReply) => {
+  }>('/api/v1/crm-tags', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const name = (request.body?.name || '').trim();
@@ -105,12 +106,13 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
       // ── Guard: không cho tạo tag thủ công trong Zalo-sync group ─────────
       // (chỉ syncLabelsForAccount mới được tạo trong group này — bảo toàn 1-1
       // ZaloLabel ↔ CrmTag invariant). Override allowed cho admin/owner.
-      if (request.body.groupId && !hasOverride(request)) {
+      if (request.body.groupId) {
         const group = await prisma.crmTagGroup.findFirst({
           where: { id: request.body.groupId, orgId: user.orgId },
           select: { managedBy: true },
         });
-        if (group?.managedBy === MANAGED_BY_ZALO) {
+        if (!group) return reply.status(404).send({ error: 'Group not found' });
+        if (group.managedBy === MANAGED_BY_ZALO && !hasOverride(request)) {
           return reply.status(403).send({
             error: 'Không thể tạo tag trong nhóm Zalo. Tạo trên app Zalo, hệ thống tự đồng bộ về.',
           });
@@ -142,10 +144,10 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── PATCH /api/v1/crm-tags/:id ──────────────────────────────────────────
-  app.patch('/api/v1/crm-tags/:id', async (request: FastifyRequest<{
+  app.patch<{
     Params: { id: string };
     Body: { name?: string; color?: string; emoji?: string | null; description?: string | null; category?: string | null; order?: number; isActive?: boolean };
-  }>, reply: FastifyReply) => {
+  }>('/api/v1/crm-tags/:id', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const tag = await prisma.crmTag.findFirst({ where: { id: request.params.id, orgId: user.orgId } });
@@ -207,10 +209,10 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
 
   // ── DELETE /api/v1/crm-tags/:id ─────────────────────────────────────────
   // Body { removeFromContacts?: boolean } — true thì strip khỏi Contact.tags trên toàn org.
-  app.delete('/api/v1/crm-tags/:id', async (request: FastifyRequest<{
+  app.delete<{
     Params: { id: string };
-    Body?: { removeFromContacts?: boolean };
-  }>, reply: FastifyReply) => {
+    Body: { removeFromContacts?: boolean };
+  }>('/api/v1/crm-tags/:id', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const tag = await prisma.crmTag.findFirst({ where: { id: request.params.id, orgId: user.orgId } });
@@ -245,7 +247,7 @@ export async function crmTagRoutes(app: FastifyInstance): Promise<void> {
 
   // ── POST /api/v1/crm-tags/reorder — bulk reorder ────────────────────────
   // Body: { ids: string[] } — thứ tự mới, index trong array = order value.
-  app.post('/api/v1/crm-tags/reorder', async (request: FastifyRequest<{ Body: { ids: string[] } }>, reply: FastifyReply) => {
+  app.post<{ Body: { ids: string[] } }>('/api/v1/crm-tags/reorder', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const ids = request.body?.ids || [];

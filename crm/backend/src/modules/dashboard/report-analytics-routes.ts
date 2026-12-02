@@ -1,52 +1,17 @@
 /**
  * report-analytics-routes.ts — Analytics report endpoints for the Reports module.
- * 8 GET endpoints: overview, nick-fleet, sales-performance, pipeline, lead-pool,
- * automation, engagement, audit. All JWT-auth + gated by gateReportAccess, scoped
- * to request.user!.orgId, accept ?from=&to= (defaultDateRange fallback).
- * Follows _API_CONTRACT.md response shapes. Numbers always JS numbers (bigint→Number).
+ * Team data is restricted to the caller's CRM scope. Organization audit uses
+ * the audit grant. Periods accept inclusive YYYY-MM-DD dates.
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { Prisma } from '@prisma/client';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getContactScope } from '../contacts/contact-scope.js';
-
-type QueryParams = Record<string, string>;
-
-/**
- * Phase Marketing+Analytics Scope 2026-05-27 — gate report routes:
- * - admin/owner → full org
- * - leader/deputy → dept-subtree (qua getContactScope cascade)
- * - member thường → 403 (sale không cần xem report team-wide)
- */
-async function gateReportAccess(request: FastifyRequest, reply: FastifyReply): Promise<boolean> {
-  const user = request.user!;
-  if (user.role === 'owner' || user.role === 'admin') return true;
-  const cScope = await getContactScope(user.id, user.orgId, user.role);
-  if (cScope.isOrgAdmin) return true;
-  // Leader/deputy: visibleUserIds.size > 1 (có người dưới dept)
-  if (cScope.visibleUserIds.size > 1) return true;
-  reply.status(403).send({
-    error: 'Sale member không có quyền xem báo cáo team. Liên hệ trưởng phòng.',
-    code: 'reports_member_forbidden',
-  });
-  return false;
-}
-
-function defaultDateRange() {
-  const to = new Date().toISOString().split('T')[0];
-  const from = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-  return { from, to };
-}
+import { authorizedReportScope, canReadOrganizationAudit, idFilter, idsSql } from '../analytics/report-access.js';
+import { invalidReportPeriod, periodMetadata, reportPeriod } from '../analytics/report-period.js';
 
 const N = (v: unknown): number => Number(v ?? 0);
-
-function dateBounds(from: string, to: string) {
-  const start = new Date(from + 'T00:00:00.000Z');
-  const end = new Date(to + 'T00:00:00.000Z');
-  end.setUTCDate(end.getUTCDate() + 1); // inclusive end-of-day
-  return { start, end };
-}
 
 export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -56,13 +21,12 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/overview', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { start, end } = period;
 
       const now = new Date();
       const todayStart = new Date(now.toISOString().split('T')[0] + 'T00:00:00.000Z');
@@ -87,18 +51,18 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
         leadPoolWaiting,
         statuses,
       ] = await Promise.all([
-        prisma.contact.count({ where: { orgId, mergedInto: null } }),
-        prisma.contact.count({ where: { orgId, mergedInto: null, createdAt: { gte: start, lt: end } } }),
+        prisma.contact.count({ where: { orgId, id: idFilter(scope.contactIds), mergedInto: null } }),
+        prisma.contact.count({ where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, createdAt: { gte: start, lt: end } } }),
         prisma.contact.count({
-          where: { orgId, mergedInto: null, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] }, createdAt: { gte: start, lt: end } },
+          where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] }, createdAt: { gte: start, lt: end } },
         }),
         prisma.zaloAccount.findMany({
-          where: { orgId, archivedAt: null },
+          where: { orgId, id: idFilter(scope.accountIds), archivedAt: null },
           select: { status: true },
         }),
-        prisma.appointment.count({ where: { orgId, appointmentDate: { gte: todayStart } } }),
-        prisma.appointment.count({ where: { orgId, status: 'completed', appointmentDate: { gte: start, lt: end } } }),
-        prisma.leadRequest.count({ where: { orgId, releaseReason: null } }),
+        prisma.appointment.count({ where: { orgId, contactId: idFilter(scope.contactIds), appointmentDate: { gte: todayStart } } }),
+        prisma.appointment.count({ where: { orgId, contactId: idFilter(scope.contactIds), status: 'completed', appointmentDate: { gte: start, lt: end } } }),
+        prisma.leadRequest.count({ where: { orgId, contactId: idFilter(scope.contactIds), requestedByUserId: idFilter(scope.userIds), releaseReason: null } }),
         prisma.status.findMany({ where: { orgId }, orderBy: { order: 'asc' }, select: { id: true, name: true } }),
       ]);
 
@@ -106,15 +70,12 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const nicksOnline = nicks.filter((n) => n.status === 'connected').length;
       const nicksNeedRelogin = nicks.filter((n) => n.status !== 'connected').length;
 
-      const totalInRange = await prisma.contact.count({
-        where: { orgId, mergedInto: null, createdAt: { gte: start, lt: end } },
-      });
-      const closeRate = totalInRange > 0 ? Math.round((closedInRange / totalInRange) * 1000) / 10 : 0;
+      const closeRate = newContacts > 0 ? Math.round((closedInRange / newContacts) * 1000) / 10 : 0;
 
       // funnel by status.order
       const funnelCounts = await prisma.contact.groupBy({
         by: ['statusId'],
-        where: { orgId, mergedInto: null, statusId: { not: null } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, statusId: { not: null } },
         _count: true,
       });
       const countByStatus = new Map(funnelCounts.map((f) => [f.statusId, f._count]));
@@ -122,30 +83,34 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // topSales — top 5 by closed
       const salesUsers = await prisma.user.findMany({
-        where: { orgId, isActive: true },
+        where: { orgId, id: idFilter(scope.userIds), isActive: true },
         select: { id: true, fullName: true, departmentMember: { select: { department: { select: { name: true } } } } },
       });
-      const topSalesRaw = await Promise.all(
-        salesUsers.map(async (u) => {
-          const [newC, closed] = await Promise.all([
-            prisma.contact.count({ where: { orgId, mergedInto: null, assignedUserId: u.id, createdAt: { gte: start, lt: end } } }),
-            prisma.contact.count({ where: { orgId, mergedInto: null, assignedUserId: u.id, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] } } }),
-          ]);
-          return {
-            userId: u.id,
-            name: u.fullName,
-            deptName: u.departmentMember?.department?.name || 'Chưa phân phòng',
-            newContacts: newC,
-            sent: 0, // TODO: deepen — heavy message aggregation
-            closed,
-          };
-        })
-      );
-      const topSales = topSalesRaw.sort((a, b) => b.closed - a.closed || b.newContacts - a.newContacts).slice(0, 5);
+      const salesUserIds = salesUsers.map(user => user.id);
+      const assignedContacts = { orgId, id: idFilter(scope.contactIds), mergedInto: null, assignedUserId: { in: salesUserIds } };
+      const [newByUser, closedByUser] = await Promise.all([
+        prisma.contact.groupBy({
+          by: ['assignedUserId'], where: { ...assignedContacts, createdAt: { gte: start, lt: end } }, _count: true,
+        }),
+        prisma.contact.groupBy({
+          by: ['assignedUserId'], where: { ...assignedContacts, statusId: { in: closedStatusIds } }, _count: true,
+        }),
+      ]);
+      const newCount = new Map(newByUser.map(row => [row.assignedUserId, row._count]));
+      const closedCount = new Map(closedByUser.map(row => [row.assignedUserId, row._count]));
+      const topSales = salesUsers.map(user => ({
+        userId: user.id,
+        name: user.fullName,
+        deptName: user.departmentMember?.department?.name || 'Chưa phân phòng',
+        newContacts: newCount.get(user.id) ?? 0,
+        sent: 0, // No sender attribution in this web report.
+        closed: closedCount.get(user.id) ?? 0,
+      })).sort((a, b) => b.closed - a.closed || b.newContacts - a.newContacts || a.userId.localeCompare(b.userId)).slice(0, 5);
 
       // riskNicks — top 5
       const nickRows = await prisma.zaloAccount.findMany({
-        where: { orgId, archivedAt: null },
+        where: { orgId, id: idFilter(scope.accountIds), archivedAt: null },
+        orderBy: { id: 'asc' },
         select: { id: true, displayName: true, status: true, owner: { select: { fullName: true } } },
         take: 50,
       });
@@ -170,8 +135,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       }
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           totalContacts,
           newContacts,
@@ -207,15 +171,15 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/nick-fleet', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
 
       const nickRows = await prisma.zaloAccount.findMany({
-        where: { orgId, archivedAt: null },
+        where: { orgId, id: idFilter(scope.accountIds), archivedAt: null },
+        orderBy: { id: 'asc' },
         select: { id: true, displayName: true, status: true, owner: { select: { fullName: true } } },
       });
 
@@ -251,8 +215,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       }));
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           total,
           online,
@@ -279,13 +242,12 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/sales-performance', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { start, end } = period;
 
       const terminalStatuses = await prisma.status.findMany({
         where: { orgId, isTerminal: true },
@@ -296,7 +258,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const closedFilter = closedStatusIds.length ? closedStatusIds : ['__none__'];
 
       const users = await prisma.user.findMany({
-        where: { orgId, isActive: true },
+        where: { orgId, id: idFilter(scope.userIds), isActive: true },
         select: {
           id: true,
           fullName: true,
@@ -304,37 +266,44 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
         },
       });
 
-      const sales = await Promise.all(
-        users.map(async (u) => {
-          const [contacts, apptGroups, closed, leadPoolUsed] = await Promise.all([
-            prisma.contact.count({ where: { orgId, mergedInto: null, assignedUserId: u.id } }),
-            prisma.appointment.groupBy({
-              by: ['status'],
-              where: { orgId, assignedUserId: u.id, appointmentDate: { gte: start, lt: end } },
-              _count: true,
-            }),
-            prisma.contact.count({ where: { orgId, mergedInto: null, assignedUserId: u.id, statusId: { in: closedFilter } } }),
-            prisma.leadRequest.count({ where: { orgId, requestedByUserId: u.id, requestedAt: { gte: start, lt: end } } }),
-          ]);
-          const apptDone = N(apptGroups.find((g) => g.status === 'completed')?._count);
-          const apptNoShow = N(apptGroups.find((g) => g.status === 'no_show')?._count);
-          const score = closed * 10 + apptDone * 2;
-          return {
-            userId: u.id,
-            name: u.fullName,
-            deptName: u.departmentMember?.department?.name || 'Chưa phân phòng',
-            contacts,
-            sent: 0, // TODO: deepen — heavy message aggregation
-            avgResponseMin: 0, // TODO: deepen — response-time service
-            apptDone,
-            apptNoShow,
-            closed,
-            leadPoolUsed,
-            score,
-          };
-        })
-      );
-      sales.sort((a, b) => b.score - a.score);
+      const userIds = users.map(user => user.id);
+      const assignedUserId = { in: userIds };
+      const contacts = { orgId, id: idFilter(scope.contactIds), mergedInto: null, assignedUserId };
+      const [groupedContacts, groupedAppointments, groupedClosed, groupedLeadRequests] = await Promise.all([
+        prisma.contact.groupBy({ by: ['assignedUserId'], where: contacts, _count: true }),
+        prisma.appointment.groupBy({
+          by: ['assignedUserId', 'status'],
+          where: { orgId, contactId: idFilter(scope.contactIds), assignedUserId, appointmentDate: { gte: start, lt: end } },
+          _count: true,
+        }),
+        prisma.contact.groupBy({ by: ['assignedUserId'], where: { ...contacts, statusId: { in: closedFilter } }, _count: true }),
+        prisma.leadRequest.groupBy({
+          by: ['requestedByUserId'],
+          where: { orgId, contactId: idFilter(scope.contactIds), requestedByUserId: assignedUserId, requestedAt: { gte: start, lt: end } },
+          _count: true,
+        }),
+      ]);
+      const byContacts = new Map(groupedContacts.map(row => [row.assignedUserId, row._count]));
+      const byAppointment = new Map(groupedAppointments.map(row => [row.assignedUserId + ':' + row.status, row._count]));
+      const byClosed = new Map(groupedClosed.map(row => [row.assignedUserId, row._count]));
+      const byLeadRequests = new Map(groupedLeadRequests.map(row => [row.requestedByUserId, row._count]));
+      const sales = users.map(user => {
+        const closed = byClosed.get(user.id) ?? 0;
+        const apptDone = byAppointment.get(user.id + ':completed') ?? 0;
+        return {
+          userId: user.id,
+          name: user.fullName,
+          deptName: user.departmentMember?.department?.name || 'Chưa phân phòng',
+          contacts: byContacts.get(user.id) ?? 0,
+          sent: 0,
+          avgResponseMin: 0,
+          apptDone,
+          apptNoShow: byAppointment.get(user.id + ':no_show') ?? 0,
+          closed,
+          leadPoolUsed: byLeadRequests.get(user.id) ?? 0,
+          score: closed * 10 + apptDone * 2,
+        };
+      }).sort((a, b) => b.score - a.score || a.userId.localeCompare(b.userId));
 
       const activeSales = sales.filter((s) => s.contacts > 0).length;
       const totalSales = sales.length;
@@ -368,8 +337,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       ]; // TODO: deepen — real response-time buckets
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           activeSales,
           totalSales,
@@ -392,13 +360,12 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/pipeline', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { start, end } = period;
 
       const statuses = await prisma.status.findMany({
         where: { orgId },
@@ -410,7 +377,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       const funnelCounts = await prisma.contact.groupBy({
         by: ['statusId'],
-        where: { orgId, mergedInto: null, statusId: { not: null } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, statusId: { not: null } },
         _count: true,
       });
       const countByStatus = new Map(funnelCounts.map((f) => [f.statusId, f._count]));
@@ -426,43 +393,40 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const timeInStage = statuses.map((s) => ({ status: s.name, avgDays: 0 })); // TODO: deepen — avg time in stage
 
       const totalInRange = await prisma.contact.count({
-        where: { orgId, mergedInto: null, createdAt: { gte: start, lt: end } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, createdAt: { gte: start, lt: end } },
       });
       const closedInRange = await prisma.contact.count({
-        where: { orgId, mergedInto: null, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] }, createdAt: { gte: start, lt: end } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] }, createdAt: { gte: start, lt: end } },
       });
       const closeRate = totalInRange > 0 ? Math.round((closedInRange / totalInRange) * 1000) / 10 : 0;
 
-      const leadPoolWaiting = await prisma.leadRequest.count({ where: { orgId, releaseReason: null } });
-      const totalLead = await prisma.leadRequest.count({ where: { orgId } });
-      const autoReturned = await prisma.leadRequest.count({ where: { orgId, autoReturnedAt: { not: null } } });
+      const leadPoolWaiting = await prisma.leadRequest.count({ where: { orgId, contactId: idFilter(scope.contactIds), requestedByUserId: idFilter(scope.userIds), releaseReason: null } });
+      const totalLead = await prisma.leadRequest.count({ where: { orgId, contactId: idFilter(scope.contactIds), requestedByUserId: idFilter(scope.userIds) } });
+      const autoReturned = await prisma.leadRequest.count({ where: { orgId, contactId: idFilter(scope.contactIds), requestedByUserId: idFilter(scope.userIds), autoReturnedAt: { not: null } } });
       const returnRate = totalLead > 0 ? Math.round((autoReturned / totalLead) * 1000) / 10 : 0;
 
-      // bySource — Contact groupBy source with leads + closed
-      const bySourceGroups = await prisma.contact.groupBy({
-        by: ['source'],
-        where: { orgId, mergedInto: null },
-        _count: true,
-      });
-      const bySource = await Promise.all(
-        bySourceGroups.map(async (g) => {
-          const closed = await prisma.contact.count({
-            where: { orgId, mergedInto: null, source: g.source, statusId: { in: closedStatusIds.length ? closedStatusIds : ['__none__'] } },
-          });
-          const leads = g._count;
-          return {
-            source: g.source || 'Không rõ',
-            leads,
-            contactedPct: 0, // TODO: deepen — contacted ratio
-            closed,
-            closeRate: leads > 0 ? Math.round((closed / leads) * 1000) / 10 : 0,
-          };
-        })
-      );
+      const contactScope = { orgId, id: idFilter(scope.contactIds), mergedInto: null };
+      const [bySourceGroups, closedBySource] = await Promise.all([
+        prisma.contact.groupBy({ by: ['source'], where: contactScope, _count: true }),
+        prisma.contact.groupBy({
+          by: ['source'], where: { ...contactScope, statusId: { in: closedStatusIds } }, _count: true,
+        }),
+      ]);
+      const closedCounts = new Map(closedBySource.map(row => [row.source, row._count]));
+      const bySource = bySourceGroups.map(row => {
+        const leads = row._count;
+        const closed = closedCounts.get(row.source) ?? 0;
+        return {
+          source: row.source || 'Không rõ',
+          leads,
+          contactedPct: 0,
+          closed,
+          closeRate: leads > 0 ? Math.round((closed / leads) * 1000) / 10 : 0,
+        };
+      }).sort((a, b) => b.leads - a.leads || a.source.localeCompare(b.source));
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           closeRate,
           avgTimeInStageDays: 0, // TODO: deepen
@@ -484,20 +448,24 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/lead-pool', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { from, to } = period;
+      const { start, end } = period;
       const now = new Date();
+      const contactId = idFilter(scope.contactIds);
+      const visibleUsers = idFilter(scope.userIds);
+      const requestScope = { orgId, contactId, requestedByUserId: visibleUsers };
+      const distributionScope = { orgId, contactId, assignedToUserId: visibleUsers };
 
       const [waiting, totalLead, autoReturned, distributedThisPeriod] = await Promise.all([
-        prisma.leadRequest.count({ where: { orgId, releaseReason: null } }),
-        prisma.leadRequest.count({ where: { orgId } }),
-        prisma.leadRequest.count({ where: { orgId, autoReturnedAt: { not: null } } }),
-        prisma.leadPoolDistribution.count({ where: { orgId, distributedAt: { gte: start, lt: end } } }),
+        prisma.leadRequest.count({ where: { ...requestScope, releaseReason: null } }),
+        prisma.leadRequest.count({ where: { ...requestScope } }),
+        prisma.leadRequest.count({ where: { ...requestScope, autoReturnedAt: { not: null } } }),
+        prisma.leadPoolDistribution.count({ where: { ...distributionScope, distributedAt: { gte: start, lt: end } } }),
       ]);
       const returnRate = totalLead > 0 ? Math.round((autoReturned / totalLead) * 1000) / 10 : 0;
 
@@ -505,10 +473,10 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const [distGroups, users] = await Promise.all([
         prisma.leadPoolDistribution.groupBy({
           by: ['assignedToUserId'],
-          where: { orgId },
+          where: distributionScope,
           _count: true,
         }),
-        prisma.user.findMany({ where: { orgId }, select: { id: true, fullName: true } }),
+        prisma.user.findMany({ where: { orgId, id: visibleUsers }, select: { id: true, fullName: true } }),
       ]);
       const userName = new Map(users.map((u) => [u.id, u.fullName]));
       const receivedByUser = new Map(distGroups.map((g) => [g.assignedToUserId, g._count]));
@@ -516,7 +484,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       // build set of users that appear in either distributions or requests
       const reqGroups = await prisma.leadRequest.groupBy({
         by: ['requestedByUserId'],
-        where: { orgId },
+        where: requestScope,
         _count: true,
       });
       const userIds = new Set<string>();
@@ -526,9 +494,9 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const byUser = await Promise.all(
         Array.from(userIds).map(async (uid) => {
           const [holding, returned, overdue] = await Promise.all([
-            prisma.leadRequest.count({ where: { orgId, requestedByUserId: uid, releaseReason: null } }),
-            prisma.leadRequest.count({ where: { orgId, requestedByUserId: uid, releaseReason: { in: ['auto_return', 'manual_return'] } } }),
-            prisma.leadRequest.count({ where: { orgId, requestedByUserId: uid, releaseReason: null, expiresAt: { lt: now } } }),
+            prisma.leadRequest.count({ where: { ...requestScope, requestedByUserId: uid, releaseReason: null } }),
+            prisma.leadRequest.count({ where: { ...requestScope, requestedByUserId: uid, releaseReason: { in: ['auto_return', 'manual_return'] } } }),
+            prisma.leadRequest.count({ where: { ...requestScope, requestedByUserId: uid, releaseReason: null, expiresAt: { lt: now } } }),
           ]);
           return {
             userId: uid,
@@ -543,7 +511,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // stuck: Contact with stuckSinceAggregate not null, top 10
       const stuckContacts = await prisma.contact.findMany({
-        where: { orgId, mergedInto: null, stuckSinceAggregate: { not: null } },
+        where: { orgId, id: contactId, assignedUserId: visibleUsers, mergedInto: null, stuckSinceAggregate: { not: null } },
         orderBy: { stuckSinceAggregate: 'asc' },
         take: 10,
         select: {
@@ -587,13 +555,16 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/automation', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
+      if (scope.userIds !== null) {
+        return reply.code(403).send({ error: 'Organization report access is required', code: 'reports_org_forbidden' });
+      }
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const last24h = new Date(Date.now() - 24 * 3600000);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { from, to } = period;
+      const last24h = new Date(Date.now() - 24 * 3_600_000);
 
       const sequences = await prisma.automationSequence.findMany({
         where: { orgId },
@@ -706,22 +677,22 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/engagement', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { start, end } = period;
 
       const now = new Date();
       const days28Start = new Date(now.getTime() - 27 * 86400000);
       days28Start.setUTCHours(0, 0, 0, 0);
+      const heatmapEnd = new Date(days28Start.getTime() + 28 * 86400000);
 
       // pattern distribution
       const patternGroups = await prisma.contact.groupBy({
         by: ['engagementPattern'],
-        where: { orgId, mergedInto: null, engagementPattern: { not: null } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, engagementPattern: { not: null } },
         _count: true,
       });
       const patternDist = patternGroups.map((g) => ({ pattern: g.engagementPattern || 'unknown', count: g._count }));
@@ -733,27 +704,27 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // customerInitiatedPct = % ngày KH nhắn trước (Boolean → count true / total).
       const [ciTrue, ciTotal] = await Promise.all([
-        prisma.contactEngagementDaily.count({ where: { orgId, date: { gte: start, lt: end }, customerInitiated: true } }),
-        prisma.contactEngagementDaily.count({ where: { orgId, date: { gte: start, lt: end } } }),
+        prisma.contactEngagementDaily.count({ where: { orgId, contactId: idFilter(scope.contactIds), date: { gte: start, lt: end }, customerInitiated: true } }),
+        prisma.contactEngagementDaily.count({ where: { orgId, contactId: idFilter(scope.contactIds), date: { gte: start, lt: end } } }),
       ]);
       const customerInitiatedPct = ciTotal ? Math.round((ciTrue / ciTotal) * 1000) / 10 : 0;
 
       // heatmap: top 15 contacts by recent sum(dailyIntensity)
       const intensityGroups = await prisma.contactEngagementDaily.groupBy({
         by: ['contactId'],
-        where: { orgId, date: { gte: days28Start } },
+        where: { orgId, contactId: idFilter(scope.contactIds), date: { gte: days28Start, lt: heatmapEnd } },
         _sum: { dailyIntensity: true },
         orderBy: { _sum: { dailyIntensity: 'desc' } },
         take: 15,
       });
       const topContactIds = intensityGroups.map((g) => g.contactId);
       const heatContacts = await prisma.contact.findMany({
-        where: { id: { in: topContactIds.length ? topContactIds : ['__none__'] } },
+        where: { orgId, id: { in: topContactIds } },
         select: { id: true, fullName: true },
       });
       const heatNameMap = new Map(heatContacts.map((c) => [c.id, c.fullName]));
       const dailyRows = await prisma.contactEngagementDaily.findMany({
-        where: { orgId, contactId: { in: topContactIds.length ? topContactIds : ['__none__'] }, date: { gte: days28Start } },
+        where: { orgId, contactId: { in: topContactIds }, date: { gte: days28Start, lt: heatmapEnd } },
         select: { contactId: true, date: true, dailyIntensity: true },
       });
       const bucket = (v: number) => {
@@ -787,7 +758,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // interactionTypes — sum over range
       const interAgg = await prisma.contactEngagementDaily.aggregate({
-        where: { orgId, date: { gte: start, lt: end } },
+        where: { orgId, contactId: idFilter(scope.contactIds), date: { gte: start, lt: end } },
         _sum: {
           inboundMsgCount: true,
           outboundMsgCount: true,
@@ -810,7 +781,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // cooling: top 5 contacts pattern cooling/cold
       const coolingContacts = await prisma.contact.findMany({
-        where: { orgId, mergedInto: null, engagementPattern: { in: ['cooling', 'cold'] } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, engagementPattern: { in: ['cooling', 'cold'] } },
         orderBy: { stuckSinceAggregate: 'asc' },
         take: 5,
         select: { id: true, fullName: true, leadScore: true, stuckSinceAggregate: true, assignedUser: { select: { fullName: true } } },
@@ -827,7 +798,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // hot: top 5 contacts pattern hot/champion
       const hotContacts = await prisma.contact.findMany({
-        where: { orgId, mergedInto: null, engagementPattern: { in: ['hot', 'champion'] } },
+        where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, engagementPattern: { in: ['hot', 'champion'] } },
         orderBy: { leadScore: 'desc' },
         take: 5,
         select: { id: true, fullName: true, leadScore: true, engagementPattern: true, assignedUser: { select: { fullName: true } } },
@@ -841,8 +812,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       }));
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           hotCount,
           coolingCount,
@@ -866,12 +836,13 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // ─────────────────────────────────────────────────────────────────────────
   app.get('/api/v1/reports/audit', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      if (!await canReadOrganizationAudit(request)) {
+        return reply.code(403).send({ error: 'Organization audit access is required', code: 'reports_audit_forbidden' });
+      }
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const { start, end } = period;
 
       const now = new Date();
       const todayStart = new Date(now.toISOString().split('T')[0] + 'T00:00:00.000Z');
@@ -897,8 +868,8 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // activity feed — latest 20
       const activityRows = await prisma.activityLog.findMany({
-        where: { orgId },
-        orderBy: { createdAt: 'desc' },
+        where: { orgId, createdAt: { gte: start, lt: end } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         take: 20,
         select: {
           id: true,
@@ -928,7 +899,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       // disconnects — ZaloAccountStatusLog disconnect events 24h
       const disconnectRows = await prisma.zaloAccountStatusLog.findMany({
         where: { orgId, status: 'disconnected', startedAt: { gte: last24h } },
-        orderBy: { startedAt: 'desc' },
+        orderBy: [{ startedAt: 'desc' }, { id: 'asc' }],
         take: 50,
         select: {
           startedAt: true,
@@ -947,8 +918,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       }));
 
       return {
-        from,
-        to,
+        ...periodMetadata(period),
         kpis: {
           changesToday,
           cronOk: cronJobs.filter((c) => c.ok).length, // khớp với systemHealth.cronJobs
@@ -976,14 +946,16 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
   // dùng CRM HIỆU QUẢ = kết quả (chốt + lịch hẹn xong) ÷ giờ dùng. Login (security) neo phiên.
   app.get('/api/v1/reports/crm-usage', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      if (!(await gateReportAccess(request, reply))) return;
+      const scope = await authorizedReportScope(request, reply);
+      if (!scope) return;
       const { orgId } = request.user!;
-      const query = request.query as QueryParams;
-      const { from: dF, to: dT } = defaultDateRange();
-      const from = query.from || dF;
-      const to = query.to || dT;
-      const { start, end } = dateBounds(from, to);
-      const todayStart = new Date(new Date().toISOString().split('T')[0] + 'T00:00:00.000Z');
+      const period = reportPeriod(request.query as { from?: string; to?: string });
+      if (!period) return reply.code(400).send(invalidReportPeriod);
+      const vietnamOffset = 7 * 3_600_000;
+      const start = new Date(period.start.getTime() - vietnamOffset);
+      const end = new Date(period.end.getTime() - vietnamOffset);
+      const localToday = new Date(Date.now() + vietnamOffset).toISOString().slice(0, 10);
+      const todayStart = new Date(new Date(localToday + 'T00:00:00Z').getTime() - vietnamOffset);
 
       // category → tên module hiển thị. security/system/admin = phụ trợ (vẫn tính giờ, không là "module chính").
       const MODULE_MAP: Record<string, string> = {
@@ -995,7 +967,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // Sale list + phòng ban.
       const users = await prisma.user.findMany({
-        where: { orgId, isActive: true },
+        where: { orgId, id: idFilter(scope.userIds), isActive: true },
         select: { id: true, fullName: true, departmentMember: { select: { department: { select: { name: true } } } } },
       });
       const userMap = new Map(users.map((u) => [u.id, {
@@ -1015,14 +987,22 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const terminal = await prisma.status.findMany({ where: { orgId, isTerminal: true }, select: { id: true, name: true } });
       const wonIds = terminal.filter((s) => (s.name || '').includes('Chốt')).map((s) => s.id);
       const closedFilter = wonIds.length > 0 ? wonIds : terminal.map((s) => s.id);
-      const outcomes = await Promise.all(saleIds.map(async (uid) => {
-        const [closed, apptDone] = await Promise.all([
-          prisma.contact.count({ where: { orgId, mergedInto: null, assignedUserId: uid, statusId: { in: closedFilter } } }),
-          prisma.appointment.count({ where: { orgId, assignedUserId: uid, status: 'completed', appointmentDate: { gte: start, lt: end } } }),
-        ]);
-        return { uid, closed, apptDone };
-      }));
-      const outcomeMap = new Map(outcomes.map((o) => [o.uid, o]));
+      const assignedUserId = { in: saleIds };
+      const [closedByUser, completedByUser] = await Promise.all([
+        prisma.contact.groupBy({
+          by: ['assignedUserId'],
+          where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, assignedUserId, statusId: { in: closedFilter } },
+          _count: true,
+        }),
+        prisma.appointment.groupBy({
+          by: ['assignedUserId'],
+          where: { orgId, contactId: idFilter(scope.contactIds), assignedUserId, status: 'completed', appointmentDate: { gte: start, lt: end } },
+          _count: true,
+        }),
+      ]);
+      const closedCount = new Map(closedByUser.map(row => [row.assignedUserId, row._count]));
+      const completedCount = new Map(completedByUser.map(row => [row.assignedUserId, row._count]));
+      const outcomeMap = new Map(saleIds.map(uid => [uid, { closed: closedCount.get(uid) ?? 0, apptDone: completedCount.get(uid) ?? 0 }]));
 
       // Thêm dữ liệu cho phễu (C: tin gửi → KH phản hồi → lịch hẹn → chốt) + so sánh kỳ (D).
       const periodMs = end.getTime() - start.getTime();
@@ -1034,16 +1014,17 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
             where: { orgId, actorType: 'user', userId: { in: saleIds }, createdAt: { gte: prevStart, lt: start } },
             select: { userId: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: 100000,
           }),
-        prisma.$queryRaw<Array<{ uid: string; sent: bigint }>>`
+        tenantTransaction(tx => tx.$queryRaw<Array<{ uid: string; sent: bigint }>>`
           SELECT za.owner_user_id AS uid, COUNT(*) AS sent
           FROM messages m
           JOIN conversations c ON c.id = m.conversation_id
           JOIN zalo_accounts za ON za.id = c.zalo_account_id
-          WHERE c.org_id = ${orgId} AND m.sender_type = 'self' AND za.owner_user_id IS NOT NULL
+          WHERE c.org_id = ${orgId} AND m.sender_type = 'self' AND za.owner_user_id = ANY(${saleIds}::text[])
+            ${idsSql(Prisma.sql`c.zalo_account_id`, scope.accountIds)}
             AND m.sent_at >= ${start} AND m.sent_at < ${end}
-          GROUP BY za.owner_user_id`,
-        prisma.appointment.groupBy({ by: ['assignedUserId'], where: { orgId, appointmentDate: { gte: start, lt: end } }, _count: true }),
-        prisma.contact.groupBy({ by: ['assignedUserId'], where: { orgId, mergedInto: null, lastInboundAt: { gte: start, lt: end } }, _count: true }),
+          GROUP BY za.owner_user_id`),
+        prisma.appointment.groupBy({ by: ['assignedUserId'], where: { orgId, contactId: idFilter(scope.contactIds), assignedUserId: { in: saleIds }, appointmentDate: { gte: start, lt: end } }, _count: true }),
+        prisma.contact.groupBy({ by: ['assignedUserId'], where: { orgId, id: idFilter(scope.contactIds), mergedInto: null, assignedUserId: { in: saleIds }, lastInboundAt: { gte: start, lt: end } }, _count: true }),
       ]);
       const sentBySale = new Map(sentRows.map((r) => [r.uid, Number(r.sent)]));
       const apptBySale = new Map(apptGroups.map((g) => [g.assignedUserId, g._count]));
@@ -1051,7 +1032,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
 
       // Gom theo sale theo NGÀY (giờ VN); sessionize TỪNG NGÀY (phiên không vắt nửa đêm) →
       // vừa ra giờ dùng/ngày (line chart) vừa tổng. Đồng thời dựng hourHeat (thứ × giờ).
-      const TZ = 7 * 3600_000, GAP = 30 * 60_000, FLOOR = 5 * 60_000;
+      const TZ = vietnamOffset, GAP = 30 * 60_000, FLOOR = 5 * 60_000;
       const dayKey = (ms: number) => new Date(ms + TZ).toISOString().slice(0, 10);
       function dayActiveMs(ts: number[]): number {
         if (!ts.length) return 0;
@@ -1121,7 +1102,7 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const maxEff = Math.max(0.0001, ...bySaleRaw.map((s) => s.effRaw));
       const bySale = bySaleRaw
         .map(({ effRaw, dayMs, ...s }) => ({ ...s, effScore: Math.round((effRaw / maxEff) * 100) }))
-        .sort((a, b) => b.effScore - a.effScore || b.results - a.results);
+        .sort((a, b) => b.effScore - a.effScore || b.results - a.results || a.userId.localeCompare(b.userId));
 
       // (#1) Line chart: giờ dùng/ngày, mỗi sale 1 đường. Top 8 sale (nhiều giờ nhất) cho dễ đọc.
       const PALETTE = ['#1786be', '#7a4fb0', '#b0734f', '#4fb09a', '#b04f6e', '#5b8def', '#d39237', '#157f3c'];
@@ -1182,7 +1163,8 @@ export async function reportAnalyticsRoutes(app: FastifyInstance): Promise<void>
       const topModule = moduleUsage[0]?.label || '—';
 
       return {
-        from, to,
+        ...periodMetadata(period), timezone: 'Asia/Ho_Chi_Minh',
+        sampleLimit: 100000, sampleMayBeTruncated: events.length === 100000 || prevEvents.length === 100000,
         kpis: { activeSalesToday, avgActiveMinPerDay, totalActions, topModule },
         bySale, moduleUsage, dailySeries, days: dayList, hourHeat, funnel, compare,
         note: 'Thời gian dùng là ƯỚC TÍNH từ nhịp thao tác trên CRM (chưa có tracking phiên chính xác).',

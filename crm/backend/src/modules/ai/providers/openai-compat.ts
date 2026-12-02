@@ -1,3 +1,6 @@
+import { providerFetch } from './provider-http.js';
+import { trustedProviderBaseUrl } from '../provider-registry.js';
+
 /**
  * Shared handler for OpenAI-compatible chat/completions API.
  * Works with: OpenAI, Qwen (dashscope compat mode), Kimi (Moonshot).
@@ -12,11 +15,12 @@ export async function generateWithOpenaiCompat(
   // OpenAI thế hệ mới (gpt-5.x / o-series) bỏ `max_tokens`, đòi `max_completion_tokens`.
   // Qwen/Kimi (compat mode cũ) vẫn dùng `max_tokens` → cho phép caller chọn tên tham số.
   tokenParam: 'max_tokens' | 'max_completion_tokens' = 'max_tokens',
+  deploymentBaseUrl?: string,
 ) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
+  const timeout = setTimeout(() => controller.abort(), 25_000);
   try {
-    const response = await fetch(url, {
+    const response = await providerFetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -31,7 +35,7 @@ export async function generateWithOpenaiCompat(
         [tokenParam]: maxTokens,
       }),
       signal: controller.signal,
-    });
+    }, deploymentBaseUrl);
 
     if (!response.ok) {
       const status = response.status;
@@ -70,18 +74,25 @@ export type TurnResult = {
 };
 type TurnInput = {
   baseUrl: string;
+  deploymentBaseUrl?: string;
   apiKey: string;
   model: string;
   reasoning: string;
   messages: TurnMessage[];
   tools: ModelTool[];
 };
+function fetchOpenaiTurn(input: TurnInput, path: string, request: Parameters<typeof providerFetch>[1]) {
+  const url = input.baseUrl.replace(/\/$/, '') + path;
+  return input.deploymentBaseUrl === undefined
+    ? fetch(url, { ...request, redirect: 'error' })
+    : providerFetch(url, request, trustedProviderBaseUrl(input.baseUrl, input.deploymentBaseUrl));
+}
+
 export const lunaModel = 'gpt-5.6-luna';
 export async function openaiTurn(input: TurnInput): Promise<TurnResult> {
   if (input.model === lunaModel) return responsesTurn(input);
-  const response = await fetch(input.baseUrl.replace(/\/$/, '') + '/v1/chat/completions', {
+  const response = await fetchOpenaiTurn(input, '/v1/chat/completions', {
     method: 'POST',
-    redirect: 'error',
     signal: AbortSignal.timeout(25000),
     headers: { Authorization: 'Bearer ' + input.apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -169,9 +180,8 @@ async function responsesTurn(input: TurnInput): Promise<TurnResult> {
       history.push({ type: 'function_call_output', call_id: message.tool_call_id, output: message.content });
     else history.push({ role: message.role, content: message.content });
   }
-  const response = await fetch(input.baseUrl.replace(/\/$/, '') + '/v1/responses', {
+  const response = await fetchOpenaiTurn(input, '/v1/responses', {
     method: 'POST',
-    redirect: 'error',
     signal: AbortSignal.timeout(25000),
     headers: { Authorization: 'Bearer ' + input.apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({

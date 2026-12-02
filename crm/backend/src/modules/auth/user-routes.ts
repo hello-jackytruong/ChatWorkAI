@@ -4,39 +4,33 @@
  * Role-based access: owner > admin > member.
  */
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware, requireActiveUser } from './auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
+import { mayManageEmployee } from '../rbac/permission-delegation.js';
+import { auditOrganizationAction, isOrganizationMcp, runOrganizationAction } from '../mcp-auth/organization-actions.js';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/utils/logger.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { sendSystemNotificationToUser } from '../system-notifications/system-notify-service.js';
 
-// 2026-06-09 (anh chốt audit) — ghi nhật ký hành động admin vào ActivityLog có sẵn
-// (category='admin'), KHÔNG tạo model mới. Fire-and-forget: lỗi log KHÔNG chặn nghiệp vụ.
-async function writeAudit(
-  actor: { id: string; orgId: string; email?: string },
+async function ownsActiveRecords(orgId: string, userId: string) {
+  const [contact, nick, appointment] = await Promise.all([
+    prisma.contact.findFirst({ where: { orgId, assignedUserId: userId }, select: { id: true } }),
+    prisma.zaloAccount.findFirst({ where: { orgId, ownerUserId: userId, archivedAt: null }, select: { id: true } }),
+    prisma.appointment.findFirst({ where: { orgId, assignedUserId: userId, status: 'scheduled' }, select: { id: true } }),
+  ]);
+  return Boolean(contact || nick || appointment);
+}
+
+function writeAudit(
+  actor: { id: string; orgId: string },
   action: string,
   targetUserId: string | null,
-  details: Record<string, unknown>,
+  details: Record<string, string | number | boolean | null> = {},
 ) {
-  try {
-    await prisma.activityLog.create({
-      data: {
-        orgId: actor.orgId,
-        userId: actor.id,
-        actorType: 'user',
-        category: 'admin',
-        action,
-        entityType: 'user',
-        entityId: targetUserId,
-        details: details as any,
-      },
-    });
-  } catch (e) {
-    logger.warn(`[audit] write fail action=${action}: ${(e as Error)?.message}`);
-  }
+  return auditOrganizationAction(actor, action, 'user', targetUserId, details);
 }
 
 export async function userRoutes(app: FastifyInstance) {
@@ -76,16 +70,21 @@ export async function userRoutes(app: FastifyInstance) {
     return { users: masked };
   });
 
-  // POST /api/v1/users — create user (owner/admin only)
-  app.post('/api/v1/users', async (request: FastifyRequest, reply: FastifyReply) => {
-    const currentUser = request.user!;
-    if (!['owner', 'admin'].includes(currentUser.role)) {
-      return reply.status(403).send({ error: 'Không có quyền' });
-    }
+  app.get('/api/v1/users/creation-handoff', { preHandler: [requireGrant('user', 'access'), requireGrant('user', 'create')] }, async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return { status: 'requires_web', settingsPath: '/settings/rbac/users?create=password' };
+  });
 
-    const { email, phone: rawPhone, fullName, password, role = 'member', teamId } = request.body as any;
-    if (!fullName || !password) {
-      return reply.status(400).send({ error: 'Họ tên và mật khẩu là bắt buộc' });
+  // POST /api/v1/users — create user (owner/admin only)
+  app.post('/api/v1/users', { preHandler: requireGrant('user', 'create') }, async (request: FastifyRequest, reply: FastifyReply) => {
+    if (isOrganizationMcp(request)) return reply.code(403).send({ code: 'USE_WEB_FOR_PASSWORD' });
+    const currentUser = request.user!;
+    const { email, phone: rawPhone, fullName, password, role = 'member', teamId } = (request.body ?? {}) as {
+      email?: string; phone?: string; fullName?: string; password?: string; role?: string; teamId?: string;
+    };
+    if (typeof fullName !== 'string' || fullName.trim().length < 2 || fullName.trim().length > 80 ||
+        typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
+      return reply.status(400).send({ error: 'Họ tên hoặc mật khẩu không hợp lệ' });
     }
     // Phase Onboarding v1 2026-05-24 — sale VN chỉ cần SĐT, email optional.
     // Bắt buộc ít nhất 1 trong 2 (email hoặc phone) để có identifier login.
@@ -107,11 +106,14 @@ export async function userRoutes(app: FastifyInstance) {
       if (existingPhone) return reply.status(400).send({ error: 'Số điện thoại đã tồn tại' });
     }
 
-    if (role === 'owner') return reply.status(400).send({ error: 'Không thể tạo thêm owner' });
+    if (!['member', 'admin'].includes(role)) return reply.status(400).send({ error: 'Role không hợp lệ' });
     if (role === 'admin' && currentUser.role !== 'owner') {
       return reply.status(403).send({ error: 'Chỉ owner có thể tạo admin' });
     }
 
+    if (teamId && !await prisma.team.findFirst({ where: { id: teamId, orgId: currentUser.orgId }, select: { id: true } })) {
+      return reply.code(404).send({ code: 'TEAM_NOT_FOUND' });
+    }
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
       data: {
@@ -119,7 +121,7 @@ export async function userRoutes(app: FastifyInstance) {
         orgId: currentUser.orgId,
         email: trimmedEmail,
         phone: normalizedPhone,
-        fullName,
+        fullName: fullName.trim(),
         passwordHash,
         role,
         teamId: teamId || null,
@@ -139,7 +141,7 @@ export async function userRoutes(app: FastifyInstance) {
       },
     });
 
-    logger.info(`User created: ${user.email || user.phone} by ${currentUser.email} (onboarding pending)`);
+    await writeAudit(currentUser, 'user.create', user.id, { role });
     return user;
   });
 
@@ -147,23 +149,44 @@ export async function userRoutes(app: FastifyInstance) {
   app.put('/api/v1/users/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const currentUser = request.user!;
     const { id } = request.params as { id: string };
+    const mcp = isOrganizationMcp(request);
+    const isAdministrator = currentUser.role === 'owner' || currentUser.role === 'admin';
 
-    if (!['owner', 'admin'].includes(currentUser.role) && currentUser.id !== id) {
-      return reply.status(403).send({ error: 'Không có quyền' });
+    if (!isAdministrator && (mcp || currentUser.id !== id)) return reply.code(403).send({ code: 'USER_EDIT_DENIED' });
+    const { fullName, email, phone: rawPhone, role, teamId, isActive } = (request.body ?? {}) as {
+      fullName?: string; email?: string | null; phone?: string | null; role?: string; teamId?: string | null; isActive?: boolean;
+    };
+    const target = await prisma.user.findFirst({
+      where: { id, orgId: currentUser.orgId }, select: { id: true, role: true, isActive: true },
+    });
+    if (!target) return reply.code(404).send({ code: 'USER_NOT_FOUND' });
+    if (currentUser.id !== id && !mayManageEmployee(currentUser, target)) {
+      return reply.code(403).send({ code: 'USER_EDIT_DENIED' });
     }
-
-    const { fullName, email, phone: rawPhone, role, teamId, isActive } = request.body as any;
-
-    if (id === currentUser.id && role && role !== currentUser.role) {
-      return reply.status(400).send({ error: 'Không thể thay đổi role của chính mình' });
+    if ((role !== undefined || isActive !== undefined) &&
+        (currentUser.role !== 'owner' || id === currentUser.id)) {
+      return reply.code(403).send({ code: 'USER_LIFECYCLE_DENIED' });
     }
-
-    const updateData: any = {};
-    if (fullName !== undefined) updateData.fullName = fullName;
-    if (email !== undefined) updateData.email = email;
-    if (role !== undefined && currentUser.role === 'owner') updateData.role = role;
-    if (teamId !== undefined) updateData.teamId = teamId || null;
-    if (isActive !== undefined && currentUser.role === 'owner') updateData.isActive = isActive;
+    if (role !== undefined && !['admin', 'member'].includes(role)) return reply.code(400).send({ code: 'INVALID_USER_ROLE' });
+    if (isActive !== undefined && typeof isActive !== 'boolean') return reply.code(400).send({ code: 'INVALID_USER_STATUS' });
+    if (fullName !== undefined && (typeof fullName !== 'string' || fullName.trim().length < 2 || fullName.trim().length > 80)) {
+      return reply.code(400).send({ code: 'INVALID_USER_NAME' });
+    }
+    if (isActive === false && target.isActive && await ownsActiveRecords(currentUser.orgId, id)) {
+      return reply.code(409).send({ error: 'Bàn giao khách hàng, nick hoặc lịch hẹn trước khi vô hiệu hóa', code: 'USER_HANDOFF_REQUIRED' });
+    }
+    if (teamId !== undefined && !isAdministrator) return reply.code(403).send({ code: 'USER_TEAM_ASSIGNMENT_DENIED' });
+    if (teamId && !await prisma.team.findFirst({ where: { id: teamId, orgId: currentUser.orgId }, select: { id: true } })) {
+      return reply.code(404).send({ code: 'TEAM_NOT_FOUND' });
+    }
+    const updateData: {
+      fullName?: string; email?: string | null; role?: string; teamId?: string | null; isActive?: boolean;
+      phone?: string | null; jwtTokenVersion?: { increment: number };
+    } = {
+      fullName: fullName?.trim(), email, role, teamId, isActive,
+      ...((role && role !== target.role || isActive !== undefined && isActive !== target.isActive) &&
+        { jwtTokenVersion: { increment: 1 } }),
+    };
 
     // 2026-06-09 (anh báo "không sửa được SĐT nick cũ để giải phóng số"): cho phép
     // owner/admin sửa SĐT user. Normalize 84xxx + check trùng với user KHÁC (loại
@@ -176,10 +199,10 @@ export async function userRoutes(app: FastifyInstance) {
         if (!normalizedPhone) {
           return reply.status(400).send({ error: 'Số điện thoại không hợp lệ' });
         }
-        const dupPhone = await prisma.user.findUnique({ where: { phone: normalizedPhone } });
+        const dupPhone = await prisma.user.findUnique({ where: { phone: normalizedPhone }, select: { id: true } });
         if (dupPhone && dupPhone.id !== id) {
           return reply.status(409).send({
-            error: `Số điện thoại đã được dùng bởi nhân viên "${dupPhone.fullName}"${dupPhone.isActive ? '' : ' (đang vô hiệu)'}. Hãy xoá/đổi số của nhân viên đó trước, hoặc dùng số khác.`,
+            error: 'Số điện thoại đã được dùng bởi nhân viên khác.',
             code: 'PHONE_TAKEN',
           });
         }
@@ -201,6 +224,9 @@ export async function userRoutes(app: FastifyInstance) {
       },
     });
 
+    await writeAudit(currentUser, role === undefined ? 'user.update' : 'user.role_change', id, {
+      ...(role !== undefined && { role }), ...(isActive !== undefined && { isActive }),
+    });
     return user;
   });
 
@@ -279,12 +305,20 @@ export async function userRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'Không thể xóa chính mình' });
     }
 
-    await prisma.user.update({
-      where: { id, orgId: currentUser.orgId },
-      data: { isActive: false },
+    const target = await prisma.user.findFirst({
+      where: { id, orgId: currentUser.orgId }, select: { role: true, isActive: true },
     });
-
-    await writeAudit(currentUser, 'user.deactivate', id, {});
+    if (!target) return reply.code(404).send({ code: 'USER_NOT_FOUND' });
+    if (target.role === 'owner') return reply.code(403).send({ code: 'USER_LIFECYCLE_DENIED' });
+    if (target.isActive && await ownsActiveRecords(currentUser.orgId, id)) {
+      return reply.code(409).send({ error: 'Bàn giao khách hàng, nick hoặc lịch hẹn trước khi vô hiệu hóa', code: 'USER_HANDOFF_REQUIRED' });
+    }
+    if (target.isActive) {
+      await prisma.user.update({
+        where: { id, orgId: currentUser.orgId }, data: { isActive: false, jwtTokenVersion: { increment: 1 } },
+      });
+      await writeAudit(currentUser, 'user.deactivate', id);
+    }
     return { success: true };
   });
 
@@ -310,61 +344,64 @@ export async function userRoutes(app: FastifyInstance) {
 
     // Cả 2 user phải cùng org + người nhận đang hoạt động.
     const [fromU, toU] = await Promise.all([
-      prisma.user.findFirst({ where: { id: fromUserId, orgId: currentUser.orgId }, select: { id: true, fullName: true } }),
+      prisma.user.findFirst({ where: { id: fromUserId, orgId: currentUser.orgId }, select: { id: true, fullName: true, role: true } }),
       prisma.user.findFirst({ where: { id: toUserId, orgId: currentUser.orgId }, select: { id: true, fullName: true, isActive: true } }),
     ]);
     if (!fromU) return reply.status(404).send({ error: 'Không tìm thấy nhân viên bàn giao' });
+    if (fromU.role === 'owner' && currentUser.role !== 'owner') return reply.code(403).send({ code: 'USER_HANDOFF_DENIED' });
     if (!toU) return reply.status(404).send({ error: 'Không tìm thấy người nhận' });
     if (!toU.isActive) return reply.status(400).send({ error: 'Người nhận đang bị vô hiệu, chọn người khác' });
 
-    const result = await prisma.$transaction(async (tx) => {
-      let contacts = 0, nicks = 0, appointments = 0, accesses = 0;
-      if (t.contacts) {
-        contacts = (await tx.contact.updateMany({
-          where: { orgId: currentUser.orgId, assignedUserId: fromUserId },
-          data: { assignedUserId: toUserId },
-        })).count;
-        // ContactAccess: chuyển quyền xem KH (bỏ qua nếu người nhận đã có để tránh đụng unique).
-        const existing = await tx.contactAccess.findMany({
-          where: { orgId: currentUser.orgId, userId: toUserId },
-          select: { contactId: true },
-        });
-        const have = new Set(existing.map((e) => e.contactId));
-        const fromAccess = await tx.contactAccess.findMany({
-          where: { orgId: currentUser.orgId, userId: fromUserId },
-          select: { id: true, contactId: true },
-        });
-        const movable = fromAccess.filter((a) => !have.has(a.contactId)).map((a) => a.id);
-        if (movable.length > 0) {
-          accesses = (await tx.contactAccess.updateMany({
-            where: { id: { in: movable } },
-            data: { userId: toUserId },
+    return runOrganizationAction(request, reply, async () => {
+      const result = await tenantTransaction(async (tx) => {
+        let contacts = 0, nicks = 0, appointments = 0, accesses = 0;
+        if (t.contacts) {
+          contacts = (await tx.contact.updateMany({
+            where: { orgId: currentUser.orgId, assignedUserId: fromUserId },
+            data: { assignedUserId: toUserId },
+          })).count;
+          // ContactAccess: chuyển quyền xem KH (bỏ qua nếu người nhận đã có để tránh đụng unique).
+          const existing = await tx.contactAccess.findMany({
+            where: { orgId: currentUser.orgId, userId: toUserId },
+            select: { contactId: true },
+          });
+          const have = new Set(existing.map((e) => e.contactId));
+          const fromAccess = await tx.contactAccess.findMany({
+            where: { orgId: currentUser.orgId, userId: fromUserId },
+            select: { id: true, contactId: true },
+          });
+          const movable = fromAccess.filter((a) => !have.has(a.contactId)).map((a) => a.id);
+          if (movable.length > 0) {
+            accesses = (await tx.contactAccess.updateMany({
+              where: { id: { in: movable } },
+              data: { userId: toUserId },
+            })).count;
+          }
+        }
+        if (t.nicks) {
+          nicks = (await tx.zaloAccount.updateMany({
+            where: { orgId: currentUser.orgId, ownerUserId: fromUserId },
+            data: { ownerUserId: toUserId },
           })).count;
         }
-      }
-      if (t.nicks) {
-        nicks = (await tx.zaloAccount.updateMany({
-          where: { orgId: currentUser.orgId, ownerUserId: fromUserId },
-          data: { ownerUserId: toUserId },
-        })).count;
-      }
-      if (t.appointments) {
-        appointments = (await tx.appointment.updateMany({
-          where: { orgId: currentUser.orgId, assignedUserId: fromUserId },
-          data: { assignedUserId: toUserId },
-        })).count;
-      }
-      return { contacts, nicks, appointments, accesses };
-    });
+        if (t.appointments) {
+          appointments = (await tx.appointment.updateMany({
+            where: { orgId: currentUser.orgId, assignedUserId: fromUserId },
+            data: { assignedUserId: toUserId },
+          })).count;
+        }
+        return { contacts, nicks, appointments, accesses };
+      });
 
-    logger.info(
-      `[handoff] ${currentUser.email} bàn giao ${fromU.fullName}→${toU.fullName}: ` +
-      `${result.contacts} KH, ${result.nicks} nick, ${result.appointments} lịch hẹn, ${result.accesses} quyền xem`,
-    );
-    await writeAudit(currentUser, 'user.handoff', fromUserId, {
-      fromName: fromU.fullName, toUserId, toName: toU.fullName, ...result,
+      logger.info(
+        `[handoff] ${currentUser.email} bàn giao ${fromU.fullName}→${toU.fullName}: ` +
+        `${result.contacts} KH, ${result.nicks} nick, ${result.appointments} lịch hẹn, ${result.accesses} quyền xem`,
+      );
+      await writeAudit(currentUser, 'user.handoff', fromUserId, {
+        fromName: fromU.fullName, toUserId, toName: toU.fullName, ...result,
+      });
+      return { success: true, from: fromU.fullName, to: toU.fullName, ...result };
     });
-    return { success: true, from: fromU.fullName, to: toU.fullName, ...result };
   });
 
   // POST /api/v1/users/bulk-assign — gán phòng ban / nhóm quyền HÀNG LOẠT (owner/admin).
@@ -376,7 +413,7 @@ export async function userRoutes(app: FastifyInstance) {
       return reply.status(403).send({ error: 'Chỉ owner/admin thao tác hàng loạt' });
     }
     const body = (request.body ?? {}) as { userIds?: string[]; departmentId?: string | null; permissionGroupId?: string | null };
-    const userIds = (body.userIds || []).filter(Boolean);
+    const userIds = Array.isArray(body.userIds) ? [...new Set(body.userIds.filter((id) => typeof id === 'string' && id))] : [];
     if (userIds.length === 0) return reply.status(400).send({ error: 'Chưa chọn nhân viên nào' });
     if (body.departmentId === undefined && body.permissionGroupId === undefined) {
       return reply.status(400).send({ error: 'Chưa chọn phòng ban hoặc nhóm quyền để gán' });
@@ -385,13 +422,22 @@ export async function userRoutes(app: FastifyInstance) {
     // Chỉ thao tác user cùng org.
     const valid = await prisma.user.findMany({
       where: { id: { in: userIds }, orgId: currentUser.orgId },
-      select: { id: true },
+      select: { id: true, role: true },
     });
+    if (valid.some((target) => !mayManageEmployee(currentUser, target) || target.id === currentUser.id)) {
+      return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
+    }
     const validIds = valid.map((v) => v.id);
-    if (validIds.length === 0) return reply.status(404).send({ error: 'Không tìm thấy nhân viên hợp lệ' });
+    if (validIds.length !== userIds.length) return reply.status(404).send({ error: 'Không tìm thấy nhân viên hợp lệ' });
+    if (body.departmentId && !await prisma.department.findFirst({
+      where: { id: body.departmentId, orgId: currentUser.orgId, archivedAt: null }, select: { id: true },
+    })) return reply.code(404).send({ code: 'DEPARTMENT_NOT_FOUND' });
+    if (body.permissionGroupId && !await prisma.permissionGroup.findFirst({
+      where: { id: body.permissionGroupId, orgId: currentUser.orgId, archivedAt: null }, select: { id: true },
+    })) return reply.code(404).send({ code: 'PERMISSION_GROUP_NOT_FOUND' });
 
     let depCount = 0, grpCount = 0;
-    await prisma.$transaction(async (tx) => {
+    await tenantTransaction(async (tx) => {
       // Phòng ban: DepartmentMember (1 user ∈ 1 dept — userId @unique). deptRole mặc định 'member'.
       if (body.departmentId !== undefined) {
         for (const uid of validIds) {
@@ -414,7 +460,7 @@ export async function userRoutes(app: FastifyInstance) {
     });
 
     await writeAudit(currentUser, 'user.bulk_assign', null, {
-      count: validIds.length, departmentId: body.departmentId, permissionGroupId: body.permissionGroupId,
+      count: validIds.length, departmentId: body.departmentId ?? null, permissionGroupId: body.permissionGroupId ?? null,
     });
     return { success: true, affected: validIds.length, depCount, grpCount };
   });
@@ -425,35 +471,43 @@ export async function userRoutes(app: FastifyInstance) {
   // để khớp ma trận — nhóm như HC-NS được cấp audit_log sẽ xem được, không bị role chặn.
   app.get('/api/v1/audit-logs', { preHandler: requireGrant('audit_log', 'access') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const currentUser = request.user!;
-    const q = request.query as { action?: string; actorId?: string; limit?: string; offset?: string };
-    const limit = Math.min(Number(q.limit) || 50, 200);
-    const offset = Number(q.offset) || 0;
+    const q = request.query as { action?: string; actorId?: string; from?: string; to?: string; limit?: string; offset?: string };
+    const limit = Math.min(Math.max(Number.parseInt(q.limit ?? '', 10) || 50, 1), 200);
+    const offset = Math.max(Number.parseInt(q.offset ?? '', 10) || 0, 0);
     const where: any = { orgId: currentUser.orgId, category: 'admin' };
     if (q.action) where.action = q.action;
     if (q.actorId) where.userId = q.actorId;
+    if (q.from || q.to) {
+      const from = q.from ? new Date(q.from) : undefined;
+      const to = q.to ? new Date(q.to) : undefined;
+      if (from && Number.isNaN(from.getTime()) || to && Number.isNaN(to.getTime()) || from && to && from > to) {
+        return reply.code(400).send({ code: 'INVALID_AUDIT_DATE_RANGE' });
+      }
+      where.createdAt = { gte: from, lte: to };
+    }
 
     const [rows, total] = await Promise.all([
       prisma.activityLog.findMany({
-        where, orderBy: { createdAt: 'desc' }, take: limit, skip: offset,
+        where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: limit, skip: offset,
         select: {
-          id: true, action: true, entityId: true, details: true, createdAt: true,
+          id: true, action: true, entityId: true, entityType: true, details: true, createdAt: true,
           user: { select: { id: true, fullName: true } },
         },
       }),
       prisma.activityLog.count({ where }),
     ]);
     // Gắn tên người bị tác động (entityId = targetUserId) để FE hiển thị dễ hiểu.
-    const targetIds = [...new Set(rows.map((r) => r.entityId).filter(Boolean) as string[])];
+    const targetIds = [...new Set(rows.filter((r) => r.entityType === 'user').map((r) => r.entityId).filter(Boolean) as string[])];
     const targets = targetIds.length
-      ? await prisma.user.findMany({ where: { id: { in: targetIds } }, select: { id: true, fullName: true } })
+      ? await prisma.user.findMany({ where: { id: { in: targetIds }, orgId: currentUser.orgId }, select: { id: true, fullName: true } })
       : [];
     const targetMap = new Map(targets.map((t) => [t.id, t.fullName]));
     return {
       logs: rows.map((r) => ({
         id: r.id, action: r.action, createdAt: r.createdAt,
         actor: r.user ? { id: r.user.id, name: r.user.fullName } : null,
-        target: r.entityId ? { id: r.entityId, name: targetMap.get(r.entityId) ?? '(đã xóa)' } : null,
-        details: r.details,
+        target: r.entityId ? { id: r.entityId, type: r.entityType, name: r.entityType === 'user' ? targetMap.get(r.entityId) ?? '(đã xóa)' : null } : null,
+        ...(isOrganizationMcp(request) ? {} : { details: r.details }),
       })),
       total, limit, offset,
     };

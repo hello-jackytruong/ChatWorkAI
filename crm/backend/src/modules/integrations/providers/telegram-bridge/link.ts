@@ -1,7 +1,7 @@
 /**
  * link.ts — Phase 3.1: gắn tài khoản Telegram ↔ user CRM.
  *
- * CRM sinh mã ngắn (TTL 10') → sale gõ `/link <mã>` cho bot trong Telegram → tạo
+ * CRM sinh mã ngắn → sale gõ `/link <mã>` cho bot trong Telegram → tạo
  * TelegramUserLink. Mã lưu in-memory (mất khi restart — không sao, mã ngắn hạn, xin lại).
  * Dùng cho enforce quyền (Phase 3.2): biết "ai gõ" → checkZaloAccess.
  */
@@ -15,9 +15,10 @@ interface PendingCode {
   expiry: number;
 }
 const codes = new Map<string, PendingCode>();
-const TTL_MS = 60 * 60 * 1000; // 60' — đủ thoáng cho luồng bấm-nút-CRM rồi gõ /link
+export const LINK_CODE_TTL_MINUTES = 60;
+const TTL_MS = LINK_CODE_TTL_MINUTES * 60 * 1000;
 
-/** Sinh mã liên kết 6 ký tự cho 1 user CRM (TTL 10 phút). */
+/** Sinh mã liên kết 6 ký tự cho 1 user CRM. */
 export function generateLinkCode(userId: string, orgId: string): string {
   const now = Date.now();
   for (const [c, v] of codes) if (now > v.expiry) codes.delete(c); // dọn mã hết hạn

@@ -2,7 +2,9 @@
  * team-performance.ts — Per-user metrics: messages sent, contacts converted,
  * appointments completed, avg response time.
  */
-import { prisma } from '../../../shared/database/prisma-client.js';
+import { Prisma } from '@prisma/client';
+import { idFilter, idsSql, organizationReportScope, type ReportScope } from '../report-access.js';
+import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 
 export interface TeamMember {
   userId: string;
@@ -21,14 +23,15 @@ export async function getTeamPerformance(
   orgId: string,
   from: string,
   to: string,
+  scope: ReportScope = organizationReportScope,
 ): Promise<TeamPerformanceResult> {
   const gte = new Date(from);
   const lt = new Date(to);
-  lt.setDate(lt.getDate() + 1);
+  lt.setUTCDate(lt.getUTCDate() + 1);
 
   // Get all active users in org
   const orgUsers = await prisma.user.findMany({
-    where: { orgId, isActive: true },
+    where: { orgId, id: idFilter(scope.userIds), isActive: true },
     select: { id: true, fullName: true },
   });
 
@@ -39,22 +42,24 @@ export async function getTeamPerformance(
   // Parallel queries
   const [msgRows, convertedRows, aptRows, rtRows] = await Promise.all([
     // Messages sent per user (replied_by_user_id)
-    prisma.$queryRaw<Array<{ user_id: string; cnt: bigint }>>`
+    tenantTransaction(tx => tx.$queryRaw<Array<{ user_id: string; cnt: bigint }>>`
       SELECT m.replied_by_user_id AS user_id, COUNT(*)::bigint AS cnt
       FROM messages m
       JOIN conversations c ON c.id = m.conversation_id
       WHERE c.org_id = ${orgId}
         AND m.sender_type = 'self'
-        AND m.replied_by_user_id = ANY(${userIds})
+        AND m.replied_by_user_id = ANY(${userIds}::text[])
+        ${idsSql(Prisma.sql`c.zalo_account_id`, scope.accountIds)}
         AND m.sent_at >= ${gte} AND m.sent_at < ${lt}
       GROUP BY m.replied_by_user_id
-    `,
+    `),
     // Contacts converted per user
     prisma.contact.groupBy({
       by: ['assignedUserId'],
       where: {
         orgId,
         status: 'converted',
+        id: idFilter(scope.contactIds),
         assignedUserId: { in: userIds },
         updatedAt: { gte, lt },
       },
@@ -66,21 +71,23 @@ export async function getTeamPerformance(
       where: {
         orgId,
         status: 'completed',
+        contactId: idFilter(scope.contactIds),
         assignedUserId: { in: userIds },
         appointmentDate: { gte, lt },
       },
       _count: true,
     }),
     // Avg response time from DailyMessageStat
-    prisma.$queryRaw<Array<{ user_id: string; avg_rt: number | null }>>`
+    tenantTransaction(tx => tx.$queryRaw<Array<{ user_id: string; avg_rt: number | null }>>`
       SELECT user_id, AVG(avg_response_time_seconds)::float AS avg_rt
       FROM daily_message_stats
       WHERE org_id = ${orgId}
-        AND user_id = ANY(${userIds})
+        AND user_id = ANY(${userIds}::text[])
+        ${idsSql(Prisma.sql`zalo_account_id`, scope.accountIds)}
         AND stat_date >= ${gte}::date AND stat_date < ${lt}::date
         AND avg_response_time_seconds IS NOT NULL
       GROUP BY user_id
-    `,
+    `),
   ]);
 
   // Build lookup maps

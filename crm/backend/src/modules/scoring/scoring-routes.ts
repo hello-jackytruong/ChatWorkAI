@@ -19,6 +19,11 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { canEditFriendRecord } from '../contacts/contact-route-access.js';
+import { getContactScope } from '../contacts/contact-scope.js';
+import { getZaloScope } from '../zalo/zalo-scope.js';
+import { buildPrivacyContext, canSeeConversationContent } from '../privacy/redact.js';
+import { requireAnyGrant, requireGrant } from '../rbac/rbac-middleware.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
@@ -193,7 +198,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   // ──── Stage Transitions + Stuck Thresholds + NBA (read-only for now) ──
 
-  app.get('/api/v1/scoring/stage-transitions', async (request, reply) => {
+  app.get('/api/v1/scoring/stage-transitions', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
     const user = request.user!;
     const rules = await prisma.stageTransitionRule.findMany({
       where: { orgId: user.orgId },
@@ -202,7 +207,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     return rules;
   });
 
-  app.get('/api/v1/scoring/stuck-thresholds', async (request, reply) => {
+  app.get('/api/v1/scoring/stuck-thresholds', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
     const user = request.user!;
     const t = await prisma.stuckThreshold.findMany({
       where: { orgId: user.orgId },
@@ -211,7 +216,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     return t;
   });
 
-  app.get('/api/v1/scoring/nba-templates', async (request, reply) => {
+  app.get('/api/v1/scoring/nba-templates', { preHandler: requireGrant('settings', 'access') }, async (request, reply) => {
     const user = request.user!;
     const tpl = await prisma.nbaTemplate.findMany({
       where: { orgId: user.orgId },
@@ -240,13 +245,16 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   app.get<{ Params: { id: string } }>(
     '/api/v1/friends/:id/score-breakdown',
+    { preHandler: requireAnyGrant(['contact', 'access'], ['friend', 'access']) },
     async (request, reply) => {
       const user = request.user!;
       const friend = await prisma.friend.findUnique({
-        where: { id: request.params.id },
+        where: { id: request.params.id, orgId: user.orgId },
         select: {
           id: true,
           orgId: true,
+          zaloAccountId: true,
+          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
           leadScore: true,
           scoreBreakdown: true,
           scoreUpdatedAt: true,
@@ -266,9 +274,18 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!friend) return reply.status(404).send({ error: 'friend_not_found' });
-      if (friend.orgId !== user.orgId) return reply.status(403).send({ error: 'forbidden' });
-
-      return friend;
+      const scope = await getZaloScope(user.id, user.orgId, user.role);
+      if (!scope.isOrgAdmin && !scope.displayableIds.includes(friend.zaloAccountId)) {
+        return reply.status(404).send({ error: 'friend_not_found' });
+      }
+      const { zaloAccount, ...result } = friend;
+      if (!canSeeConversationContent({ zaloAccount }, await buildPrivacyContext(request))) {
+        return { ...result, scoreBreakdown: null, contact: result.contact ? {
+          id: result.contact.id, fullName: result.contact.fullName, crmName: result.contact.crmName,
+          leadScore: result.contact.leadScore,
+        } : null, redacted: true };
+      }
+      return result;
     }
   );
 
@@ -276,6 +293,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/v1/friends/:id/promote',
+    { preHandler: requireAnyGrant(['contact', 'edit'], ['friend', 'edit']) },
     async (request, reply) => {
       const user = request.user!;
       const body = request.body as { statusId: string; reason?: string };
@@ -284,6 +302,12 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'statusId_required' });
       }
 
+      const friend = await prisma.friend.findFirst({
+        where: { id: request.params.id, orgId: user.orgId }, select: { zaloAccountId: true },
+      });
+      if (!friend || !(await canEditFriendRecord(user, friend.zaloAccountId))) {
+        return reply.status(404).send({ error: 'friend_not_found' });
+      }
       const result = await manualPromote(
         user.orgId,
         user.id,
@@ -305,11 +329,12 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
     '/api/v1/friends/:id/evaluate-promote',
     async (request, reply) => {
       const user = request.user!;
-      const friend = await prisma.friend.findUnique({
-        where: { id: request.params.id },
-        select: { orgId: true },
+      if (!['owner', 'admin'].includes(user.role)) return reply.status(403).send({ error: 'forbidden' });
+      const friend = await prisma.friend.findFirst({
+        where: { id: request.params.id, orgId: user.orgId },
+        select: { zaloAccountId: true },
       });
-      if (!friend || friend.orgId !== user.orgId) {
+      if (!friend || !(await canEditFriendRecord(user, friend.zaloAccountId))) {
         return reply.status(404).send({ error: 'friend_not_found' });
       }
       const result = await evaluateAndPromote(request.params.id);
@@ -332,7 +357,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
    *     ]
    *   }
    */
-  app.get('/api/v1/leads/stuck', async (request, reply) => {
+  app.get('/api/v1/leads/stuck', { preHandler: requireGrant('contact', 'access') }, async (request, reply) => {
     const user = request.user!;
     try {
       const thresholds = await prisma.stuckThreshold.findMany({
@@ -340,10 +365,15 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
         orderBy: { stage: 'asc' },
       });
 
+      const [contacts, nicks] = await Promise.all([
+        getContactScope(user.id, user.orgId, user.role), getZaloScope(user.id, user.orgId, user.role),
+      ]);
       const stuckFriends = await prisma.friend.findMany({
         where: {
           orgId: user.orgId,
           stuckSince: { not: null },
+          ...(contacts.accessibleContactIds !== null ? { contactId: { in: contacts.accessibleContactIds } } : {}),
+          ...(!nicks.isOrgAdmin ? { zaloAccountId: { in: nicks.accessibleIds } } : {}),
         },
         select: {
           id: true,
@@ -486,7 +516,7 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post<{
     Body: { friendId: string; templateKey?: string; overrideContent?: string };
-  }>('/api/v1/leads/stuck/send-template', async (request, reply) => {
+  }>('/api/v1/leads/stuck/send-template', { preHandler: requireGrant('conversation', 'edit') }, async (request, reply) => {
     const user = request.user!;
     const { friendId, templateKey, overrideContent } = request.body;
     if (!friendId) return reply.status(400).send({ error: 'friendId required' });
@@ -501,12 +531,18 @@ export async function scoringRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!friend) return reply.status(404).send({ error: 'friend_not_found' });
 
-      // Lookup conversation theo (zaloAccountId, contactId)
+      if (!(await canEditFriendRecord(user, friend.zaloAccountId))) {
+        return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      }
+
       const conv = await prisma.conversation.findFirst({
         where: {
           orgId: user.orgId,
           zaloAccountId: friend.zaloAccountId,
           contactId: friend.contactId,
+          externalThreadId: friend.zaloUidInNick,
+          threadType: 'user',
+          deletedAt: null,
         },
         select: { id: true, externalThreadId: true, threadType: true },
       });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { issueCredential, verifyCredential } from '../src/modules/mcp-auth/credential.js';
 
 const key = 'test-key-' + randomUUID();
@@ -23,5 +23,16 @@ describe('private MCP credential', () => {
       verifyCredential(key, token, operation, consume),
     ]);
     expect(claims.filter(Boolean)).toEqual([expect.objectContaining({ ...identity, actor: 'worker', clientId: 'client-1' })]);
+  });
+
+  it('expires a delegated credential before consuming its nonce', async () => {
+    const operation = { method: 'GET', url: '/api/v1/contacts' };
+    const token = issueCredential(key, identity, operation, 'human', 'fixture');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    const consume = vi.fn(async () => true);
+    try {
+      await expect(verifyCredential(key, token, operation, consume)).resolves.toBeNull();
+      expect(consume).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
   });
 });

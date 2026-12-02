@@ -8,6 +8,7 @@ import { getRedis } from '../../shared/redis-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { buildAccessPayload, login } from '../auth/auth-service.js';
 import { issueCredential, restSecrets, type Operation } from './credential.js';
+import { getMcpOperation } from './operation-policy.js';
 import { createOAuthProvider, scopes, type CimdClient, type PilotClient } from './provider.js';
 
 function required(name: string) {
@@ -29,17 +30,6 @@ function publicUrl(value: string) {
     throw new Error('MCP requires HTTPS or a local loopback HTTP URL');
   }
   return url;
-}
-
-const crmToolRoots = new Set(['appointments', 'contacts', 'conversations', 'crm-tags', 'friends', 'tags', 'settings', 'zalo-accounts', 'zalo-sticker-list']);
-function isOperation(input: unknown): input is Operation {
-  const op = input as Partial<Operation> | null;
-  if (!op || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(op.method ?? '') ||
-    typeof op.url !== 'string' || op.url.length > 8192 || !op.url.startsWith('/api/v1/')) return false;
-  const parsed = new URL(op.url, 'http://internal');
-  return parsed.pathname + parsed.search === op.url && !/%(?!3A)/i.test(parsed.pathname) &&
-    crmToolRoots.has(parsed.pathname.split('/')[3] ?? '') &&
-    (!parsed.pathname.startsWith('/api/v1/settings') || parsed.pathname === '/api/v1/settings/statuses');
 }
 
 function loadCimdClients(): CimdClient[] {
@@ -115,10 +105,12 @@ export function mountMcpRoutes(app: FastifyInstance, resource: URL, mcp: Request
 
 export function createRestExchange(exchange: ReturnType<typeof createOAuthProvider>['exchange']) {
   return async (token: string, operation?: Operation) => {
-    if (operation && !isOperation(operation)) throw new Error('Unsupported MCP REST operation');
+    const rule = operation && getMcpOperation(operation);
+    if (operation && !rule) throw new Error('Unsupported MCP REST operation');
     const auth = await exchange(token);
     if (!auth) return null;
     const { identity, scopes, actor, clientId } = auth;
+    if (rule && (!scopes.includes(rule.scope) || (auth.chatbot && !rule.chatbot))) return null;
     return {
       scopes, actor, clientId, ...(auth.chatbot ? {chatbot:true} : {}), userId: identity.id, orgId: identity.orgId,
       ...(operation && { crmToken: issueCredential(restSecrets.key, identity, operation, actor, clientId) }),

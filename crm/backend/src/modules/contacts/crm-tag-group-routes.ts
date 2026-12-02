@@ -7,6 +7,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
@@ -33,7 +34,7 @@ export async function crmTagGroupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── POST /api/v1/crm-tag-groups — user-defined group ────────────────────
-  app.post('/api/v1/crm-tag-groups', async (request: FastifyRequest<{ Body: { name: string; order?: number } }>, reply: FastifyReply) => {
+  app.post<{ Body: { name: string; order?: number } }>('/api/v1/crm-tag-groups', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const name = (request.body?.name || '').trim();
@@ -60,10 +61,10 @@ export async function crmTagGroupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── PATCH /api/v1/crm-tag-groups/:id — rename / reorder. Block zalo_sync. ─
-  app.patch('/api/v1/crm-tag-groups/:id', async (request: FastifyRequest<{
+  app.patch<{
     Params: { id: string };
     Body: { name?: string; order?: number };
-  }>, reply: FastifyReply) => {
+  }>('/api/v1/crm-tag-groups/:id', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const group = await prisma.crmTagGroup.findFirst({
@@ -87,7 +88,7 @@ export async function crmTagGroupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── DELETE /api/v1/crm-tag-groups/:id — block zalo_sync ─────────────────
-  app.delete('/api/v1/crm-tag-groups/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+  app.delete<{ Params: { id: string } }>('/api/v1/crm-tag-groups/:id', { preHandler: requireGrant('settings', 'edit') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const group = await prisma.crmTagGroup.findFirst({

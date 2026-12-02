@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock the prisma client BEFORE importing the module under test.
 const queryRawMock = vi.fn();
 vi.mock('../src/shared/database/prisma-client.js', () => ({
-  prisma: { $queryRaw: queryRawMock },
+  tenantTransaction: (query: (tx: { $queryRaw: typeof queryRawMock }) => unknown) => query({ $queryRaw: queryRawMock }),
 }));
 
 const { executeCustomReport } = await import('../src/modules/analytics/reports/custom-report.js');

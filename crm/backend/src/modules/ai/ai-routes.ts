@@ -1,192 +1,244 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
-import { requireZaloAccess } from '../zalo/zalo-access-middleware.js';
-import { getAiConfig, getAiUsage, updateAiConfig, generateAiOutput, aiFormatRichText, aiGenerateSalesHandoffMessage } from './ai-service.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
+import { DISPLAYABLE_NICK_WHERE, getZaloScope } from '../zalo/zalo-scope.js';
+import { hasZaloAccess } from '../zalo/zalo-access-middleware.js';
+import { assertContactVisible, assertContactEditable } from '../contacts/contact-scope.js';
+import { buildPrivacyContext, canSeeConversationContent, isBlurContaminated } from '../privacy/redact.js';
+import { DailyQuotaExceeded } from '../chatbot/engine/quota.js';
+import { AiError } from './ai-errors.js';
+import { safeParseEntities } from './schemas/extracted-entities.js';
+import { getAiConfig, getAiUsage, updateAiConfig, updateAiAssistantConfig, generateAiOutput, type AiTaskType, aiFormatRichText, aiGenerateSalesHandoffMessage } from './ai-service.js';
 // M53 2026-05-30 — Trợ Lý AI Virtual Chat
 import { DEFAULT_VIRTUAL_CHAT_PROMPT } from './prompts/virtual-chat-assistant.js';
-import {
-  getAvailableProviders,
-  getProviderBaseUrl,
-  resolveProviderApiKey,
-  setProviderApiKey,
-  setProviderBaseUrl,
-} from './provider-registry.js';
+import { getAvailableProviders, isValidProvider, resolveProviderConnection, updateProviderConnection } from './provider-registry.js';
 import { listProviderModels, invalidateModelCache } from './providers/list-models.js';
 import { logger } from '../../shared/utils/logger.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 
-async function assertConversationReadAccess(request: FastifyRequest, reply: FastifyReply, conversationId: string) {
-  const user = request.user!;
-  const conversation = await prisma.conversation.findFirst({
-    where: { id: conversationId, orgId: user.orgId },
-    select: { id: true, zaloAccountId: true },
-  });
-  if (!conversation) {
-    reply.status(404).send({ error: 'Conversation not found' });
-    return null;
-  }
-  if (['owner', 'admin'].includes(user.role)) return conversation;
+type Nick = { privacyMode: string; ownerUserId: string };
+const settingsRead = { preHandler: requireGrant('settings', 'access') };
+const settingsWrite = { preHandler: requireGrant('settings', 'edit') };
+const conversationRead = { preHandler: requireGrant('conversation', 'access') };
 
-  const access = await prisma.zaloAccountAccess.findFirst({
-    where: { zaloAccountId: conversation.zaloAccountId, userId: user.id },
-    select: { permission: true },
-  });
-  if (!access) {
-    reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này' });
+async function authorizeAiStatus(request: FastifyRequest, reply: FastifyReply) {
+  const userId = request.user?.id;
+  if (!userId) {
+    reply.status(401).send({ error: 'Unauthorized' });
     return null;
   }
-  return conversation;
+  const mcp = request.headers['x-zalocrm-mcp-credential'] !== undefined || request.headers['x-zalocrm-mcp-client'] === 'stdio';
+  if (await userHasGrant(userId, 'settings', 'access')) return mcp ? 'status' : 'settings';
+  if (!mcp && await userHasGrant(userId, 'conversation', 'access')) return 'status';
+  reply.status(403).send({ error: 'Bạn không có quyền truy cập cấu hình AI', code: 'RBAC_FORBIDDEN' });
+  return null;
 }
 
-/**
- * PRIVACY 2026-06-11 (audit C6/H10) — chặn AI đọc content của nick Riêng tư cho
- * người KHÔNG phải chính chủ đã unlock. Tóm tắt/cảm xúc/nháp được SINH RA từ nội
- * dung nên không thể chỉ blur output — phải ngăn AI đọc input. Trả false (đã gửi
- * 403) nếu không được phép; true nếu OK.
- */
-async function assertPrivacyAllowsAi(request: FastifyRequest, reply: FastifyReply, conversationId: string): Promise<boolean> {
-  const conv = await prisma.conversation.findFirst({
-    where: { id: conversationId, orgId: request.user!.orgId },
-    select: { zaloAccount: { select: { privacyMode: true, ownerUserId: true } } },
+function bodyOf(request: FastifyRequest): Record<string, unknown> {
+  const body = request.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new AiError('AI_INPUT_INVALID');
+  return body as Record<string, unknown>;
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w:-]{1,160}$/.test(value);
+}
+
+function isText(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length <= max && !value.includes('\0');
+}
+
+function inputFields(body: Record<string, unknown>, schema: Record<string, (value: unknown) => boolean>) {
+  if (!Object.entries(body).every(([field, value]) => Object.hasOwn(schema, field) && schema[field](value))) {
+    throw new AiError('AI_INPUT_INVALID');
+  }
+}
+
+function contactAccessArgs(user: NonNullable<FastifyRequest['user']>, contactId: string) {
+  return { userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId };
+}
+
+function privacyDenied(reply: FastifyReply) {
+  return reply.status(403).send({
+    error: 'Nick này đang bật Riêng tư — chỉ chính chủ đã mở khoá mới dùng được AI trên hội thoại này.',
+    code: 'PRIVACY_LOCKED',
   });
-  if (!conv) {
-    reply.status(404).send({ error: 'Conversation not found' });
+}
+
+async function assertSourceAccess(request: FastifyRequest, reply: FastifyReply, source: { zaloAccountId: string; zaloAccount: Nick }) {
+  const user = request.user!;
+  const scope = await getZaloScope(user.id, user.orgId, user.role);
+  const { zaloAccountId } = source;
+  if (!scope.displayableIds.includes(zaloAccountId) || !(await hasZaloAccess({
+    userId: user.id, orgId: user.orgId, role: user.role, zaloAccountId, minPermission: 'read',
+  }))) {
+    reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này', code: 'AI_SOURCE_FORBIDDEN' });
     return false;
   }
-  const { buildPrivacyContext, canSeeConversationContent } = await import('../privacy/redact.js');
-  const ctx = await buildPrivacyContext(request);
-  if (!canSeeConversationContent(conv as any, ctx)) {
-    reply.status(403).send({
-      error: 'Nick này đang bật Riêng tư — chỉ chính chủ đã mở khoá mới dùng được AI trên hội thoại này.',
-      code: 'PRIVACY_LOCKED',
-    });
+  if (!canSeeConversationContent(source, await buildPrivacyContext(request))) {
+    privacyDenied(reply);
     return false;
   }
   return true;
 }
 
-function getStatusFromError(err: unknown, fallback: string) {
-  const message = err instanceof Error ? err.message : fallback;
-  const status = message.includes('quota exceeded') ? 429 : message.includes('not found') ? 404 : message.includes('disabled') || message.includes('configured') ? 400 : 500;
-  return { message, status };
-}
-
 function sendHandledError(reply: FastifyReply, err: unknown, fallback: string) {
-  const handled = getStatusFromError(err, fallback);
-  const safeMessage = handled.status === 500 ? fallback : handled.message;
-  return reply.status(handled.status).send({ error: safeMessage });
+  if (err instanceof AiError) return reply.status(err.statusCode).send({ error: err.message, code: err.code });
+  if (err instanceof DailyQuotaExceeded) return reply.status(429).send({ error: 'AI daily quota exceeded', code: 'AI_QUOTA_EXCEEDED' });
+  if (err instanceof Error && err.message === 'AI is disabled for this organization') {
+    return sendHandledError(reply, new AiError('AI_DISABLED'), fallback);
+  }
+  logger.error('[ai] %s', fallback);
+  return reply.status(500).send({ error: fallback });
 }
 
+async function sendConversationOutput(request: FastifyRequest, reply: FastifyReply, type: AiTaskType, conversationId: unknown, messageId?: unknown) {
+  if (!isId(conversationId) || messageId !== undefined && !isId(messageId)) throw new AiError('AI_INPUT_INVALID');
+  const orgId = request.user!.orgId;
+  const source = await prisma.conversation.findFirst({
+    where: { id: conversationId, orgId, deletedAt: null, zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId } },
+    select: { zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } } },
+  });
+  if (!source) throw new AiError('AI_SOURCE_NOT_FOUND');
+  if (!(await assertSourceAccess(request, reply, source))) return;
+  if (messageId && !(await prisma.message.findFirst({
+    where: { id: messageId, conversationId, isDeleted: false }, select: { id: true },
+  }))) throw new AiError('AI_SOURCE_NOT_FOUND');
+  return generateAiOutput({ orgId, conversationId, messageId, type });
+}
+
+const scalarSuggestionFields = new Set(['fullName', 'gender', 'birthYear', 'occupation', 'incomeRange', 'province', 'district', 'ward', 'source']);
+const applyFields = new Set([...scalarSuggestionFields, 'tags', 'propertyNeed']);
+
+function getAppliedSuggestionValues(metadata: unknown): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || !('extracted' in metadata)) return null;
+  const parsed = safeParseEntities(metadata.extracted);
+  if (!parsed.success) return null;
+  const { gender, leadSource, ...values } = parsed.data;
+  return { ...values, gender: gender === 'M' ? 'male' : gender === 'F' ? 'female' : undefined, source: leadSource };
+}
+
+function validateAcceptedFields(input: unknown[], values: Record<string, unknown>) {
+  const fields = new Set<string>();
+  return input.map((item) => {
+    if (!item || typeof item !== 'object' || !('field' in item) || !('value' in item) || typeof item.field !== 'string') {
+      throw new AiError('AI_INPUT_INVALID');
+    }
+    const { field, value } = item;
+    if (!applyFields.has(field) || fields.has(field) || value == null || value === '' || !isDeepStrictEqual(value, values[field]) ||
+        field === 'fullName' && isBlurContaminated(value as string)) {
+      throw new AiError('AI_INPUT_INVALID');
+    }
+    fields.add(field);
+    return { field, value };
+  });
+}
 
 export async function aiRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
 
-  /* Danh sách provider (cả 5) + baseUrl + trạng thái key per-org. */
-  app.get('/api/v1/ai/providers', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/ai/providers', settingsRead, async (request, reply) => {
     try {
       return await getAvailableProviders(request.user!.orgId);
     } catch (err) {
-      logger.error('[ai] Get providers error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch providers' });
+      return sendHandledError(reply, err, 'Failed to fetch providers');
     }
   });
 
-  /* Set/xoá API key + base URL của 1 provider (per-org). apiKey rỗng = xoá → fallback .env. */
-  app.put('/api/v1/ai/providers/:id', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/ai/providers/:id', settingsWrite, async (request, reply) => {
     try {
       const orgId = request.user!.orgId;
       const { id } = request.params as { id: string };
-      const body = (request.body ?? {}) as { apiKey?: string | null; baseUrl?: string | null };
-      if (body.apiKey !== undefined) await setProviderApiKey(orgId, id, body.apiKey?.trim() || null);
-      if (body.baseUrl !== undefined) await setProviderBaseUrl(orgId, id, body.baseUrl ?? null);
+      const body = bodyOf(request);
+      inputFields(body, { apiKey: (v) => v === null || isText(v, 4096), baseUrl: (v) => v === null || isText(v, 2048) });
+      await updateProviderConnection(orgId, id, body);
       invalidateModelCache(orgId, id);
       return { ok: true };
     } catch (err) {
-      logger.error('[ai] Update provider error:', err);
-      return reply.status(400).send({ error: (err as Error).message || 'Failed to update provider' });
+      return sendHandledError(reply, err, 'Failed to update provider');
     }
   });
 
-  /* Danh sách model lấy động từ provider. Lỗi → {models:[],error} (200) để UI fallback gõ tay. */
-  app.get('/api/v1/ai/providers/:id/models', async (request: FastifyRequest) => {
+  app.get('/api/v1/ai/providers/:id/models', settingsRead, async (request, reply) => {
     const orgId = request.user!.orgId;
     const { id } = request.params as { id: string };
+    if (!isValidProvider(id)) return sendHandledError(reply, new AiError('AI_PROVIDER_INVALID'), 'Failed to list models');
     try {
-      const [apiKey, baseUrl] = await Promise.all([
-        resolveProviderApiKey(orgId, id),
-        getProviderBaseUrl(orgId, id),
-      ]);
-      if (!apiKey) return { models: [], error: 'Chưa cấu hình API key' };
-      const models = await listProviderModels(id, baseUrl, apiKey, orgId);
-      return { models };
-    } catch (err) {
-      logger.warn('[ai] List models fail provider=%s: %s', id, (err as Error).message);
-      return { models: [], error: (err as Error).message };
+      const { apiKey, baseUrl } = await resolveProviderConnection(orgId, id);
+      if (!apiKey) {
+        const err = new AiError('AI_PROVIDER_UNCONFIGURED');
+        return { models: [], error: err.message, code: err.code };
+      }
+      return { models: await listProviderModels(id, baseUrl, apiKey, orgId) };
+    } catch {
+      const err = new AiError('AI_PROVIDER_UNAVAILABLE');
+      logger.warn('[ai] Provider model discovery failed');
+      // Web allows manual entry on discovery failure.
+      return { models: [], error: err.message, code: err.code };
     }
   });
 
-  app.get('/api/v1/ai/config', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/ai/config', async (request, reply) => {
     try {
-      return await getAiConfig(request.user!.orgId);
+      const access = await authorizeAiStatus(request, reply);
+      if (!access) return;
+      const orgId = request.user!.orgId;
+      const config = await getAiConfig(orgId);
+      if (access === 'settings') return { ...config, availableProviders: await getAvailableProviders(orgId) };
+      const { provider, model, maxDaily, enabled } = config;
+      return { provider, model, maxDaily, enabled };
     } catch (err) {
-      logger.error('[ai] Get config error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch AI config' });
+      return sendHandledError(reply, err, 'Failed to fetch AI config');
     }
   });
 
-  app.put('/api/v1/ai/config', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/ai/config', settingsWrite, async (request, reply) => {
     try {
-      const body = request.body as { provider?: string; model?: string; maxDaily?: number; enabled?: boolean };
-      if (body.maxDaily !== undefined && body.maxDaily < 1) return reply.status(400).send({ error: 'maxDaily must be at least 1' });
+      const body = bodyOf(request);
+      inputFields(body, {
+        provider: isValidProvider,
+        model: (v) => typeof v === 'string' && /^[\w./:@+-]{1,200}$/.test(v),
+        maxDaily: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 2_147_483_647,
+        enabled: (v) => typeof v === 'boolean',
+      });
       return await updateAiConfig(request.user!.orgId, body);
     } catch (err) {
-      logger.error('[ai] Update config error:', err);
-      return reply.status(500).send({ error: 'Failed to update AI config' });
+      return sendHandledError(reply, err, 'Failed to update AI config');
     }
   });
 
-  app.get('/api/v1/ai/usage', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/ai/usage', async (request, reply) => {
     try {
+      if (!(await authorizeAiStatus(request, reply))) return;
       return await getAiUsage(request.user!.orgId);
     } catch (err) {
-      logger.error('[ai] Usage error:', err);
-      return reply.status(500).send({ error: 'Failed to fetch AI usage' });
+      return sendHandledError(reply, err, 'Failed to fetch AI usage');
     }
   });
 
-  app.post('/api/v1/ai/suggest', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/ai/suggest', conversationRead, async (request, reply) => {
     try {
-      const body = request.body as { conversationId?: string; messageId?: string };
-      if (!body.conversationId) return reply.status(400).send({ error: 'conversationId is required' });
-      const access = await assertConversationReadAccess(request, reply, body.conversationId);
-      if (!access) return;
-      if (!(await assertPrivacyAllowsAi(request, reply, body.conversationId))) return;
-      return await generateAiOutput({ orgId: request.user!.orgId, conversationId: body.conversationId, messageId: body.messageId, type: 'reply_draft' });
+      const { conversationId, messageId } = bodyOf(request);
+      return await sendConversationOutput(request, reply, 'reply_draft', conversationId, messageId);
     } catch (err) {
-      logger.error('[ai] Suggest error:', err);
       return sendHandledError(reply, err, 'Failed to generate AI suggestion');
     }
   });
 
-  app.post('/api/v1/ai/summarize/:id', { preHandler: requireZaloAccess('read') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/ai/summarize/:id', conversationRead, async (request, reply) => {
     try {
-      const { id } = request.params as { id: string };
-      if (!(await assertPrivacyAllowsAi(request, reply, id))) return;
-      return await generateAiOutput({ orgId: request.user!.orgId, conversationId: id, type: 'summary' });
+      return await sendConversationOutput(request, reply, 'summary', (request.params as { id: string }).id);
     } catch (err) {
-      logger.error('[ai] Summary error:', err);
       return sendHandledError(reply, err, 'Failed to summarize conversation');
     }
   });
 
-  app.post('/api/v1/ai/sentiment/:id', { preHandler: requireZaloAccess('read') }, async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/ai/sentiment/:id', conversationRead, async (request, reply) => {
     try {
-      const { id } = request.params as { id: string };
-      if (!(await assertPrivacyAllowsAi(request, reply, id))) return;
-      return await generateAiOutput({ orgId: request.user!.orgId, conversationId: id, type: 'sentiment' });
+      return await sendConversationOutput(request, reply, 'sentiment', (request.params as { id: string }).id);
     } catch (err) {
-      logger.error('[ai] Sentiment error:', err);
       return sendHandledError(reply, err, 'Failed to analyze sentiment');
     }
   });
@@ -204,67 +256,62 @@ export async function aiRoutes(app: FastifyInstance) {
   //   targetZaloUid: string | null,          // UID nick Zalo của sale target → mở zalo.me/{uid}
   //   targetZaloAccountName: string | null   // tên nick (FE hiển thị)
   // }
-  app.post('/api/v1/ai/sales-handoff-message', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/ai/sales-handoff-message', { preHandler: requireGrant('contact', 'access') }, async (request, reply) => {
     try {
       const user = request.user!;
-      const body = request.body as { contactId?: string; targetUserId?: string; targetZaloAccountId?: string };
-      if (!body?.contactId) return reply.status(400).send({ error: 'contactId is required' });
-      if (!body?.targetUserId) return reply.status(400).send({ error: 'targetUserId is required' });
-
-      const [contact, toUser] = await Promise.all([
-        prisma.contact.findFirst({
-          where: { id: body.contactId, orgId: user.orgId, mergedInto: null },
-          select: {
-            id: true, fullName: true, crmName: true, phone: true,
-            engagementPattern: true, status: true,
-            priorityScore: true, leadScore: true,
-            nextAppointment: true,
-            statusRef: { select: { name: true } },
-          },
-        }),
-        prisma.user.findFirst({ where: { id: body.targetUserId, orgId: user.orgId }, select: { id: true, fullName: true } }),
-      ]);
-
-      if (!contact) return reply.status(404).send({ error: 'Contact not found' });
-      if (!toUser) return reply.status(404).send({ error: 'Target sale not found' });
-
-      // Lấy Friend per-pair activity của sale target × KH (cho mục "tương tác gần nhất")
-      let targetActivity: { lastInboundAt?: Date | null; lastOutboundAt?: Date | null; lastInteractionAt?: Date | null; totalInbound?: number; totalOutbound?: number } | undefined;
-      if (body.targetZaloAccountId) {
-        const friend = await prisma.friend.findFirst({
-          where: {
-            orgId: user.orgId,
-            contactId: contact.id,
-            zaloAccountId: body.targetZaloAccountId,
-          },
-          select: { lastInboundAt: true, lastOutboundAt: true, lastInteractionAt: true, totalInbound: true, totalOutbound: true },
-        });
-        if (friend) targetActivity = friend;
+      const { contactId, targetUserId, targetZaloAccountId } = bodyOf(request);
+      if (!isId(contactId) || !isId(targetUserId) || targetZaloAccountId !== undefined && !isId(targetZaloAccountId)) {
+        throw new AiError('AI_INPUT_INVALID');
       }
-
-      // Tìm appointment kế tiếp (nếu có) → bổ sung vào template
-      const upcomingAppt = await prisma.appointment.findFirst({
-        where: { contactId: contact.id, orgId: user.orgId, appointmentDate: { gte: new Date() }, status: 'scheduled' },
-        orderBy: { appointmentDate: 'asc' },
-        select: { appointmentDate: true, location: true },
+      if (!(await assertContactVisible(contactAccessArgs(user, contactId)))) throw new AiError('AI_SOURCE_NOT_FOUND');
+      const contact = await prisma.contact.findFirst({
+        where: { id: contactId, orgId: user.orgId, mergedInto: null },
+        select: {
+          id: true, parentContactId: true, fullName: true, crmName: true, phone: true,
+          engagementPattern: true, status: true, priorityScore: true, leadScore: true,
+          nextAppointment: true, statusRef: { select: { name: true } },
+        },
       });
+      if (!contact) throw new AiError('AI_SOURCE_NOT_FOUND');
+      const toUser = await prisma.user.findFirst({ where: { id: targetUserId, orgId: user.orgId, isActive: true }, select: { id: true, fullName: true } });
+      if (!toUser) throw new AiError('AI_SOURCE_NOT_FOUND');
 
-      // Tìm zalo nick CỦA SALE TARGET (target user) — dùng để FE mở zalo.me/{uid}
-      // → người dùng đang online nick X nhắn DM trực tiếp tới nick của sale target.
-      // Ưu tiên privacyMode='main' (nick cá nhân/chính của sale) → đó là nick nhận DM nội bộ.
-      // Fallback: nick connected mới nhất.
-      const targetZaloNick = await prisma.zaloAccount.findFirst({
+      const scope = await getZaloScope(user.id, user.orgId, user.role);
+      if (targetZaloAccountId && !scope.displayableIds.includes(targetZaloAccountId)) {
+        return reply.status(403).send({ error: 'Không có quyền truy cập tài khoản Zalo này', code: 'AI_SOURCE_FORBIDDEN' });
+      }
+      const rootId = contact.parentContactId || contact.id;
+      const targetActivity = await prisma.friend.findFirst({
         where: {
           orgId: user.orgId,
-          ownerUserId: body.targetUserId,
-          zaloUid: { not: null },
+          zaloAccountId: targetZaloAccountId ?? { in: scope.displayableIds },
+          contact: { orgId: user.orgId, mergedInto: null, OR: [{ id: rootId }, { parentContactId: rootId }] },
+          zaloAccount: { orgId: user.orgId, ownerUserId: targetUserId, ...DISPLAYABLE_NICK_WHERE },
         },
-        orderBy: [
-          { privacyMode: 'asc' },            // 'main' < 'sub' theo alphabet → main lên trước
-          { lastConnectedAt: 'desc' },
-        ],
-        select: { id: true, zaloUid: true, displayName: true },
+        select: {
+          lastInboundAt: true, lastOutboundAt: true, lastInteractionAt: true, totalInbound: true, totalOutbound: true,
+          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
+        },
+        orderBy: { lastInteractionAt: 'desc' },
       });
+      if (!targetActivity || targetActivity.zaloAccount.ownerUserId !== targetUserId) throw new AiError('AI_SOURCE_NOT_FOUND');
+      const privacy = await buildPrivacyContext(request);
+      if (!canSeeConversationContent(targetActivity, privacy)) return privacyDenied(reply);
+
+      const [upcomingAppt, targetZaloNick] = await Promise.all([
+        prisma.appointment.findFirst({
+          where: { contactId, orgId: user.orgId, appointmentDate: { gte: new Date() }, status: 'scheduled' },
+          orderBy: { appointmentDate: 'asc' }, select: { appointmentDate: true, location: true },
+        }),
+        prisma.zaloAccount.findFirst({
+          where: {
+            id: { in: scope.accessibleIds }, orgId: user.orgId, ownerUserId: targetUserId, zaloUid: { not: null },
+            ...(privacy.privacyUnlocked && privacy.viewerUserId === targetUserId ? {} : { privacyMode: { not: 'main' } }),
+          },
+          orderBy: [{ privacyMode: 'asc' }, { lastConnectedAt: 'desc' }],
+          select: { zaloUid: true, displayName: true },
+        }),
+      ]);
 
       const displayName = contact.crmName || contact.fullName || 'KH này';
 
@@ -292,7 +339,6 @@ export async function aiRoutes(app: FastifyInstance) {
         targetZaloAccountName: targetZaloNick?.displayName || null,
       };
     } catch (err) {
-      logger.error('[ai] Sales handoff error:', err);
       return sendHandledError(reply, err, 'Không soạn được tin phối hợp');
     }
   });
@@ -300,14 +346,13 @@ export async function aiRoutes(app: FastifyInstance) {
   // ── POST /ai/format-rich ─ AI auto-format text → Zalo styles. 2026-05-21 ─
   // Body: { text: string }  → Response: { text, styles[], source: 'ai'|'fallback' }
   // source='fallback' khi AI tắt, hết quota, hoặc parse fail — FE gửi tin plain.
-  app.post('/api/v1/ai/format-rich', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/ai/format-rich', conversationRead, async (request, reply) => {
     try {
-      const body = request.body as { text?: string };
-      if (!body?.text?.trim()) return reply.status(400).send({ error: 'text is required' });
-      if (body.text.length > 3000) return reply.status(400).send({ error: 'Đoạn text quá dài (tối đa 3000 ký tự)' });
-      return await aiFormatRichText({ orgId: request.user!.orgId, rawText: body.text });
+      const { text } = bodyOf(request);
+      if (typeof text !== 'string' || !text.trim()) return reply.status(400).send({ error: 'text is required' });
+      if (!isText(text, 3000)) return reply.status(400).send({ error: 'Đoạn text quá dài (tối đa 3000 ký tự)' });
+      return await aiFormatRichText({ orgId: request.user!.orgId, rawText: text });
     } catch (err) {
-      logger.error('[ai] Format-rich error:', err);
       return sendHandledError(reply, err, 'Không format được tin bằng AI');
     }
   });
@@ -315,7 +360,7 @@ export async function aiRoutes(app: FastifyInstance) {
   // ── M53 2026-05-30 — AI Trợ Lý Virtual Chat ──────────────────────────────
 
   // GET /ai/assistant-config — load prompt template + toggle + skip regex
-  app.get('/api/v1/ai/assistant-config', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get('/api/v1/ai/assistant-config', settingsRead, async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const cfg = await getAiConfig(request.user!.orgId);
       return {
@@ -329,83 +374,83 @@ export async function aiRoutes(app: FastifyInstance) {
         enabled: cfg.enabled,
       };
     } catch (err) {
-      logger.error('[ai] assistant-config GET error:', err);
-      return reply.status(500).send({ error: 'Failed to load AI assistant config' });
+      return sendHandledError(reply, err, 'Failed to load AI assistant config');
     }
   });
 
-  // PUT /ai/assistant-config — admin update prompt + toggle + skip regex
-  app.put(
-    '/api/v1/ai/assistant-config',
-    { preHandler: requireGrant('settings', 'edit') },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      try {
-        const body = request.body as {
-          aiAssistantEnabled?: boolean;
-          aiAssistantPromptTemplate?: string | null;
-          aiAssistantSkipNoisePattern?: string;
-        };
-        // Validate regex
-        if (body.aiAssistantSkipNoisePattern) {
-          try {
-            new RegExp(body.aiAssistantSkipNoisePattern);
-          } catch {
-            return reply.status(400).send({ error: 'Regex không hợp lệ' });
-          }
+  app.put('/api/v1/ai/assistant-config', settingsWrite, async (request, reply) => {
+    try {
+      const body = bodyOf(request);
+      inputFields(body, {
+        aiAssistantEnabled: (v) => typeof v === 'boolean',
+        aiAssistantPromptTemplate: (v) => v === null || isText(v, 20_000),
+        aiAssistantSkipNoisePattern: (v) => isText(v, 500),
+      });
+      if (typeof body.aiAssistantSkipNoisePattern === 'string') {
+        try {
+          new RegExp(body.aiAssistantSkipNoisePattern);
+        } catch {
+          return reply.status(400).send({ error: 'Regex không hợp lệ', code: 'AI_INPUT_INVALID' });
         }
-        const updated = await prisma.aiConfig.update({
-          where: { orgId: request.user!.orgId },
-          data: {
-            aiAssistantEnabled: body.aiAssistantEnabled,
-            aiAssistantPromptTemplate: body.aiAssistantPromptTemplate,
-            aiAssistantSkipNoisePattern: body.aiAssistantSkipNoisePattern,
-          },
-        });
-        return { ok: true, aiAssistantEnabled: updated.aiAssistantEnabled };
-      } catch (err) {
-        logger.error('[ai] assistant-config PUT error:', err);
-        return reply.status(500).send({ error: 'Failed to update AI assistant config' });
       }
-    },
-  );
+      const updated = await updateAiAssistantConfig(request.user!.orgId, body);
+      return { ok: true, aiAssistantEnabled: updated.aiAssistantEnabled };
+    } catch (err) {
+      return sendHandledError(reply, err, 'Failed to update AI assistant config');
+    }
+  });
 
   // PATCH /contacts/:contactId/apply-ai-suggestion — sale apply field từ AiSuggestionCard
   // Body: { messageId, acceptedFields: [{field, value}], rejectedFields?: string[] }
   app.patch(
     '/api/v1/contacts/:contactId/apply-ai-suggestion',
-    async (request: FastifyRequest, reply: FastifyReply) => {
+    { preHandler: [requireGrant('contact', 'edit'), requireGrant('conversation', 'access')] },
+    async (request, reply) => {
       try {
         const user = request.user!;
         const { contactId } = request.params as { contactId: string };
-        const body = request.body as {
-          messageId: string;
-          acceptedFields: Array<{ field: string; value: unknown }>;
-          rejectedFields?: string[];
-        };
-        if (!body.messageId || !Array.isArray(body.acceptedFields)) {
-          return reply.status(400).send({ error: 'messageId + acceptedFields required' });
+        const { messageId, acceptedFields, rejectedFields } = bodyOf(request);
+        if (!isId(contactId) || !isId(messageId) || !Array.isArray(acceptedFields) || !acceptedFields.length || acceptedFields.length > 25 ||
+            rejectedFields !== undefined && (!Array.isArray(rejectedFields) || rejectedFields.length > 25 || rejectedFields.some((v) => !isId(v)))) {
+          throw new AiError('AI_INPUT_INVALID');
         }
-
-        // Load contact + verify org
         const contact = await prisma.contact.findFirst({
-          where: { id: contactId, orgId: user.orgId },
-          select: { id: true, tags: true, metadata: true, notes: true },
+          where: { id: contactId, orgId: user.orgId, mergedInto: null },
+          select: { id: true, metadata: true, notes: true },
         });
-        if (!contact) return reply.status(404).send({ error: 'Contact not found' });
+        if (!contact) throw new AiError('AI_SOURCE_NOT_FOUND');
+        try {
+          await assertContactEditable(contactAccessArgs(user, contactId));
+        } catch (err) {
+          if (err && typeof err === 'object' && 'statusCode' in err && err.statusCode === 403) {
+            return reply.status(403).send({ error: 'KH này không thuộc danh sách chăm của bạn', code: 'CONTACT_EDIT_FORBIDDEN' });
+          }
+          throw err;
+        }
+        const message = await prisma.message.findFirst({
+          where: {
+            id: messageId, senderType: 'ai_assistant', isDeleted: false,
+            conversation: { orgId: user.orgId, contactId, deletedAt: null, zaloAccount: { ...DISPLAYABLE_NICK_WHERE, orgId: user.orgId } },
+          },
+          select: { metadata: true, senderType: true, conversation: { select: {
+            contactId: true, zaloAccountId: true, zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
+          } } },
+        });
+        if (!message || message.senderType !== 'ai_assistant' || message.conversation.contactId !== contactId) throw new AiError('AI_SOURCE_NOT_FOUND');
+        if (!(await assertSourceAccess(request, reply, message.conversation))) return;
+        const values = getAppliedSuggestionValues(message.metadata);
+        if (!values) throw new AiError('AI_SOURCE_NOT_FOUND');
+        const requested = validateAcceptedFields(acceptedFields, values);
 
         // M55.3 2026-05-30: Mở rộng whitelist — thêm tags + propertyNeed (lưu vào
         // metadata.propertyNeed vì Contact schema chưa có cột riêng). Special handling:
         // - tags: MERGE với tags hiện tại (không overwrite, dedup)
         // - propertyNeed: serialize vào Contact.metadata.propertyNeed + tóm tắt vào notes
-        const ALLOWED_SCALAR = new Set([
-          'fullName', 'gender', 'birthYear', 'occupation', 'incomeRange',
-          'province', 'district', 'ward', 'source',
-        ]);
         const update: Record<string, unknown> = {};
         const acceptedLog: Array<{ field: string; value: unknown }> = [];
 
-        for (const item of body.acceptedFields) {
-          if (ALLOWED_SCALAR.has(item.field)) {
+        for (const item of requested) {
+          if (scalarSuggestionFields.has(item.field)) {
             update[item.field] = item.value;
             acceptedLog.push(item);
           } else if (item.field === 'tags' && Array.isArray(item.value)) {
@@ -428,8 +473,8 @@ export async function aiRoutes(app: FastifyInstance) {
                   const { onTagAdded } = await import('../../shared/ee-registry/automation.js');
                   await onTagAdded({ orgId: user.orgId, contactId, tagKind: 'crmTag', tagId: res.tag.id });
                 }
-              } catch (err) {
-                logger.warn('[ai-routes] addCrmTag fail %s: %s', tagName, (err as Error).message);
+              } catch {
+                logger.warn('[ai] Could not apply suggested tag');
               }
             }
             acceptedLog.push(item);
@@ -474,10 +519,10 @@ export async function aiRoutes(app: FastifyInstance) {
           data: {
             orgId: user.orgId,
             contactId,
-            messageId: body.messageId,
+            messageId,
             userId: user.id,
             acceptedFields: acceptedLog,
-            rejectedFields: body.rejectedFields ?? [],
+            rejectedFields: rejectedFields ?? [],
           },
         });
 
@@ -492,14 +537,13 @@ export async function aiRoutes(app: FastifyInstance) {
             action: 'ai_suggestion_applied',
             entityType: 'contact',
             entityId: contactId,
-            details: { acceptedFields: acceptedLog, messageId: body.messageId },
+            details: { acceptedFields: acceptedLog, messageId },
           },
         });
 
         return { ok: true, applied: Object.keys(update) };
       } catch (err) {
-        logger.error('[ai] apply-suggestion error:', err);
-        return reply.status(500).send({ error: 'Failed to apply suggestion' });
+        return sendHandledError(reply, err, 'Failed to apply suggestion');
       }
     },
   );

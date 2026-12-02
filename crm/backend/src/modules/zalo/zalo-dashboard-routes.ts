@@ -16,11 +16,12 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { zaloPool } from './zalo-pool.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getZaloScope, canManageAccount, requireAccountVisible } from './zalo-scope.js';
+import { startSavedReconnect } from './saved-reconnect.js';
+import { getZaloScope, canManageAccount, requireAccountManagement, requireAccountVisible } from './zalo-scope.js';
 import { uptimeWindowBatch } from './status-log-service.js';
 import { revokeAllSessions } from '../privacy/session-service.js';
 import { getNickDayMetricsBatch, type NickDayMetrics } from './nick-metrics-service.js';
-import { ALL_CATEGORIES, DEFAULT_SDK_LIMITS, invalidateLimitCache } from './sdk-limit-service.js';
+import { ALL_CATEGORIES, DEFAULT_SDK_LIMITS, parseSdkLimitChanges, saveSdkLimitChanges } from './sdk-limit-service.js';
 import { zaloRateLimiter } from './zalo-rate-limiter.js';
 
 const DAILY_QUOTA = 500; // per-nick soft cap shown in UI (msg today X / 500)
@@ -479,57 +480,59 @@ export async function zaloDashboardRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'action must be reconnect | sync-contacts | disable' });
       }
 
-      // Scope to caller's org so a malicious payload can't target other orgs' accounts
+      if (ids.length > 50 || ids.some((id) => typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id))) {
+        return reply.status(400).send({ error: 'Provide up to 50 valid nick IDs' });
+      }
+      const requested = [...new Set(ids)];
       const accounts = await prisma.zaloAccount.findMany({
-        where: { id: { in: ids }, orgId: user.orgId },
+        where: { id: { in: requested }, orgId: user.orgId },
+        select: { id: true, ownerUserId: true, archivedAt: true, sessionData: true, proxyUrl: true, disconnectReason: true },
       });
+      const byId = new Map(accounts.map((account) => [account.id, account]));
+      const results: Array<{ id: string; ok: boolean; status: string }> = [];
 
-      const results: Array<{ id: string; ok: boolean; error?: string }> = [];
-
-      for (const a of accounts) {
+      for (const id of requested) {
+        const account = byId.get(id);
+        if (!account) {
+          results.push({ id, ok: false, status: 'not_found' });
+          continue;
+        }
+        if (!canManageAccount(account.ownerUserId, user.id, user.role)) {
+          results.push({ id, ok: false, status: 'denied' });
+          continue;
+        }
+        if (account.archivedAt) {
+          results.push({ id, ok: false, status: 'archived' });
+          continue;
+        }
         try {
           if (action === 'reconnect') {
-            const session = a.sessionData as { cookie: any; imei: string; userAgent: string } | null;
-            if (!session?.imei) {
-              results.push({ id: a.id, ok: false, error: 'no saved session' });
-              continue;
-            }
-            // Fire-and-forget; status delivered via Socket.IO
-            zaloPool.reconnect(a.id, session, a.proxyUrl).catch(() => {});
-            results.push({ id: a.id, ok: true });
+            const status = startSavedReconnect(account);
+            results.push({ id, ok: ['accepted', 'in_progress', 'connected'].includes(status), status });
           } else if (action === 'sync-contacts') {
-            // Defer to existing sync-contacts route via internal HTTP would be circular —
-            // we just mark intent; the heavy lifting is best done by hitting the per-account
-            // route from FE in parallel. Here we no-op success so FE can fan out.
-            results.push({ id: a.id, ok: true });
-          } else if (action === 'disable') {
-            // NGẮT THỦ CÔNG (2026-06-16): set reason='manual' + mốc ngắt → cron/autoReconnect
-            // BỎ QUA nick này (ngắt là ngắt thật, KHÔNG tự nối lại). GIỮ session để "Kết nối lại"
-            // (sale sẽ quét QR lại — Anh chốt). disconnectedAt = mốc cố định FE hiện "Đã ngắt lúc…".
-            zaloPool.disconnect(a.id);
-            await prisma.zaloAccount.update({
-              where: { id: a.id },
+            // The browser starts each per-nick sync separately after this preflight.
+            results.push({ id, ok: true, status: 'ready_to_sync' });
+          } else {
+            const updated = await prisma.zaloAccount.updateMany({
+              where: { id, orgId: user.orgId, archivedAt: null,
+                ...(['owner', 'admin'].includes(user.role) ? {} : { ownerUserId: user.id }) },
               data: { status: 'disconnected', disconnectReason: 'manual', disconnectedAt: new Date() },
             });
-            results.push({ id: a.id, ok: true });
+            if (!updated.count) {
+              results.push({ id, ok: false, status: 'state_changed' });
+              continue;
+            }
+            zaloPool.disconnect(id);
+            results.push({ id, ok: true, status: 'disconnected' });
           }
-        } catch (err: any) {
-          results.push({ id: a.id, ok: false, error: err.message ?? 'unknown' });
+        } catch {
+          results.push({ id, ok: false, status: 'failed' });
         }
       }
 
-      logger.info(
-        `Bulk action ${action} on ${results.length} accounts by ${user.email}: ` +
-          `${results.filter((r) => r.ok).length} ok, ${results.filter((r) => !r.ok).length} failed`,
-      );
-
-      return {
-        action,
-        total: ids.length,
-        ok: results.filter((r) => r.ok).length,
-        failed: results.filter((r) => !r.ok).length,
-        results,
-      };
+      const ok = results.filter((r) => r.ok).length;
+      logger.info('[zalo] bulk account operation', { action, actorId: user.id, orgId: user.orgId, total: requested.length, ok });
+      return { action, total: requested.length, ok, failed: requested.length - ok, results };
     },
   );
 
@@ -579,37 +582,10 @@ export async function zaloDashboardRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: requireGrant('settings', 'edit') }, // 2026-06-18: chỉ admin Cài đặt (sale ko đổi trần)
     async (request, reply) => {
       const user = request.user!;
-      const body = (request.body ?? {}) as { limits?: Record<string, { daily?: number; burst?: number; burstWindowMs?: number }> };
-      const limits = body.limits ?? {};
-      // Validate + resolve existing rows OUTSIDE tx (early-return cho validation, NULL không
-      // dùng được composite upsert nên findFirst + update/create).
-      const actions: Array<{ existingId: string | null; cat: string; daily: number; burst: number; win: number }> = [];
-      for (const cat of ALL_CATEGORIES) {
-        const v = limits[cat];
-        if (!v) continue;
-        const daily = Number(v.daily);
-        const burst = Number(v.burst);
-        const win = Number(v.burstWindowMs ?? DEFAULT_SDK_LIMITS[cat].burstWindowMs);
-        if (!Number.isFinite(daily) || daily < 0 || daily > 100000)
-          return reply.status(400).send({ error: `${cat}_daily_invalid`, hint: 'daily 0..100000' });
-        if (!Number.isFinite(burst) || burst < 0 || burst > 1000)
-          return reply.status(400).send({ error: `${cat}_burst_invalid`, hint: 'burst 0..1000' });
-        const existing = await prisma.sdkLimit.findFirst({
-          where: { orgId: user.orgId, zaloAccountId: null, category: cat },
-          select: { id: true },
-        });
-        actions.push({ existingId: existing?.id ?? null, cat, daily, burst, win });
-      }
-      await tenantTransaction(async (tx) => {
-        for (const a of actions) {
-          if (a.existingId) {
-            await tx.sdkLimit.update({ where: { id: a.existingId }, data: { dailyLimit: a.daily, burstLimit: a.burst, burstWindowMs: a.win } });
-          } else {
-            await tx.sdkLimit.create({ data: { orgId: user.orgId, zaloAccountId: null, category: a.cat, dailyLimit: a.daily, burstLimit: a.burst, burstWindowMs: a.win } });
-          }
-        }
-      });
-      invalidateLimitCache(user.orgId);
+      const body = request.body as { limits?: unknown } | undefined;
+      const changes = parseSdkLimitChanges(body?.limits ?? {}, false);
+      if (typeof changes === 'string') return reply.status(400).send({ code: changes, error: changes });
+      await saveSdkLimitChanges(user.orgId, null, changes);
       logger.info(`[sdk-limits] org default updated by ${user.email}`);
       return { ok: true };
     },
@@ -623,35 +599,11 @@ export async function zaloDashboardRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params as { id: string };
-      const nick = await prisma.zaloAccount.findFirst({ where: { id, orgId: user.orgId }, select: { id: true } });
-      if (!nick) return reply.status(404).send({ error: 'nick_not_found' });
-      const body = (request.body ?? {}) as { limits?: Record<string, { daily?: number; burst?: number; burstWindowMs?: number } | null> };
-      const limits = body.limits ?? {};
-      for (const cat of ALL_CATEGORIES) {
-        if (!(cat in limits)) continue;
-        const v = limits[cat];
-        const existing = await prisma.sdkLimit.findFirst({
-          where: { orgId: user.orgId, zaloAccountId: id, category: cat }, select: { id: true },
-        });
-        if (v === null) {
-          // xoá override → nick quay về org default
-          if (existing) await prisma.sdkLimit.delete({ where: { id: existing.id } });
-          continue;
-        }
-        const daily = Number(v.daily);
-        const burst = Number(v.burst);
-        const win = Number(v.burstWindowMs ?? DEFAULT_SDK_LIMITS[cat].burstWindowMs);
-        if (!Number.isFinite(daily) || daily < 0 || daily > 100000)
-          return reply.status(400).send({ error: `${cat}_daily_invalid` });
-        if (!Number.isFinite(burst) || burst < 0 || burst > 1000)
-          return reply.status(400).send({ error: `${cat}_burst_invalid` });
-        if (existing) {
-          await prisma.sdkLimit.update({ where: { id: existing.id }, data: { dailyLimit: daily, burstLimit: burst, burstWindowMs: win } });
-        } else {
-          await prisma.sdkLimit.create({ data: { orgId: user.orgId, zaloAccountId: id, category: cat, dailyLimit: daily, burstLimit: burst, burstWindowMs: win } });
-        }
-      }
-      invalidateLimitCache(user.orgId);
+      if (!await requireAccountManagement(request, reply, id)) return;
+      const body = request.body as { limits?: unknown } | undefined;
+      const changes = parseSdkLimitChanges(body?.limits ?? {}, true);
+      if (typeof changes === 'string') return reply.status(400).send({ code: changes, error: changes });
+      await saveSdkLimitChanges(user.orgId, id, changes);
       logger.info(`[sdk-limits] nick ${id} override updated by ${user.email}`);
       return { ok: true };
     },
@@ -664,8 +616,8 @@ export async function zaloDashboardRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const user = request.user!;
       const { id } = request.params as { id: string };
-      await prisma.sdkLimit.deleteMany({ where: { orgId: user.orgId, zaloAccountId: id } });
-      invalidateLimitCache(user.orgId);
+      if (!await requireAccountManagement(request, reply, id)) return;
+      await saveSdkLimitChanges(user.orgId, id, ALL_CATEGORIES.map((category) => ({ category, limit: null })));
       return { ok: true };
     },
   );

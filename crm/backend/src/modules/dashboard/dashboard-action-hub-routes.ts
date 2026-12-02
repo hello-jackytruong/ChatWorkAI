@@ -18,7 +18,7 @@
  *   GET endpoint KHÔNG log (anh chốt Q3 2026-05-29 — view spam).
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { getOwnerScope } from '../rbac/owner-scope.js';
@@ -30,8 +30,7 @@ function todayRangeVN() {
   const now = new Date();
   const vnOffset = 7 * 60 * 60 * 1000;
   const vnNow = new Date(now.getTime() + vnOffset);
-  const todayVN = new Date(vnNow.getFullYear(), vnNow.getMonth(), vnNow.getDate());
-  const today = new Date(todayVN.getTime() - vnOffset);
+  const today = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate()) - vnOffset);
   const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
   return { today, tomorrow };
 }
@@ -40,8 +39,7 @@ function monthStartVN() {
   const now = new Date();
   const vnOffset = 7 * 60 * 60 * 1000;
   const vnNow = new Date(now.getTime() + vnOffset);
-  const monthVN = new Date(vnNow.getFullYear(), vnNow.getMonth(), 1);
-  return new Date(monthVN.getTime() - vnOffset);
+  return new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), 1) - vnOffset);
 }
 
 /**
@@ -84,23 +82,31 @@ async function splitByPrivacy(
  *   - viewer leader của dept    → ok nếu target ∈ subtree
  *   - others                    → 403
  */
-async function canViewUserDashboard(args: {
-  viewerId: string;
-  viewerOrgId: string;
-  viewerRole: string;
-  targetUserId: string;
-}): Promise<boolean> {
-  const { viewerId, viewerOrgId, viewerRole, targetUserId } = args;
-  if (viewerId === targetUserId) return true;
+async function actionHubScope(viewer: NonNullable<FastifyRequest['user']>) {
+  const args = { userId: viewer.id, orgId: viewer.orgId, legacyRole: viewer.role };
+  if (viewer.role === 'owner' || viewer.role === 'admin') return getOwnerScope(args);
 
-  const scope = await getOwnerScope({
-    userId: viewerId,
-    orgId: viewerOrgId,
-    legacyRole: viewerRole,
-    resource: 'contact',
+  const membership = await prisma.user.findFirst({
+    where: { id: viewer.id, orgId: viewer.orgId },
+    select: { departmentMember: { select: { deptRole: true } } },
   });
-  if (scope.canViewAll) return true;
-  return scope.visibleUserIds.includes(targetUserId);
+  const departmentRole = membership?.departmentMember?.deptRole;
+  // Permission presets give department leaders contact.view_all within their subtree.
+  if (departmentRole === 'leader' || departmentRole === 'deputy') return getOwnerScope(args);
+  return getOwnerScope({ ...args, resource: 'contact' });
+}
+
+async function scopedDepartments(viewer: NonNullable<FastifyRequest['user']>, canViewAll: boolean) {
+  if (canViewAll) return { orgId: viewer.orgId };
+  const me = await prisma.user.findFirst({
+    where: { id: viewer.id, orgId: viewer.orgId },
+    select: { departmentMember: { select: { departmentId: true, deptRole: true, department: { select: { path: true } } } } },
+  });
+  const membership = me?.departmentMember;
+  if (membership?.deptRole === 'leader' || membership?.deptRole === 'deputy') {
+    return { orgId: viewer.orgId, path: { startsWith: membership.department.path } };
+  }
+  return { orgId: viewer.orgId, id: { in: membership ? [membership.departmentId] : [] } };
 }
 
 // ── Routes ─────────────────────────────────────────────────────────────────
@@ -121,13 +127,10 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
       const query = request.query as { asUserId?: string };
       const targetUserId = query.asUserId ?? viewer.id;
 
-      // RBAC check view-as-X
-      const canView = await canViewUserDashboard({
-        viewerId: viewer.id,
-        viewerOrgId: viewer.orgId,
-        viewerRole: viewer.role,
-        targetUserId,
-      });
+      const scope = targetUserId === viewer.id ? null : await actionHubScope(viewer);
+      const canView = !scope || (scope.canViewAll
+        ? !!await prisma.user.findFirst({ where: { id: targetUserId, orgId: viewer.orgId }, select: { id: true } })
+        : scope.visibleUserIds.includes(targetUserId));
       if (!canView) {
         return reply.status(403).send({
           error: 'Bạn không có quyền xem dashboard của user này',
@@ -284,9 +287,17 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
         take: 5,
       });
 
-      // Privacy context — tái dùng cơ chế đã audit (chat-routes). Quyết blur theo
-      // ownerUserId của nick vs viewer (KHÔNG theo targetUserId) → manager xem-hộ nick
-      // riêng tư của NV tự động bị blur. buildPrivacyContext đọc priv_session cookie.
+      // Operator scope includes workload. Message previews also require a nick read grant,
+      // nick ownership, or organization admin access, plus the existing privacy check.
+      const isOrgAdmin = viewer.role === 'owner' || viewer.role === 'admin';
+      const urgentNickIds = [...new Set(urgentConvs
+        .filter(c => c.zaloAccount.ownerUserId !== viewer.id)
+        .map(c => c.zaloAccount.id))];
+      const readGrants = isOrgAdmin || urgentNickIds.length === 0 ? [] : await prisma.zaloAccountAccess.findMany({
+        where: { userId: viewer.id, zaloAccountId: { in: urgentNickIds }, permission: { in: ['read', 'chat', 'admin'] } },
+        select: { zaloAccountId: true },
+      });
+      const readableNickIds = new Set(readGrants.map(grant => grant.zaloAccountId));
       const { buildPrivacyContext, canSeeConversationContent, PRIVACY_BLUR_TOKEN } = await import('../privacy/redact.js');
       const urgentPrivacyCtx = await buildPrivacyContext(request);
 
@@ -325,23 +336,23 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
           orderBy: { appointmentDate: 'asc' }, take: 5,
         }),
         // 🎂 Sinh nhật hôm nay — so MM-DD (bỏ năm) theo org TZ. REUSE Contact.birthDate.
-        prisma.$queryRaw<Array<{ id: string; full_name: string | null }>>`
+        tenantTransaction(tx => tx.$queryRaw<Array<{ id: string; full_name: string | null }>>`
           SELECT id, full_name FROM contacts
           WHERE org_id = ${viewer.orgId} AND assigned_user_id = ${targetUserId}
             AND birth_date IS NOT NULL
             AND to_char(birth_date, 'MM-DD') = to_char((now() AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'MM-DD')
           LIMIT 5
-        `,
+        `),
       ]);
 
       // 🔖 Tag phổ biến — top 5 tag CRM trên Contact của target (Contact.tags = Json array).
-      const topTagRows = await prisma.$queryRaw<Array<{ tag: string; n: bigint }>>`
+      const topTagRows = await tenantTransaction(tx => tx.$queryRaw<Array<{ tag: string; n: bigint }>>`
         SELECT tag, COUNT(*)::bigint AS n
         FROM contacts c, jsonb_array_elements_text(c.tags) AS tag
         WHERE c.org_id = ${viewer.orgId} AND c.assigned_user_id = ${targetUserId}
           AND tag NOT LIKE 'auto:%' AND length(tag) >= 2
-        GROUP BY tag ORDER BY n DESC LIMIT 5
-      `;
+        GROUP BY tag ORDER BY n DESC, tag ASC LIMIT 5
+      `);
 
       // Quota nick — count msg today + friend req today per nick (public only).
       // Tái dùng quotaNicksPrefetch (đã query ở trên) — tránh query nick 2 lần.
@@ -388,6 +399,8 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
       });
 
       return {
+        timezone: 'Asia/Ho_Chi_Minh',
+        today: { start: today.toISOString(), end: tomorrow.toISOString() },
         targetUserId,
         isViewingSelf: targetUserId === viewer.id,
         kpi: {
@@ -435,10 +448,9 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
           newLeads: leadsToday,
         },
         urgent: urgentConvs.map((c) => {
-          const canSee = canSeeConversationContent(c as { zaloAccount: { privacyMode: string; ownerUserId: string } }, urgentPrivacyCtx);
+          const canReadNick = isOrgAdmin || c.zaloAccount.ownerUserId === viewer.id || readableNickIds.has(c.zaloAccount.id);
+          const canSee = canReadNick && canSeeConversationContent(c, urgentPrivacyCtx);
           const m = c.messages[0];
-          // Preview: tin thu hồi → nhãn riêng; còn lại = content (cắt 60). Nick riêng tư +
-          // người ngoài → BLUR_TOKEN (FE blur). KHÔNG lộ nội dung nick main.
           let preview = '';
           if (m) {
             if (m.isDeleted) preview = 'Tin nhắn đã thu hồi';
@@ -499,32 +511,28 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
         });
       }
 
-      // Resolve scope: visible users = self + dept subtree members
-      const scope = await getOwnerScope({
-        userId: viewer.id,
-        orgId: viewer.orgId,
-        legacyRole: viewer.role,
-        resource: 'contact',
-      });
-
-      // Filter by deptIds nếu admin pass — kiểm tra mỗi dept ∈ allowed scope
+      const scope = await actionHubScope(viewer);
       let visibleUserIds: string[];
-      if (scope.canViewAll) {
-        if (query.deptIds) {
-          const deptIds = query.deptIds.split(',').filter(Boolean);
-          const members = await prisma.departmentMember.findMany({
-            where: { department: { orgId: viewer.orgId, id: { in: deptIds } } },
-            select: { userId: true },
-          });
-          visibleUserIds = members.map((m) => m.userId);
-        } else {
-          // canViewAll + no deptIds → all users in org
-          const allUsers = await prisma.user.findMany({
-            where: { orgId: viewer.orgId },
-            select: { id: true },
-          });
-          visibleUserIds = allUsers.map((u) => u.id);
+      if (query.deptIds) {
+        const deptIds = [...new Set(query.deptIds.split(',').filter(Boolean))];
+        if (!deptIds.length || deptIds.length > 50 || deptIds.some(id => !/^[\w:-]{1,160}$/.test(id))) {
+          return reply.code(400).send({ error: 'Select up to 50 valid departments', code: 'invalid_dashboard_departments' });
         }
+        const departments = await prisma.department.findMany({
+          where: { AND: [await scopedDepartments(viewer, scope.canViewAll), { id: { in: deptIds } }] },
+          select: { id: true },
+        });
+        if (departments.length !== deptIds.length) {
+          return reply.code(403).send({ error: 'Department is outside your dashboard scope', code: 'DASHBOARD_TEAM_FORBIDDEN' });
+        }
+        const members = await prisma.departmentMember.findMany({
+          where: { department: { orgId: viewer.orgId, id: { in: deptIds } } },
+          select: { userId: true },
+        });
+        visibleUserIds = members.map(member => member.userId).filter(id => scope.canViewAll || scope.visibleUserIds.includes(id));
+      } else if (scope.canViewAll) {
+        const users = await prisma.user.findMany({ where: { orgId: viewer.orgId }, select: { id: true } });
+        visibleUserIds = users.map(user => user.id);
       } else {
         visibleUserIds = scope.visibleUserIds;
       }
@@ -655,7 +663,7 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
           prisma.message.count({ where: { conversation: { zaloAccountId: { in: teamNickIds } }, senderType: 'self', sentAt: { gte: today, lt: tomorrow } } }),
           prisma.message.count({ where: { conversation: { zaloAccountId: { in: teamNickIds } }, senderType: 'contact', sentAt: { gte: today, lt: tomorrow } } }),
           // Lead Pool — KH chưa giao (assignedUserId null) trong org. Đếm nhẹ.
-          prisma.contact.count({ where: { orgId: viewer.orgId, assignedUserId: null } }),
+          scope.canViewAll && !query.deptIds ? prisma.contact.count({ where: { orgId: viewer.orgId, assignedUserId: null } }) : Promise.resolve(0),
           // Nhận hôm nay = KH được giao cho team + tạo hôm nay (lead mới về tay team).
           prisma.contact.count({ where: { orgId: viewer.orgId, assignedUserId: { in: visibleUserIds }, createdAt: { gte: today, lt: tomorrow } } }),
           // KH bị bỏ quên: idle > 30 ngày (lastMessageAt cũ) trong scope.
@@ -663,6 +671,8 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
         ]);
 
       return {
+        timezone: 'Asia/Ho_Chi_Minh',
+        today: { start: today.toISOString(), end: tomorrow.toISOString() },
         scope: {
           canViewAll: scope.canViewAll,
           deptIds: query.deptIds?.split(',') ?? [],
@@ -672,7 +682,7 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
         topUser: topUser
           ? { userId: topUser.userId, fullName: topUser.fullName, closedThisWeek: topUser.closedThisWeek }
           : null,
-        perUser: perUser.sort((a, b) => b.closedThisWeek - a.closedThisWeek),
+        perUser: perUser.sort((a, b) => b.closedThisWeek - a.closedThisWeek || a.userId.localeCompare(b.userId)),
         // 🔭 Phiên theo dõi team (KPI mới)
         followSessions: { active: sessTeamActive, replied: sessTeamReplied },
         // 📈 Hiệu suất phản hồi team
@@ -817,6 +827,8 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
       });
 
       return {
+        timezone: 'Asia/Ho_Chi_Minh',
+        today: { start: today.toISOString(), end: tomorrow.toISOString() },
         orgKpi: {
           totalNicks,
           nickHealth: {
@@ -856,12 +868,7 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
   ) => {
     try {
       const viewer = request.user!;
-      const scope = await getOwnerScope({
-        userId: viewer.id,
-        orgId: viewer.orgId,
-        legacyRole: viewer.role,
-        resource: 'contact',
-      });
+      const scope = await actionHubScope(viewer);
 
       let users;
       if (scope.canViewAll) {
@@ -917,54 +924,13 @@ export async function dashboardActionHubRoutes(app: FastifyInstance): Promise<vo
   ) => {
     try {
       const viewer = request.user!;
-      const scope = await getOwnerScope({
-        userId: viewer.id,
-        orgId: viewer.orgId,
-        legacyRole: viewer.role,
-        resource: 'contact',
-      });
+      const scope = await actionHubScope(viewer);
 
-      type DeptRow = { id: string; name: string; path: string; _count: { members: number } };
-      let depts: DeptRow[];
-      if (scope.canViewAll) {
-        depts = await prisma.department.findMany({
-          where: { orgId: viewer.orgId },
-          select: {
-            id: true,
-            name: true,
-            path: true,
-            _count: { select: { members: true } },
-          },
-          orderBy: { path: 'asc' },
-        });
-      } else {
-        // Leader/deputy: depts trong subtree
-        const me = await prisma.user.findFirst({
-          where: { id: viewer.id, orgId: viewer.orgId },
-          select: {
-            departmentMember: {
-              select: { department: { select: { path: true } } },
-            },
-          },
-        });
-        if (!me?.departmentMember) {
-          depts = [];
-        } else {
-          depts = await prisma.department.findMany({
-            where: {
-              orgId: viewer.orgId,
-              path: { startsWith: me.departmentMember.department.path },
-            },
-            select: {
-              id: true,
-              name: true,
-              path: true,
-              _count: { select: { members: true } },
-            },
-            orderBy: { path: 'asc' },
-          });
-        }
-      }
+      const depts = await prisma.department.findMany({
+        where: await scopedDepartments(viewer, scope.canViewAll),
+        select: { id: true, name: true, path: true, _count: { select: { members: true } } },
+        orderBy: { path: 'asc' },
+      });
 
       return {
         canViewAll: scope.canViewAll,

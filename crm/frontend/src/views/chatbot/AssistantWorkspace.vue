@@ -31,6 +31,7 @@ const tabs: Array<{ path: string; label: string; icon: string; manageOnly?: bool
   { path: 'bots', label: 'Bot trực', icon: 'mdi-robot-happy-outline', manageOnly: true },
   { path: 'skills', label: 'Kỹ năng', icon: 'mdi-lightning-bolt-outline', manageOnly: true },
   { path: 'documents', label: 'Tài liệu', icon: 'mdi-file-document-outline' },
+  { path: 'connections', label: 'Kết nối MCP', icon: 'mdi-connection', manageOnly: true },
   { path: 'lessons', label: 'Bài học', icon: 'mdi-book-open-page-variant-outline', manageOnly: true },
   { path: 'sessions', label: 'Chat riêng', icon: 'mdi-chat-processing-outline' },
   { path: 'history', label: 'Lịch sử AI', icon: 'mdi-history' },

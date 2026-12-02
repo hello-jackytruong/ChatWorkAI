@@ -30,7 +30,10 @@ export function createClient(base: string, authorization: CrmAuthorization) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (typeof authorization === 'string') headers.Authorization = 'Bearer ' + authorization;
+    if (typeof authorization === 'string') {
+      headers.Authorization = 'Bearer ' + authorization;
+      headers['X-ZaloCRM-MCP-Client'] = 'stdio';
+    }
     else Object.assign(headers, await authorization({ method: method ?? 'GET', url: url.pathname + url.search }));
     const multipart = body instanceof FormData;
     if (body && !multipart) headers['Content-Type'] = 'application/json';
@@ -56,7 +59,7 @@ export function createClient(base: string, authorization: CrmAuthorization) {
 
 export type CrmClient = ReturnType<typeof createClient>;
 
-export const mcpScopes = ['crm:read', 'crm:write', 'group:admin'] as const;
+export const mcpScopes = ['crm:read', 'crm:write', 'group:admin', 'crm:admin'] as const;
 export type McpScope = typeof mcpScopes[number];
 export type ToolAuthorization = {
   scopes: ReadonlySet<string>;
@@ -85,9 +88,10 @@ export function tool<S extends z.ZodRawShape>(
   execute: (input: z.output<z.ZodObject<S>>) => Promise<unknown>,
   readOnly = true,
   destructive = false,
+  requiredScope?: McpScope,
 ) {
   const authorization = toolAuthorization.get(server);
-  const scope: McpScope = groupAdminTools.has(name) ? 'group:admin' : readOnly ? 'crm:read' : 'crm:write';
+  const scope = requiredScope ?? (groupAdminTools.has(name) ? 'group:admin' : readOnly ? 'crm:read' : 'crm:write');
   if (authorization && name === 'send_attachments' && !authorization.uploadDirectory) return;
   authorization?.toolScopes.set(name, scope);
   const schema = z.object(inputSchema);

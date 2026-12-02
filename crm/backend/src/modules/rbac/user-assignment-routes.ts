@@ -9,6 +9,8 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { seedDefaultPermissionGroups, migrateLegacyUsersToPermissionGroups } from './seed-default-groups.js';
 import { requireGrant } from './rbac-middleware.js';
+import { auditOrganizationAction, isOrganizationMcp } from '../mcp-auth/organization-actions.js';
+import { findAssignableGroup, mayDelegateGrants, mayManageEmployee } from './permission-delegation.js';
 
 export async function registerUserAssignmentRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/rbac/users — list users với filter dept/group
@@ -26,6 +28,33 @@ export async function registerUserAssignmentRoutes(app: FastifyInstance): Promis
         { fullName: { contains: query.q, mode: 'insensitive' } },
         { email: { contains: query.q, mode: 'insensitive' } },
       ];
+    }
+
+    if (isOrganizationMcp(request)) {
+      const { departmentId, active, limit, offset } = request.query as {
+        departmentId?: string; active?: string; limit?: string; offset?: string;
+      };
+      if (departmentId) where.departmentMember = { departmentId };
+      if (active === 'true' || active === 'false') where.isActive = active === 'true';
+      const take = Math.min(Math.max(Number.parseInt(limit ?? '', 10) || 50, 1), 200);
+      const skip = Math.max(Number.parseInt(offset ?? '', 10) || 0, 0);
+      const [rows, total] = await Promise.all([
+        prisma.user.findMany({
+          where, orderBy: [{ fullName: 'asc' }, { id: 'asc' }], take, skip,
+          select: {
+            id: true, email: true, phone: true, fullName: true, avatarUrl: true, role: true, isActive: true,
+            permissionGroupId: true, permissionGroup: { select: { id: true, name: true } },
+            departmentMember: { select: { departmentId: true, deptRole: true } },
+          },
+        }),
+        prisma.user.count({ where }),
+      ]);
+      const users = rows.map((row) => ({
+        id: row.id, email: row.email, phone: row.phone, fullName: row.fullName, avatarUrl: row.avatarUrl,
+        role: row.role, isActive: row.isActive, permissionGroupId: row.permissionGroupId,
+        permissionGroup: row.permissionGroup, departmentMember: row.departmentMember,
+      }));
+      return { users, total, limit: take, offset: skip };
     }
 
     const users = await prisma.user.findMany({
@@ -110,23 +139,25 @@ export async function registerUserAssignmentRoutes(app: FastifyInstance): Promis
     // Validate target user ∈ org
     const target = await prisma.user.findFirst({
       where: { id, orgId: user.orgId },
-      select: { id: true },
+      select: { id: true, role: true },
     });
     if (!target) return reply.status(404).send({ error: 'User không tồn tại' });
 
-    // Validate permission group ∈ org (nếu set)
-    if (body.permissionGroupId) {
-      const grp = await prisma.permissionGroup.findFirst({
-        where: { id: body.permissionGroupId, orgId: user.orgId, archivedAt: null },
-        select: { id: true },
-      });
-      if (!grp) return reply.status(400).send({ error: 'Nhóm quyền không tồn tại' });
+    if (!mayManageEmployee(user, target) || target.id === user.id) {
+      return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
     }
-
-    await prisma.user.update({
-      where: { id },
-      data: { permissionGroupId: body.permissionGroupId ?? null },
-    });
+    if (body.permissionGroupId !== null && typeof body.permissionGroupId !== 'string') {
+      return reply.code(400).send({ code: 'PERMISSION_GROUP_REQUIRED' });
+    }
+    if (body.permissionGroupId) {
+      const group = await findAssignableGroup(user, body.permissionGroupId);
+      if (!group) return reply.status(400).send({ error: 'Nhóm quyền không tồn tại' });
+      if (!await mayDelegateGrants(user, group.grants)) {
+        return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
+      }
+    }
+    await prisma.user.update({ where: { id, orgId: user.orgId }, data: { permissionGroupId: body.permissionGroupId || null } });
+    await auditOrganizationAction(user, 'user.assign_permission_group', 'user', id, { permissionGroupId: body.permissionGroupId || null });
     return reply.send({ ok: true });
   });
 

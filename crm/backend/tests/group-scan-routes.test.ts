@@ -17,6 +17,7 @@ const enqueueGroupScanMock = vi.fn().mockResolvedValue(undefined);
 vi.mock('../src/shared/database/prisma-client.js', () => ({
   tenantTransaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma),
   prisma: {
+    $executeRaw: vi.fn(),
     zaloAccount: { findFirst: vi.fn() },
     zaloAccountAccess: { findFirst: vi.fn() },
     groupScan: { create: vi.fn(), findFirst: vi.fn() },

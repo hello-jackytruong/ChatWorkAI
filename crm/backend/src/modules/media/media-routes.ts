@@ -14,8 +14,10 @@ import type { Server } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { buildPrivacyContext } from '../privacy/redact.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
+import { checkZaloAccess } from '../zalo/zalo-access-middleware.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
@@ -47,6 +49,7 @@ const ALLOWED_FILE = [
 const IMAGE_MAX = 15 * 1024 * 1024;
 const VIDEO_MAX = 500 * 1024 * 1024;
 const FILE_MAX = 1024 * 1024 * 1024;
+const INLINE_DOWNLOAD_MAX = 512 * 1024;
 
 // GĐ13a Thùng rác Media (2026-06-12): giữ trong thùng rác 30 ngày rồi cron tự dọn (xóa hàng DB,
 // KHÔNG đụng byte MinIO). TRASH_EMPTY_BATCH: dọn-sạch-thủ-công xóa tối đa N/lần tránh khóa DB lâu.
@@ -132,18 +135,26 @@ interface SaveOneResult {
 async function saveOneMessageToMedia(args: {
   orgId: string;
   userId: string;
+  role: string;
+  privacyUnlocked: boolean;
   messageId: string;
   visibility?: 'private' | 'public';
 }): Promise<SaveOneResult> {
   const { orgId, userId, messageId } = args;
   const message = await prisma.message.findFirst({
-    where: { id: messageId, conversation: { orgId } },
+    where: { id: messageId, isDeleted: false, conversation: { orgId, deletedAt: null } },
     include: { conversation: { include: { zaloAccount: true } } },
   });
   if (!message) return { messageId, status: 'error', reason: 'Không tìm thấy tin nhắn' };
 
   const nick = message.conversation.zaloAccount;
   const isPrivateNick = nick.privacyMode === 'main';
+  if (await checkZaloAccess({ userId, orgId, role: args.role, zaloAccountId: nick.id, minPermission: 'read' }) !== 'ok') {
+    return { messageId, status: 'blocked', reason: 'Không có quyền xem tin nhắn ở nick này' };
+  }
+  if (isPrivateNick && !args.privacyUnlocked) {
+    return { messageId, status: 'blocked', reason: 'Cần mở khóa Quyền Riêng tư trước khi lưu tệp từ nick này' };
+  }
   const vis = resolveSavedVisibility({
     nickPrivacyMode: nick.privacyMode,
     nickOwnerUserId: nick.ownerUserId,
@@ -154,8 +165,11 @@ async function saveOneMessageToMedia(args: {
     return { messageId, status: 'blocked', reason: 'Tin từ nick Riêng tư — chỉ chính chủ nick mới lưu được.' };
   }
 
+  if (!['image', 'video', 'file', 'audio', 'voice'].includes(message.contentType)) {
+    return { messageId, status: 'skipped', reason: 'Tin này không có media để lưu' };
+  }
   let parsed: any = {};
-  try { parsed = JSON.parse(message.content || '{}'); } catch { /* not json */ }
+  try { parsed = JSON.parse(message.content || '{}') ?? {}; } catch { /* not json */ }
   const url: string | undefined = parsed.href || parsed.hdUrl || parsed.normalUrl || parsed.url || parsed.fileUrl;
   if (!url) return { messageId, status: 'skipped', reason: 'Tin này không có media để lưu' };
 
@@ -222,7 +236,8 @@ async function saveOneMessageToMedia(args: {
 
   let tmp: { path: string; cleanup: () => Promise<void> } | null = null;
   try {
-    tmp = await downloadMediaToTemp({ url, filename: realName }, ct);
+    const maxBytes = kind === 'image' ? IMAGE_MAX : kind === 'video' ? VIDEO_MAX : FILE_MAX;
+    tmp = await downloadMediaToTemp({ url, filename: realName }, ct, { trustedForwardSources: true, maxBytes });
     const buf = await readFile(tmp.path);
     // GĐ13b: quét virus file lưu-từ-chat (fail-open mặc định; AV tắt → skip). Nhiễm → chặn lưu.
     const av = await scanOrPass(buf, { filename: realName, userId });
@@ -254,6 +269,18 @@ async function saveOneMessageToMedia(args: {
   } finally {
     await tmp?.cleanup().catch(() => {});
   }
+}
+
+async function canUseMediaFolder(orgId: string, userId: string, folderId: string | null | undefined) {
+  if (!folderId) return true;
+  const all = await userHasGrant(userId, 'media', 'view_all');
+  return !!(await prisma.mediaAsset.findFirst({
+    where: {
+      id: folderId, orgId, kind: 'folder', archivedAt: null,
+      ...(!all ? { OR: [{ ownerUserId: userId }, { visibility: 'public' }] } : {}),
+    },
+    select: { id: true },
+  }));
 }
 
 export async function mediaRoutes(app: FastifyInstance) {
@@ -481,6 +508,9 @@ export async function mediaRoutes(app: FastifyInstance) {
         }
 
         // Register SAU khi đã đọc hết parts → visibility/folderId/tagIds chắc chắn đầy đủ.
+        if (!(await canUseMediaFolder(user.orgId, userId, folderId))) {
+          return reply.status(404).send({ error: 'Media folder not found' });
+        }
         const created: any[] = [];
         for (const p of pending) {
           const res = await registerAsset({
@@ -517,7 +547,10 @@ export async function mediaRoutes(app: FastifyInstance) {
       const body = request.body as { messageId: string; visibility?: 'private' | 'public' };
       if (!body?.messageId) return reply.status(400).send({ error: 'messageId required' });
 
-      const r = await saveOneMessageToMedia({ orgId: user.orgId, userId, messageId: body.messageId, visibility: body.visibility });
+      const { privacyUnlocked } = await buildPrivacyContext(request);
+      const r = await saveOneMessageToMedia({
+        orgId: user.orgId, userId, role: user.role, privacyUnlocked, messageId: body.messageId, visibility: body.visibility,
+      });
       if (r.status === 'blocked') return reply.status(403).send({ error: r.reason, code: 'PRIVACY_LOCKED' });
       if (r.status === 'error') return reply.status(r.reason === 'Không tìm thấy tin nhắn' ? 404 : 500).send({ error: r.reason });
       if (r.status === 'skipped') return reply.status(400).send({ error: r.reason });
@@ -535,12 +568,21 @@ export async function mediaRoutes(app: FastifyInstance) {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
       const body = request.body as { messageIds: string[]; visibility?: 'private' | 'public' };
-      if (!body?.messageIds?.length) return reply.status(400).send({ error: 'messageIds required' });
+      if (!Array.isArray(body?.messageIds) || !body.messageIds.length ||
+          !body.messageIds.every(id => typeof id === 'string' && id.trim())) return reply.status(400).send({ error: 'messageIds required' });
       if (body.messageIds.length > 30) return reply.status(400).send({ error: 'Tối đa 30 ảnh/lần' });
 
+      const { privacyUnlocked } = await buildPrivacyContext(request);
       const results: SaveOneResult[] = [];
-      for (const mid of body.messageIds) {
-        results.push(await saveOneMessageToMedia({ orgId: user.orgId, userId, messageId: mid, visibility: body.visibility }));
+      for (const mid of new Set(body.messageIds)) {
+        try {
+          results.push(await saveOneMessageToMedia({
+            orgId: user.orgId, userId, role: user.role, privacyUnlocked, messageId: mid, visibility: body.visibility,
+          }));
+        } catch (error) {
+          logger.warn({ err: error, messageId: mid }, '[media] batch save item failed');
+          results.push({ messageId: mid, status: 'error', reason: 'Không thể lưu tin này' });
+        }
       }
       const saved = results.filter((r) => r.status === 'ok');
       const blocked = results.filter((r) => r.status === 'blocked').length;
@@ -549,7 +591,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       return {
         savedCount: saved.length,
         dedupedCount: saved.filter((r) => r.deduped).length,
-        blocked, skipped, failed,
+        blocked, skipped, failed, results,
         assets: saved.map((r) => r.asset),
       };
     },
@@ -586,7 +628,10 @@ export async function mediaRoutes(app: FastifyInstance) {
         where: { id: body.conversationId, orgId: user.orgId },
         include: { zaloAccount: true },
       });
-      if (!conversation) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
+      if (!conversation || conversation.deletedAt) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
+      if (await checkZaloAccess({
+        userId, orgId: user.orgId, role: user.role, zaloAccountId: conversation.zaloAccountId, minPermission: 'chat',
+      }) !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
 
       // T7b (YC2 2026-06-20): chặn gửi media qua nick ĐÃ XÓA (archivedAt) trước check kết nối.
       if (conversation.zaloAccount.archivedAt) {
@@ -758,6 +803,10 @@ export async function mediaRoutes(app: FastifyInstance) {
       // dialog "có thể chứa thông tin khách — chắc chắn chia sẻ?"). Thiếu → trả NEED_CONFIRM.
       // 2026-06-15: đọc CỜ sourceIsPrivateNick (KHÔNG suy từ sourceZaloAccountId — nick thường
       // giờ cũng có id nguồn nhưng không phải Riêng tư, không được bắt xác nhận oan).
+      if (!(await canUseMediaFolder(user.orgId, userId, body.folderId))) {
+        return reply.status(404).send({ error: 'Media folder not found' });
+      }
+
       const sharingPrivateNickAsset = body.visibility === 'public' && asset.sourceIsPrivateNick;
       if (sharingPrivateNickAsset && !body.confirmShare) {
         return reply.status(409).send({
@@ -815,24 +864,31 @@ export async function mediaRoutes(app: FastifyInstance) {
       });
       if (scoped.length === 0) return reply.status(404).send({ error: 'Không có mục hợp lệ để cập nhật' });
 
-      // Gán folder: 1 update chung cho tất cả (cùng giá trị).
-      if (body.folderId !== undefined) {
-        await prisma.mediaAsset.updateMany({
-          where: { id: { in: scoped.map((a) => a.id) } },
-          data: { folderId: body.folderId },
-        });
+      if (!(await canUseMediaFolder(user.orgId, userId, body.folderId))) {
+        return reply.status(404).send({ error: 'Media folder not found' });
       }
-      // Gán thêm tag: hợp nhất tag mới vào tag cũ per-asset (không ghi đè tag đang có).
-      // normalizeTags: lowercase + dedup (gộp tag/dự án, không phân biệt hoa/thường — 2026-06-15).
-      if (body.addTags && body.addTags.length) {
-        const clean = normalizeTags(body.addTags);
-        for (const a of scoped) {
-          const merged = normalizeTags([...(a.tagIds ?? []), ...clean]);
-          await prisma.mediaAsset.update({ where: { id: a.id }, data: { tagIds: merged } });
+      const visible = new Map(scoped.map(asset => [asset.id, asset]));
+      const clean = body.addTags?.length ? normalizeTags(body.addTags) : [];
+      const results: Array<{ id: string; updated: boolean }> = [];
+      for (const id of new Set(body.ids)) {
+        const asset = visible.get(id);
+        if (!asset) {
+          results.push({ id, updated: false });
+          continue;
         }
+        const result = await prisma.mediaAsset.updateMany({
+          where: { id, orgId: user.orgId, archivedAt: null, ...(canViewAll ? {} : { ownerUserId: userId }) },
+          data: {
+            ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
+            ...(clean.length ? { tagIds: normalizeTags([...asset.tagIds, ...clean]) } : {}),
+          },
+        }).catch(error => {
+          logger.warn({ err: error, assetId: id }, '[media] bulk edit item failed');
+          return { count: 0 };
+        });
+        results.push({ id, updated: result.count > 0 });
       }
-      logger.info(`[media][audit] bulk_update user=${userId} count=${scoped.length} folder=${body.folderId !== undefined} tags=${body.addTags?.length ?? 0}`);
-      return { ok: true, updated: scoped.length };
+      return { ok: true, updated: results.filter(result => result.updated).length, results };
     },
   );
 
@@ -883,6 +939,43 @@ export async function mediaRoutes(app: FastifyInstance) {
         .header('Content-Length', String(buf.length))
         .header('Cache-Control', 'private, max-age=0');
       return reply.send(buf);
+    },
+  );
+
+  // Download by asset ID so the caller's visibility is checked before resolving storage.
+  app.get<{ Params: { id: string }; Querystring: { variant?: string } }>(
+    '/api/v1/media/:id/download',
+    { preHandler: requireGrant('media', 'access') },
+    async (request, reply) => {
+      const user = request.user!;
+      const { id } = request.params;
+      const variant = request.query.variant ?? 'original';
+      if (variant !== 'original' && variant !== 'watermarked') {
+        return reply.status(400).send({ error: 'Invalid media variant' });
+      }
+      const viewAll = await userHasGrant(user.id, 'media', 'view_all');
+      const asset = await prisma.mediaAsset.findFirst({
+        where: {
+          id, orgId: user.orgId, archivedAt: null,
+          ...(viewAll ? {} : { OR: [{ ownerUserId: user.id }, { visibility: 'public' }] }),
+        },
+        select: {
+          name: true, originalFilename: true,
+          blobs: { where: { orgId: user.orgId, variantType: variant }, take: 1 },
+        },
+      });
+      const blob = asset?.blobs[0];
+      if (!asset || !blob) return reply.status(404).send({ error: 'Media not found' });
+      const handoff = { assetId: id, webPath: '/media', instruction: 'Open the authenticated Media Library and download the asset.' };
+      if (!classify(blob.mimeType) || blob.sizeBytes > INLINE_DOWNLOAD_MAX) return handoff;
+
+      const bytes = await getObjectBuffer(blob.minioKey);
+      if (!bytes) return reply.status(404).send({ error: 'Media file not found' });
+      if (bytes.length > INLINE_DOWNLOAD_MAX) return handoff;
+      return {
+        filename: buildSendFileName(asset, blob).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200),
+        mimeType: blob.mimeType, size: bytes.length, data: bytes.toString('base64'),
+      };
     },
   );
 
@@ -1105,10 +1198,18 @@ export async function mediaRoutes(app: FastifyInstance) {
       if (!q.conversationId) return { items: [], matchedTags: [], contactTags: [] };
 
       const conv = await prisma.conversation.findFirst({
-        where: { id: q.conversationId, orgId: user.orgId },
-        include: { contact: { select: { tags: true, autoTags: true } } },
+        where: { id: q.conversationId, orgId: user.orgId, deletedAt: null },
+        include: {
+          contact: { select: { tags: true, autoTags: true } },
+          zaloAccount: { select: { privacyMode: true, ownerUserId: true } },
+        },
       });
       if (!conv?.contact) return { items: [], matchedTags: [], contactTags: [] };
+      if (await checkZaloAccess({
+        userId, orgId: user.orgId, role: user.role, zaloAccountId: conv.zaloAccountId, minPermission: 'read',
+      }) !== 'ok' || (conv.zaloAccount.privacyMode === 'main' && conv.zaloAccount.ownerUserId !== userId)) {
+        return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      }
 
       // Gom tag khách (manual + auto, lowercase). Bỏ prefix 'auto:'.
       const raw = [
@@ -1239,8 +1340,12 @@ export async function mediaRoutes(app: FastifyInstance) {
       const userId = (user as any).userId ?? user.id;
       const fav = await prisma.mediaAlbum.findFirst({ where: { orgId: user.orgId, ownerUserId: userId, kind: 'favorite' } });
       if (!fav) return { items: [] };
+      const canViewAll = await userHasGrant(userId, 'media', 'view_all');
       const items = await prisma.mediaAlbumItem.findMany({
-        where: { albumId: fav.id, asset: { archivedAt: null } },
+        where: { albumId: fav.id, asset: {
+          orgId: user.orgId, archivedAt: null,
+          ...(!canViewAll ? { OR: [{ ownerUserId: userId }, { visibility: 'public' }] } : {}),
+        } },
         include: { asset: { include: { blobs: { where: { variantType: 'original' }, take: 1 } } } },
         orderBy: { createdAt: 'desc' },
         take: 40,
@@ -1273,7 +1378,9 @@ export async function mediaRoutes(app: FastifyInstance) {
           ...(canViewAll ? {} : { OR: [{ ownerUserId: userId }, { visibility: 'public' }] }) },
         include: { blobs: { where: { variantType: { in: ['original', 'watermarked'] } } } },
       });
-      if (found.length === 0) return reply.status(404).send({ error: 'Không có ảnh hợp lệ' });
+      if (found.length !== body.assetIds.length) {
+        return reply.status(404).send({ error: 'Một hoặc nhiều ảnh không hợp lệ hoặc không thuộc phạm vi xem' });
+      }
 
       // FIX 2026-06-12 (anh báo: album sai thứ tự): Prisma findMany với `in[]` KHÔNG giữ
       // thứ tự assetIds (Postgres trả theo thứ tự nội bộ DB). Zalo zca-js thì gán idInGroup
@@ -1292,7 +1399,10 @@ export async function mediaRoutes(app: FastifyInstance) {
       const conversation = await prisma.conversation.findFirst({
         where: { id: body.conversationId, orgId: user.orgId }, include: { zaloAccount: true },
       });
-      if (!conversation) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
+      if (!conversation || conversation.deletedAt) return reply.status(404).send({ error: 'Không tìm thấy hội thoại' });
+      if (await checkZaloAccess({
+        userId, orgId: user.orgId, role: user.role, zaloAccountId: conversation.zaloAccountId, minPermission: 'chat',
+      }) !== 'ok') return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
       // T7b (YC2): chặn gửi qua nick ĐÃ XÓA trước check kết nối.
       if (conversation.zaloAccount.archivedAt) {
         return reply.status(409).send({ error: 'Nick này đã bị xóa — chỉ xem lại lịch sử, không gửi được.', code: 'NICK_ARCHIVED' });
@@ -1318,7 +1428,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       try {
         for (const a of assets) {
           const blob = pickBlob(a);
-          if (!blob) continue;
+          if (!blob) throw new Error('Media asset has no image data.');
           // KHÔNG truyền filename (name mất đuôi → file lạ). Để lấy đuôi .webp từ URL.
           const tmp = await downloadChatMedia({ url: blob.publicUrl, mimeType: blob.mimeType }, 'image', owner);
           tmps.push(tmp);

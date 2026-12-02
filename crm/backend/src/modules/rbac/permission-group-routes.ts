@@ -13,6 +13,8 @@ import {
 } from './permission-group-service.js';
 import { RESOURCES, ACTIONS, RESOURCE_ACTIONS } from './permission-types.js';
 import { requireGrant } from './rbac-middleware.js';
+import { auditOrganizationAction, runOrganizationAction } from '../mcp-auth/organization-actions.js';
+import { findAssignableGroup, mayDelegateGrants } from './permission-delegation.js';
 
 export async function registerPermissionGroupRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/permission-groups — full tree
@@ -56,18 +58,21 @@ export async function registerPermissionGroupRoutes(app: FastifyInstance): Promi
       cloneFromId?: string;
       grants?: any;
     };
-    try {
-      const group = await createPermissionGroup({
-        orgId: user.orgId,
-        name: body.name ?? '',
-        parentId: body.parentId ?? null,
-        cloneFromId: body.cloneFromId,
-        grants: body.grants,
-      });
-      return reply.send({ ok: true, group });
-    } catch (e: any) {
-      return reply.status(400).send({ error: e.message });
-    }
+    const source = body.cloneFromId ? await findAssignableGroup(user, body.cloneFromId) : null;
+    if (body.cloneFromId && !source) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
+    const grants = source ? source.grants : body.grants;
+    if (!await mayDelegateGrants(user, grants)) return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
+    return runOrganizationAction(request, reply, async () => {
+      try {
+        const group = await createPermissionGroup({
+          orgId: user.orgId, name: body.name ?? '', parentId: body.parentId ?? null, grants,
+        });
+        await auditOrganizationAction(user, 'permission_group.create', 'permission_group', group.id);
+        return { ok: true, group };
+      } catch (e: any) {
+        return reply.status(400).send({ error: e.message });
+      }
+    });
   });
 
   // PATCH /api/v1/permission-groups/:id
@@ -81,6 +86,11 @@ export async function registerPermissionGroupRoutes(app: FastifyInstance): Promi
       displayOrder?: number;
       grants?: any;
     };
+    const existing = await findAssignableGroup(user, id);
+    if (!existing) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
+    if (!await mayDelegateGrants(user, existing.grants, id) || !await mayDelegateGrants(user, body.grants, id)) {
+      return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
+    }
     try {
       const group = await updatePermissionGroup({
         orgId: user.orgId,
@@ -90,6 +100,7 @@ export async function registerPermissionGroupRoutes(app: FastifyInstance): Promi
         displayOrder: body.displayOrder,
         grants: body.grants,
       });
+      await auditOrganizationAction(user, 'permission_group.update', 'permission_group', id);
       return reply.send({ ok: true, group });
     } catch (e: any) {
       return reply.status(400).send({ error: e.message });
@@ -101,8 +112,12 @@ export async function registerPermissionGroupRoutes(app: FastifyInstance): Promi
     const user = (request as any).user;
     if (!user) return reply.status(401).send({ error: 'unauthorized' });
     const { id } = request.params as { id: string };
+    const existing = await findAssignableGroup(user, id);
+    if (!existing) return reply.code(404).send({ error: 'Nhóm quyền không tồn tại' });
+    if (!await mayDelegateGrants(user, existing.grants, id)) return reply.code(403).send({ code: 'PERMISSION_DELEGATION_DENIED' });
     try {
       await archivePermissionGroup(user.orgId, id);
+      await auditOrganizationAction(user, 'permission_group.archive', 'permission_group', id);
       return reply.send({ ok: true });
     } catch (e: any) {
       return reply.status(400).send({ error: e.message });

@@ -4,6 +4,7 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
@@ -29,28 +30,24 @@ export async function statusRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Create
-  app.post('/api/v1/settings/statuses', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/settings/statuses', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const body = (request.body || {}) as StatusBody;
     if (!body.name?.trim()) return reply.status(400).send({ error: 'name required' });
     try {
-      const created = await prisma.status.create({
-        data: {
-          orgId: user.orgId,
-          name: body.name.trim(),
-          order: body.order ?? 0,
-          color: body.color ?? null,
-          isTerminal: body.isTerminal ?? false,
-          isDefault: body.isDefault ?? false,
-        },
-      });
-      // Nếu set isDefault=true, clear isDefault các status khác
-      if (created.isDefault) {
-        await prisma.status.updateMany({
-          where: { orgId: user.orgId, id: { not: created.id }, isDefault: true },
-          data: { isDefault: false },
+      const created = await tenantTransaction(async tx => {
+        if (body.isDefault) {
+          await tx.status.updateMany({
+            where: { orgId: user.orgId, isDefault: true }, data: { isDefault: false },
+          });
+        }
+        return tx.status.create({
+          data: {
+            orgId: user.orgId, name: body.name!.trim(), order: body.order ?? 0,
+            color: body.color ?? null, isTerminal: body.isTerminal ?? false, isDefault: body.isDefault ?? false,
+          },
         });
-      }
+      });
       return reply.send(created);
     } catch (err) {
       if ((err as { code?: string }).code === 'P2002') {
@@ -62,29 +59,31 @@ export async function statusRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Update
-  app.put('/api/v1/settings/statuses/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.put('/api/v1/settings/statuses/:id', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
     const body = (request.body || {}) as StatusBody;
     const existing = await prisma.status.findFirst({ where: { id, orgId: user.orgId } });
     if (!existing) return reply.status(404).send({ error: 'Status not found' });
     try {
-      const updated = await prisma.status.update({
-        where: { id },
-        data: {
-          ...(body.name !== undefined ? { name: body.name.trim() } : {}),
-          ...(body.order !== undefined ? { order: body.order } : {}),
-          ...(body.color !== undefined ? { color: body.color } : {}),
-          ...(body.isTerminal !== undefined ? { isTerminal: body.isTerminal } : {}),
-          ...(body.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
-        },
-      });
-      if (body.isDefault === true) {
-        await prisma.status.updateMany({
-          where: { orgId: user.orgId, id: { not: id }, isDefault: true },
-          data: { isDefault: false },
+      if (body.name !== undefined && !body.name?.trim()) return reply.status(400).send({ error: 'name required' });
+      const updated = await tenantTransaction(async tx => {
+        if (body.isDefault === true) {
+          await tx.status.updateMany({
+            where: { orgId: user.orgId, id: { not: id }, isDefault: true }, data: { isDefault: false },
+          });
+        }
+        return tx.status.update({
+          where: { id },
+          data: {
+            ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+            ...(body.order !== undefined ? { order: body.order } : {}),
+            ...(body.color !== undefined ? { color: body.color } : {}),
+            ...(body.isTerminal !== undefined ? { isTerminal: body.isTerminal } : {}),
+            ...(body.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
+          },
         });
-      }
+      });
       return reply.send(updated);
     } catch (err) {
       if ((err as { code?: string }).code === 'P2002') {
@@ -96,20 +95,23 @@ export async function statusRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Reorder (bulk update order)
-  app.post('/api/v1/settings/statuses/reorder', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/api/v1/settings/statuses/reorder', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { items } = (request.body || {}) as { items?: Array<{ id: string; order: number }> };
     if (!Array.isArray(items)) return reply.status(400).send({ error: 'items array required' });
     try {
-      await tenantTransaction(async (tx) => {
+      const results = await tenantTransaction(async (tx) => {
+        const updated = [];
         for (const it of items) {
-          await tx.status.updateMany({
+          const result = await tx.status.updateMany({
             where: { id: it.id, orgId: user.orgId },
             data: { order: it.order },
           });
+          updated.push({ id: it.id, updated: result.count > 0 });
         }
+        return updated;
       });
-      return reply.send({ updated: items.length });
+      return reply.send({ updated: results.filter(result => result.updated).length, results });
     } catch (err) {
       logger.error('[status] reorder error:', err);
       return reply.status(500).send({ error: 'Failed to reorder' });
@@ -117,14 +119,18 @@ export async function statusRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Delete (block nếu đang được contact dùng)
-  app.delete('/api/v1/settings/statuses/:id', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete('/api/v1/settings/statuses/:id', { preHandler: requireGrant('settings', 'edit') }, async (request: FastifyRequest, reply: FastifyReply) => {
     const user = request.user!;
     const { id } = request.params as { id: string };
     const existing = await prisma.status.findFirst({ where: { id, orgId: user.orgId } });
     if (!existing) return reply.status(404).send({ error: 'Status not found' });
-    const inUse = await prisma.contact.count({ where: { statusId: id, orgId: user.orgId, mergedInto: null } });
+    const [contacts, friends] = await Promise.all([
+      prisma.contact.count({ where: { statusId: id, orgId: user.orgId, mergedInto: null } }),
+      prisma.friend.count({ where: { statusId: id, orgId: user.orgId } }),
+    ]);
+    const inUse = contacts + friends;
     if (inUse > 0) {
-      return reply.status(400).send({ error: `Status đang được ${inUse} contact dùng. Reassign trước khi xóa.`, inUse });
+      return reply.status(400).send({ error: `Status đang được ${inUse} hồ sơ khách hàng dùng. Reassign trước khi xóa.`, inUse });
     }
     await prisma.status.delete({ where: { id } });
     return reply.send({ deleted: true });

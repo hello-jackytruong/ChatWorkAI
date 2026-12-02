@@ -1,0 +1,115 @@
+import { randomUUID } from 'node:crypto';
+import fastifyJwt from '@fastify/jwt';
+import Fastify from 'fastify';
+import { describe, expect, it, vi } from 'vitest';
+import type { GroupScanJobData } from '../src/modules/zalo/group-scan-queue.js';
+import { createChatbotDb } from './chatbot-db-fixture.js';
+
+const { addJob, getJob, roster, worker } = vi.hoisted(() => ({
+  addJob: vi.fn<(name: string, data: GroupScanJobData, opts: { jobId: string }) => Promise<void>>(),
+  getJob: vi.fn(async (_id: string) => undefined),
+  roster: vi.fn(async () => { throw new Error('The revoked actor must never reach the roster reader.'); }),
+  worker: { process: undefined as undefined | ((job: { data: GroupScanJobData }) => Promise<void>) },
+}));
+
+vi.mock('bullmq', () => ({
+  Queue: class {
+    add = addJob;
+    getJob = getJob;
+    on() {}
+    async close() {}
+  },
+  Worker: class {
+    constructor(_name: string, process: typeof worker.process) { worker.process = process; }
+    on() {}
+    async close() {}
+    async waitUntilReady() {}
+  },
+}));
+vi.mock('ioredis', () => {
+  class Redis {
+    duplicate() { return new Redis(); }
+    on() {}
+    async quit() {}
+    disconnect() {}
+  }
+  return { Redis, default: Redis };
+});
+vi.mock('../src/modules/zalo/group-roster.js', () => ({ scanGroupRoster: roster }));
+vi.mock('../src/shared/zalo-operations.js', () => ({
+  zaloOps: { getAllGroups: vi.fn(async () => { throw new Error('Selected scans need no online group lookup.'); }) },
+  ZaloOpError: class extends Error {},
+}));
+
+describe.runIf(process.env.CHATBOT_DB_TEST === '1')('durable MCP Group Scan recovery', () => {
+  it('recovers a committed scan by deterministic job ID and rechecks its persisted requester', async () => {
+    const fixture = await createChatbotDb();
+    const app = Fastify({ logger: false });
+    vi.stubEnv('DATABASE_URL', fixture.url);
+    vi.stubEnv('MCP_ZALO_OPERATIONS_ENABLED', 'true');
+    const { prisma } = await import('../src/shared/database/prisma-client.js');
+    const { startGroupScanWorker, stopGroupScanWorker } = await import('../src/modules/zalo/group-scan-queue.js');
+    try {
+      const { groupScanRoutes } = await import('../src/modules/zalo/group-scan-routes.js');
+      await app.register(fastifyJwt, { secret: 'local-group-scan-recovery-test-secret' });
+      await app.register(groupScanRoutes);
+
+      const orgId = randomUUID();
+      const ownerId = randomUUID();
+      const requesterId = randomUUID();
+      const accountId = randomUUID();
+      const requesterEmail = 'scanner@example.test';
+      await prisma.organization.create({ data: { id: orgId, name: 'Scan fixture' } });
+      await prisma.user.createMany({ data: [
+        { id: ownerId, orgId, fullName: 'Owner', passwordHash: 'fixture', role: 'owner' },
+        { id: requesterId, orgId, fullName: 'Requester', passwordHash: 'fixture', role: 'member', email: requesterEmail },
+      ] });
+      await prisma.zaloAccount.create({ data: { id: accountId, orgId, ownerUserId: ownerId } });
+      const grant = await prisma.zaloAccountAccess.create({ data: { zaloAccountId: accountId, userId: requesterId, permission: 'read' } });
+
+      const headers = {
+        authorization: 'Bearer ' + app.jwt.sign({ id: requesterId, orgId, role: 'member', email: requesterEmail, tv: 0 }),
+        'x-zalocrm-mcp-client': 'stdio',
+      };
+      const url = '/api/v1/zalo-accounts/' + accountId + '/group-scans';
+      addJob.mockRejectedValueOnce(new Error('fixture queue unavailable')).mockResolvedValue(undefined);
+      const response = await app.inject({
+        method: 'POST', url, headers, payload: { groupIds: ['fixture-group'], requestedById: ownerId },
+      });
+      expect(response.statusCode).toBe(202);
+      const { scan } = response.json();
+      expect(response.json()).toMatchObject({ scan: { state: 'queued' }, queuePending: true });
+
+      const committed = await fixture.pool.query(
+        'SELECT state, requested_by_id FROM group_scans WHERE id = $1',
+        [scan.id],
+      );
+      expect(committed.rows).toEqual([{ state: 'queued', requested_by_id: requesterId }]);
+      expect(addJob).toHaveBeenCalledTimes(1);
+      expect(addJob.mock.calls[0]?.[2]).toEqual({ jobId: 'gs-' + scan.id });
+
+      await stopGroupScanWorker();
+      startGroupScanWorker();
+      await vi.waitFor(() => expect(addJob).toHaveBeenCalledTimes(2));
+      const [name, recovered, options] = addJob.mock.calls[1]!;
+      expect(getJob).toHaveBeenCalledWith('gs-' + scan.id);
+      expect(name).toBe('scan-groups');
+      expect(options).toEqual({ jobId: 'gs-' + scan.id });
+      const queuedData = JSON.parse(JSON.stringify(recovered)) as GroupScanJobData;
+      expect(queuedData).toEqual({ scanId: scan.id });
+
+      await prisma.zaloAccountAccess.delete({ where: { id: grant.id } });
+      expect(worker.process).toBeTypeOf('function');
+      await worker.process!({ data: queuedData });
+      const finished = await prisma.groupScan.findUniqueOrThrow({ where: { id: scan.id } });
+      expect(finished).toMatchObject({ state: 'failed', error: 'access_revoked', requestedById: requesterId });
+      expect(roster).not.toHaveBeenCalled();
+    } finally {
+      await stopGroupScanWorker();
+      await app.close();
+      await prisma.$disconnect();
+      await fixture.close();
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+});

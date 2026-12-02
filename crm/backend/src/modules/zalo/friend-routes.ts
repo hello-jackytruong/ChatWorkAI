@@ -24,6 +24,7 @@ function hashPhone(phone: string): string {
 }
 
 const BASE = '/api/v1/zalo-accounts/:accountId/friends';
+const sendingRequests = new Set<string>();
 
 export async function friendRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware);
@@ -426,17 +427,41 @@ export async function friendRoutes(app: FastifyInstance) {
   // POST .../friends/requests — send friend request { userId, message? }
   app.post(`${BASE}/requests`, async (request: FastifyRequest, reply: FastifyReply) => {
     const { accountId } = request.params as { accountId: string };
-    const { userId, message = '' } = request.body as { userId: string; message?: string };
+    const { userId, message = '' } = (request.body ?? {}) as { userId: string; message?: string };
     const user = request.user!;
     if (!userId) return reply.status(400).send({ error: 'userId is required' });
     if (!await checkAccess(request, reply, accountId, 'chat')) return;
+    const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+    const key = accountId + ':' + userId;
+    if (viaMcp) {
+      if (typeof userId !== 'string' || !/^\d{1,30}$/.test(userId) || typeof message !== 'string' || message.length > 150) {
+        return reply.code(400).send({ code: 'INVALID_FRIEND_REQUEST' });
+      }
+      if (sendingRequests.has(key)) return reply.code(409).send({ code: 'FRIEND_REQUEST_IN_PROGRESS' });
+      sendingRequests.add(key);
+    }
     try {
-      await resolveAccount(accountId, user.orgId);
+      const account = await resolveAccount(accountId, user.orgId);
+      if (viaMcp) {
+        if (account.archivedAt) return reply.code(404).send({ code: 'ZALO_ACCOUNT_NOT_FOUND' });
+        const relationship = await zaloOps.getFriendRequestStatus(accountId, userId) as
+          { is_friend?: unknown; is_requested?: unknown; is_requesting?: unknown } | null;
+        if (!relationship || (relationship.is_friend !== 0 && relationship.is_friend !== 1)) {
+          return reply.code(503).send({ code: 'FRIEND_REQUEST_STATUS_UNKNOWN' });
+        }
+        if (relationship.is_friend === 1) return { status: 'already_friends' };
+        if (relationship.is_requested === 1 || relationship.is_requesting === 1) {
+          return { status: 'request_exists' };
+        }
+      }
       const data = await zaloOps.sendFriendRequest(accountId, message, userId);
-      await markFriendRequestSent(accountId, userId);
+      await markFriendRequestSent(accountId, userId).catch(() =>
+        logger.warn('[friend-op] Could not mirror a sent friend request', { accountId, orgId: user.orgId }));
       return reply.status(201).send({ data });
     } catch (err) {
       return handleError(reply, err, 'friend-op');
+    } finally {
+      if (viaMcp) sendingRequests.delete(key);
     }
   });
 
@@ -450,7 +475,16 @@ export async function friendRoutes(app: FastifyInstance) {
     const user = request.user!;
     try {
       if (!await checkAccess(request, reply, accountId, 'chat')) return;
-      await resolveAccount(accountId, user.orgId);
+      const account = await resolveAccount(accountId, user.orgId);
+      const viaMcp = request.headers['x-zalocrm-mcp-client'] === 'stdio' || Boolean(request.headers['x-zalocrm-mcp-credential']);
+      if (viaMcp) {
+        if (account.archivedAt) return reply.code(404).send({ code: 'ZALO_ACCOUNT_NOT_FOUND' });
+        if (!/^\d{1,30}$/.test(userId)) return reply.code(400).send({ code: 'INVALID_FRIEND_REQUEST' });
+        // Accept exactly the confirmed sender. The web fallback may dispatch an outgoing friend request.
+        const status = await zaloOps.getFriendRequestStatus(accountId, userId) as { is_requesting?: unknown } | null;
+        if (status?.is_requesting !== 1) return reply.code(409).send({ code: 'FRIEND_REQUEST_NOT_ACCEPTABLE' });
+        return { data: await zaloOps.acceptFriendRequest(accountId, userId), method: 'accept', acceptUid: userId };
+      }
 
       // Bước 1: resolve actual pending UID. userId từ URL có thể là externalThreadId
       // của conv (= UID old friendship). Tìm Friend row pending_received cùng (nick, contact).

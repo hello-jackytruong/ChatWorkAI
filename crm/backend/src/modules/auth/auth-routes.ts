@@ -9,6 +9,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { authMiddleware } from './auth-middleware.js';
+import { isOrganizationMcp } from '../mcp-auth/organization-actions.js';
 import {
   checkSetupStatus,
   setup,
@@ -141,6 +142,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/v1/profile — return current user (requires auth)
   app.get('/api/v1/profile', { preHandler: authMiddleware }, async (request) => {
     const user = request.user as { id: string; email: string; role: string; orgId: string };
-    return getProfile(user.id);
+    const profile = await getProfile(user.id);
+    if (!isOrganizationMcp(request)) return profile;
+    const { passwordChangedAt: _password, onboardingDismissedAt: _onboarding, onboardingStepsCompleted: _steps, ...visible } = profile;
+    return visible;
   });
 }

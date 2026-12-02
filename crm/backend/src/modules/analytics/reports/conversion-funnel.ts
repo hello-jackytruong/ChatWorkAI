@@ -1,7 +1,9 @@
 /**
  * conversion-funnel.ts — Pipeline conversion rates: count per stage + conversion %.
  */
-import { prisma } from '../../../shared/database/prisma-client.js';
+import { Prisma } from '@prisma/client';
+import { idFilter, idsSql, organizationReportScope, type ReportScope } from '../report-access.js';
+import { prisma, tenantTransaction } from '../../../shared/database/prisma-client.js';
 
 export interface FunnelStage {
   status: string;
@@ -21,14 +23,15 @@ export async function getConversionFunnel(
   orgId: string,
   from: string,
   to: string,
+  scope: ReportScope = organizationReportScope,
 ): Promise<ConversionFunnelResult> {
   const gte = new Date(from);
   const lt = new Date(to);
-  lt.setDate(lt.getDate() + 1);
+  lt.setUTCDate(lt.getUTCDate() + 1);
 
   const groups = await prisma.contact.groupBy({
     by: ['status'],
-    where: { orgId, createdAt: { gte, lt }, status: { not: null } },
+    where: { orgId, id: idFilter(scope.contactIds), createdAt: { gte, lt }, status: { not: null } },
     _count: true,
   });
 
@@ -47,20 +50,21 @@ export async function getConversionFunnel(
   }));
 
   // Avg days from createdAt to updatedAt for converted contacts
-  const avgResult = await prisma.$queryRaw<[{ avg_days: number | null }]>`
+  const avgResult = await tenantTransaction(tx => tx.$queryRaw<[{ avg_days: number | null }]>`
     SELECT AVG(EXTRACT(EPOCH FROM (updated_at - created_at)) / 86400)::float AS avg_days
     FROM contacts
     WHERE org_id = ${orgId}
+      ${idsSql(Prisma.sql`id`, scope.contactIds)}
       AND status = 'converted'
       AND created_at >= ${gte}
       AND created_at < ${lt}
-  `;
+  `);
 
   const avgDays = avgResult[0]?.avg_days;
 
   return {
     stages,
     totalContacts: total,
-    avgConversionDays: avgDays ? Math.round(avgDays * 10) / 10 : null,
+    avgConversionDays: avgDays == null ? null : Math.round(avgDays * 10) / 10,
   };
 }

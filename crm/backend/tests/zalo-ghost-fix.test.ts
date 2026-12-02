@@ -36,12 +36,19 @@ vi.mock('../src/shared/utils/logger.js', () => ({
 
 // ── Mock các import nặng (chỉ cần để pool import được, không dùng trong test) ──
 const zaloLoginMock = vi.fn();
-vi.mock('zca-js', () => ({
-  Zalo: class {
-    login = zaloLoginMock;
-    loginQR = vi.fn();
-  },
-}));
+vi.mock('module', async (importOriginal) => {
+  const original = await importOriginal<typeof import('module')>();
+  return {
+    ...original,
+    createRequire(entry: string | URL) {
+      const load = original.createRequire(entry);
+      if (!String(entry).endsWith('/zalo-pool.ts')) return load;
+      return (specifier: string) => specifier === 'zca-js'
+        ? { Zalo: class { login = zaloLoginMock; loginQR = vi.fn(); } }
+        : load(specifier);
+    },
+  };
+});
 vi.mock('../src/modules/zalo/zalo-listener-factory.js', () => ({ attachZaloListener: vi.fn() }));
 vi.mock('../src/modules/api/webhook-service.js', () => ({ emitWebhook: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-message-sync.js', () => ({ startMessageSync: vi.fn(), stopMessageSync: vi.fn() }));
@@ -80,16 +87,12 @@ describe('Fix 2 — reconnect() guard thẻ ma (gom 1 chỗ cho 4 đường)', (
 
   it('nick THẬT (uid set, chưa archived) → guard CHO QUA (vào thân reconnect, không return sớm)', async () => {
     prismaMock.zaloAccount.findUnique.mockResolvedValue({ zaloUid: 'uid-real', archivedAt: null });
-    // Guard query account để xét eligibility, rồi nick thật ĐI TIẾP vào thân reconnect.
-    // (zca-js load qua createRequire → KHÔNG mock được, login thật throw → bắt bằng catch.
-    //  Test chốt phần GUARD: query đúng select + nick thật KHÔNG bị return sớm như thẻ ma.)
-    await zaloPool.reconnect('real-1', CREDS).catch(() => {});
+    zaloLoginMock.mockRejectedValueOnce(new Error('Fixture SDK stop after login dispatch'));
+    await zaloPool.reconnect('real-1', CREDS);
     expect(prismaMock.zaloAccount.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'real-1' }, select: { zaloUid: true, archivedAt: true } }),
+      expect.objectContaining({ where: { id: 'real-1' }, select: { zaloUid: true, archivedAt: true, disconnectReason: true } }),
     );
-    // Bằng chứng "không return sớm": nick thật chiếm in-flight guard (reconnecting),
-    // khác nhánh thẻ ma return TRƯỚC khi add. (Pool tự nhả guard ở finally sau khi login thật fail.)
-    // → đủ phân biệt nhánh thật vs thẻ ma mà không phụ thuộc SDK nội bộ.
+    expect(zaloLoginMock).toHaveBeenCalledWith(CREDS);
   });
 });
 

@@ -1,3 +1,4 @@
+import { confirmMcpEffect } from './mcp-confirmation.js';
 import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { viewer, access, verifyScope } from './catalog/scope.js';
@@ -69,6 +70,7 @@ export function registerAssistanceRoutes(app: FastifyInstance) {
     return { items: items.map(visibleAssistance) };
   });
   app.post(path + '/:id/approve', async (req) => {
+    confirmMcpEffect(req, (req.body as { confirmSend?: unknown })?.confirmSend);
     const v = await viewer(req),
       account = field((req.body as { accountId?: string })?.accountId, 160, true);
     const id = field((req.params as { id: string }).id, 160, true);

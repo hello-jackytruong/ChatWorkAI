@@ -5,6 +5,15 @@ import type { CrmClient, ToolAuthorization } from './client.ts';
 import { registerChatTools } from './chat.ts';
 import { registerGroupTools } from './groups.ts';
 import { registerCrmTools } from './crm.ts';
+import { registerReportTools } from './reports.ts';
+import { registerZaloHealthTools } from './zalo-health.ts';
+import { registerInternalAiTools } from './internal-ai.ts';
+import { registerChatbotHistoryTools } from './chatbot-history.ts';
+import { registerBotAdminTools } from './bot-admin.ts';
+import { registerOrganizationTools } from './organization.ts';
+import { registerCrmManagementTools } from './crm-management.ts';
+import { registerZaloOperationsTools } from './zalo-operations.ts';
+import { registerCustomerListTools } from './customer-lists.ts';
 import { listDetail, listSummary } from './list-summary.ts';
 
 export function createMcpServer(crm: CrmClient, authorization?: ToolAuthorization) {
@@ -45,5 +54,18 @@ export function createMcpServer(crm: CrmClient, authorization?: ToolAuthorizatio
   registerChatTools(server, crm, authorization?.uploadDirectory ?? (authorization ? null : undefined));
   registerGroupTools(server, crm);
   registerCrmTools(server, crm);
+  if (familyEnabled('MCP_REPORTS_ENABLED')) registerReportTools(server, crm);
+  if (familyEnabled('MCP_ZALO_HEALTH_ENABLED')) registerZaloHealthTools(server, crm);
+  if (familyEnabled('MCP_INTERNAL_AI_ENABLED')) registerInternalAiTools(server, crm);
+  if (familyEnabled('MCP_CHATBOT_HISTORY_ENABLED')) registerChatbotHistoryTools(server, crm);
+  registerBotAdminTools(server, crm);
+  if (familyEnabled('MCP_ORGANIZATION_ENABLED')) registerOrganizationTools(server, crm);
+  if (familyEnabled('MCP_CRM_MANAGEMENT_ENABLED')) registerCrmManagementTools(server, crm);
+  if (familyEnabled('MCP_ZALO_OPERATIONS_ENABLED')) registerZaloOperationsTools(server, crm);
+  if (familyEnabled('MCP_MARKETING_ENABLED')) registerCustomerListTools(server, crm);
   return server;
+}
+
+function familyEnabled(flag: string) {
+  return !['0', 'false'].includes(process.env[flag]?.trim().toLowerCase() ?? '');
 }

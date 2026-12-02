@@ -174,6 +174,7 @@ export async function requireAccountManagement(
   request: FastifyRequest,
   reply: FastifyReply,
   accountId: string,
+  activeOnly = false,
 ): Promise<{ id: string; ownerUserId: string | null; orgId: string; status: string } | null> {
   const user = (request as any).user;
   if (!user) {
@@ -184,7 +185,7 @@ export async function requireAccountManagement(
   // được nick đã archived để khôi phục). Việc "ẩn nick đã xóa khỏi list/picker" do
   // getZaloScope + các endpoint LIST lo (đã lọc archivedAt 2026-06-10).
   const account = await prisma.zaloAccount.findFirst({
-    where: { id: accountId, orgId: user.orgId },
+    where: { id: accountId, orgId: user.orgId, ...(activeOnly && { archivedAt: null }) },
     select: { id: true, ownerUserId: true, orgId: true, status: true },
   });
   if (!account) {

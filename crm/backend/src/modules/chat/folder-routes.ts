@@ -15,11 +15,24 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { getZaloScope } from '../zalo/zalo-scope.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 
+async function accessibleFolderAccounts(user: NonNullable<FastifyRequest['user']>, ids: string[]) {
+  if (!Array.isArray(ids) || ids.length > 100 || !ids.every(id => typeof id === 'string' && id.length > 0)) return false;
+  const accountIds = [...new Set(ids)];
+  if (accountIds.length === 0) return true;
+  const scope = await getZaloScope(user.id, user.orgId, user.role);
+  return scope.isOrgAdmin
+    ? (await prisma.zaloAccount.count({ where: { orgId: user.orgId, archivedAt: null, id: { in: accountIds } } })) === accountIds.length
+    : accountIds.every(id => scope.accessibleIds.includes(id));
+}
+
 export async function folderRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
+  app.addHook('preHandler', requireGrant('conversation', 'access'));
 
   // ── GET /account-folders ────────────────────────────────────────────────
   app.get('/api/v1/account-folders', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -55,11 +68,15 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         },
       });
 
-      // Hydrate counts per folder (unread + total conv)
-      const folderIds = folders.map((f) => f.id);
+      const scope = await getZaloScope(user.id, user.orgId, user.role);
+      const visibleIds = new Set(scope.displayableIds);
+      // Count and project each folder using the same currently visible nick membership.
+      const visibleFolders = folders.map(folder => ({ ...folder,
+        members: folder.members.filter(member => visibleIds.has(member.zaloAccountId)),
+      }));
       const counts: Record<string, { unread: number; total: number }> = {};
 
-      for (const f of folders) {
+      for (const f of visibleFolders) {
         const accountIds = f.members.map((m) => m.zaloAccountId);
         if (accountIds.length === 0) {
           counts[f.id] = { unread: 0, total: 0 };
@@ -84,7 +101,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
       }
 
       return {
-        folders: folders.map((f) => ({
+        folders: visibleFolders.map((f) => ({
           id: f.id,
           name: f.name,
           color: f.color,
@@ -110,15 +127,19 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'name_required' });
       }
 
+      if (!(await accessibleFolderAccounts(user, body.accountIds ?? []))) {
+        return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
+      }
+
       // Check duplicate (unique [userId, name])
       const dupe = await prisma.accountFolder.findFirst({
-        where: { userId: user.id, name: body.name.trim() },
+        where: { orgId: user.orgId, userId: user.id, name: body.name.trim() },
       });
       if (dupe) return reply.status(409).send({ error: 'duplicate_name' });
 
       // Calculate next sortOrder (last + 1)
       const last = await prisma.accountFolder.findFirst({
-        where: { userId: user.id },
+        where: { orgId: user.orgId, userId: user.id },
         orderBy: { sortOrder: 'desc' },
         select: { sortOrder: true },
       });
@@ -131,19 +152,9 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
           name: body.name.trim(),
           color: body.color || '#6366F1',
           sortOrder: nextOrder,
+          members: { create: [...new Set(body.accountIds ?? [])].map(zaloAccountId => ({ zaloAccountId })) },
         },
       });
-
-      // Bulk insert members
-      if (body.accountIds && body.accountIds.length > 0) {
-        await prisma.accountFolderMember.createMany({
-          data: body.accountIds.map((accountId) => ({
-            folderId: folder.id,
-            zaloAccountId: accountId,
-          })),
-          skipDuplicates: true,
-        });
-      }
 
       return reply.status(201).send(folder);
     } catch (err) {
@@ -167,7 +178,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         const folder = await prisma.accountFolder.findUnique({
           where: { id: request.params.id },
         });
-        if (!folder || folder.userId !== user.id) {
+        if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
         }
 
@@ -196,7 +207,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         const folder = await prisma.accountFolder.findUnique({
           where: { id: request.params.id },
         });
-        if (!folder || folder.userId !== user.id) {
+        if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
         }
         await prisma.accountFolder.delete({ where: { id: request.params.id } });
@@ -222,8 +233,12 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         const folder = await prisma.accountFolder.findUnique({
           where: { id: request.params.id },
         });
-        if (!folder || folder.userId !== user.id) {
+        if (!folder || folder.orgId !== user.orgId || folder.userId !== user.id) {
           return reply.status(404).send({ error: 'folder_not_found' });
+        }
+
+        if (!(await accessibleFolderAccounts(user, body.accountIds))) {
+          return reply.status(403).send({ error: 'ZALO_ACCESS_REQUIRED' });
         }
 
         // Replace strategy: delete all + insert
@@ -285,7 +300,6 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/v1/account-folders/sync-by-owner', async (request, reply) => {
     try {
       const user = request.user!;
-      const { getZaloScope } = await import('../zalo/zalo-scope.js');
       const scope = await getZaloScope(user.id, user.orgId, user.role);
 
       // Nick trong phạm vi xem của viewer (admin = tất cả), bỏ nick đã xóa mềm.
@@ -319,7 +333,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
       await tenantTransaction(async (tx) => {
         // sortOrder kế tiếp (đặt thư mục auto sau thư mục đã có).
         const last = await tx.accountFolder.findFirst({
-          where: { userId: user.id },
+          where: { orgId: user.orgId, userId: user.id },
           orderBy: { sortOrder: 'desc' },
           select: { sortOrder: true },
         });
@@ -328,7 +342,7 @@ export async function folderRoutes(app: FastifyInstance): Promise<void> {
         for (const [, entry] of byOwner) {
           // Tìm thư mục cùng tên của viewer (đồng bộ thông minh — không tạo trùng).
           let folder = await tx.accountFolder.findFirst({
-            where: { userId: user.id, name: entry.name },
+            where: { orgId: user.orgId, userId: user.id, name: entry.name },
             select: { id: true },
           });
           if (!folder) {

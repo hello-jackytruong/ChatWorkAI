@@ -13,6 +13,11 @@
       </div>
     </header>
 
+    <CreateUserWithPassword
+      v-if="authStore.canAccess('user', 'create') && route.query.create === 'password'"
+      @created="onCreatedWithZalo"
+    />
+
     <section class="stats-row" v-if="!loading && stats.total > 0">
       <div class="stat-card stat-primary">
         <div class="stat-label">Tổng nhân viên</div>
@@ -311,7 +316,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue';
-import { RouterLink } from 'vue-router';
+import { RouterLink, useRoute } from 'vue-router';
 import {
   useRbacStore,
   type RbacUser,
@@ -323,7 +328,9 @@ import { useAuthStore } from '@/stores/auth';
 import { api } from '@/api/index';
 import UserEditPanel from '@/components/rbac/UserEditPanel.vue';
 import CreateUserWithZaloModal from '@/components/users/CreateUserWithZaloModal.vue';
+import CreateUserWithPassword from '@/components/users/CreateUserWithPassword.vue';
 
+const route = useRoute();
 const store = useRbacStore();
 const authStore = useAuthStore();
 

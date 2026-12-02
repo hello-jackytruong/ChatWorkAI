@@ -5,7 +5,7 @@
  *   ưu tiên trần GHI ĐÈ của nick → org DEFAULT → fallback hằng số code.
  * Mọi nơi gọi SDK (zalo-rate-limiter) + UI đọc qua service này.
  */
-import { prisma } from '../../shared/database/prisma-client.js';
+import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import type { OpCategory } from '../../shared/zalo-operations.js';
 
@@ -35,6 +35,55 @@ export const DEFAULT_SDK_LIMITS: Record<OpCategory, CategoryLimit> = {
 };
 
 export const ALL_CATEGORIES = Object.keys(DEFAULT_SDK_LIMITS) as OpCategory[];
+
+type LimitChange = { category: OpCategory; limit: CategoryLimit | null };
+
+export function parseSdkLimitChanges(input: unknown, allowReset: boolean): LimitChange[] | string {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return 'invalid_limits';
+  const changes: LimitChange[] = [];
+  for (const [key, value] of Object.entries(input)) {
+    const category = ALL_CATEGORIES.find((item) => item === key);
+    if (!category) return 'invalid_category';
+    if (value === null && allowReset) {
+      changes.push({ category, limit: null });
+      continue;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'invalid_limit';
+    const { daily, burst, burstWindowMs = DEFAULT_SDK_LIMITS[category].burstWindowMs } = value;
+    if (typeof daily !== 'number' || !Number.isInteger(daily) || daily < 0 || daily > 100_000) return category + '_daily_invalid';
+    if (typeof burst !== 'number' || !Number.isInteger(burst) || burst < 0 || burst > 1_000) return category + '_burst_invalid';
+    if (typeof burstWindowMs !== 'number' || !Number.isInteger(burstWindowMs) || burstWindowMs < 1_000 ||
+        burstWindowMs > 86_400_000) return category + '_window_invalid';
+    changes.push({ category, limit: { daily, burst, burstWindowMs } });
+  }
+  return changes;
+}
+
+export async function saveSdkLimitChanges(orgId: string, zaloAccountId: string | null, changes: LimitChange[]) {
+  if (!changes.length) return;
+  await tenantTransaction(async (tx) => {
+    // The composite unique index cannot serialize first writes to organization defaults with a NULL account ID.
+    const lockKey = 'sdk-limits:' + orgId + ':' + (zaloAccountId ?? 'org');
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+    const rows = await tx.sdkLimit.findMany({
+      where: { orgId, zaloAccountId, category: { in: changes.map(({ category }) => category) } },
+      select: { id: true, category: true },
+    });
+    const byCategory = new Map(rows.map((row) => [row.category, row.id]));
+    for (const { category, limit } of changes) {
+      const id = byCategory.get(category);
+      if (!limit) {
+        if (id) await tx.sdkLimit.delete({ where: { id } });
+        continue;
+      }
+      const data = { dailyLimit: limit.daily, burstLimit: limit.burst, burstWindowMs: limit.burstWindowMs };
+      if (id) await tx.sdkLimit.update({ where: { id }, data });
+      else await tx.sdkLimit.create({ data: { orgId, zaloAccountId, category, ...data } });
+    }
+  });
+  invalidateLimitCache(orgId);
+}
+
 
 // ── Cache: key = `${orgId}:${nickId||'_'}:${category}` → 60s TTL ───────────────
 interface CacheEntry { limit: CategoryLimit; expiresAt: number; }

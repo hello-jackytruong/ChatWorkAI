@@ -16,9 +16,9 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getAiConfig, getProviderApiKey, generateText } from './ai-service.js';
+import { getAiConfig, generateText } from './ai-service.js';
 import { DailyQuotaExceeded, meteredSales } from '../chatbot/engine/quota.js';
-import { getProviderBaseUrl } from './provider-registry.js';
+import { resolveProviderConnection } from './provider-registry.js';
 import { DEFAULT_VIRTUAL_CHAT_PROMPT } from './prompts/virtual-chat-assistant.js';
 import { safeParseEntities, type ExtractedEntities } from './schemas/extracted-entities.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
@@ -79,7 +79,7 @@ async function runVirtualChatAiReply(
     if (!triggerMsg || triggerMsg.senderType !== 'self') return;
     const content = (triggerMsg.content ?? '').trim();
     if (!shouldTriggerAi(content, config.aiAssistantSkipNoisePattern)) {
-      logger.debug(`[ai-virtual-chat] Skip noise content="${content.slice(0, 30)}"`);
+      logger.debug('[ai-virtual-chat] Skip noise');
       return;
     }
 
@@ -87,7 +87,7 @@ async function runVirtualChatAiReply(
     const ctx = await buildContext(conversationId, orgId);
     if (!ctx) return;
 
-    const apiKey = await getProviderApiKey(orgId, config.provider);
+    const { apiKey, baseUrl } = await resolveProviderConnection(orgId, config.provider);
     if (!apiKey) {
       logger.warn(`[ai-virtual-chat] No API key for provider=${config.provider}`);
       return;
@@ -101,7 +101,7 @@ async function runVirtualChatAiReply(
     let reservationId: string | undefined;
     try {
       ({ result: raw, reservationId } = await Promise.race([
-        meteredSales(orgId, config.maxDaily, async () => generateText(config.provider, apiKey, config.model, systemPrompt, userPrompt, 800, await getProviderBaseUrl(orgId, config.provider))),
+        meteredSales(orgId, config.maxDaily, async () => generateText(config.provider, apiKey, config.model, systemPrompt, userPrompt, 800, baseUrl)),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('AI timeout')), AI_TIMEOUT_MS),
         ),
@@ -198,6 +198,7 @@ async function runVirtualChatAiReply(
 
 export function shouldTriggerAi(content: string, skipPattern: string): boolean {
   if (!content || content.length < 5) return false;
+  if (!skipPattern) return true;
   try {
     const re = new RegExp(skipPattern, 'i');
     return !re.test(content);

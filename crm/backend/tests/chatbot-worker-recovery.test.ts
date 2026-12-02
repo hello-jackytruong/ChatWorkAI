@@ -190,3 +190,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
     }
   });
 });
+
+vi.mock('../src/modules/ai/providers/provider-http.js', async importOriginal => {
+  const { mockChatbotProviderHttp } = await import('./chatbot-db-fixture.js');
+  return mockChatbotProviderHttp(await importOriginal<typeof import('../src/modules/ai/providers/provider-http.js')>());
+});

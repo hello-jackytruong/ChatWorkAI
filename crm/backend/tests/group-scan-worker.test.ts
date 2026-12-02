@@ -15,6 +15,8 @@ import { mockZaloOps } from './test-helpers.js';
 const zaloOpsMock = mockZaloOps();
 
 const prismaMock = {
+  user: { findFirst: vi.fn().mockResolvedValue(null) },
+  zaloAccount: { findFirst: vi.fn().mockResolvedValue({ id: 'za-1' }) },
   groupScan: {
     findUnique: vi.fn(),
     update: vi.fn().mockResolvedValue({}),
@@ -102,6 +104,13 @@ beforeEach(() => {
   prismaMock.friend.findMany.mockReset().mockResolvedValue([]);
   zaloOpsMock.getGroupInfo.mockReset();
   zaloOpsMock.getGroupMembersInfo.mockReset().mockResolvedValue({ profiles: {} });
+});
+
+it('stops an MCP scan when its requesting actor no longer has access', async () => {
+  prismaMock.groupScan.findUnique.mockResolvedValueOnce(scanRecord());
+  await processGroupScan('scan-1', 'deactivated-actor');
+  expect(lastScanUpdate()).toMatchObject({ state: 'failed', error: 'access_revoked' });
+  expect(zaloOpsMock.getGroupInfo).not.toHaveBeenCalled();
 });
 
 // ── AC #7 — happy path ───────────────────────────────────────────────────────────

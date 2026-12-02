@@ -107,7 +107,10 @@ async function check(id: string) {
   </section>
 
   <section class="bot-settings-section cb-stack" aria-label="Công cụ và kết nối MCP">
-    <h3>Công cụ và kết nối MCP</h3>
+    <div class="bot-section-heading">
+      <h3>Công cụ và kết nối MCP</h3>
+      <RouterLink class="bot-inline-link" to="/assistants/connections">Quản lý thông tin xác thực</RouterLink>
+    </div>
     <p class="cb-muted">Chọn các công cụ đọc từ kết nối MCP của tổ chức cho trợ lý này.</p>
     <template v-if="options">
       <div class="bot-connection" v-for="connection in options.connections" :key="connection.id">

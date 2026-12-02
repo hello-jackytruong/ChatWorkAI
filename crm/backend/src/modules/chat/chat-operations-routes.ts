@@ -349,7 +349,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
     const user = request.user!;
     const { id } = request.params as { id: string };
 
-    const conv = await getConversation(id, user.orgId, reply);
+    const conv = await getWritableConversation(id, user, reply);
     if (!conv) return;
 
     try {
@@ -366,7 +366,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
     const { id, msgId } = request.params as { id: string; msgId: string };
     const { onlyMe = false } = (request.body ?? {}) as { onlyMe?: boolean };
 
-    const conv = await getConversation(id, user.orgId, reply);
+    const conv = await getWritableConversation(id, user, reply);
     if (!conv) return;
 
     const refs = await resolveMessageRefs(id, msgId, user.orgId);

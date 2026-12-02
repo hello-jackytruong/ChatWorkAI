@@ -10,6 +10,8 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
+import { buildPrivacyContext, redactMessage, buildOffendingContactIds, PRIVACY_BLUR_TOKEN } from '../privacy/redact.js';
+import { userHasGrant } from '../rbac/permission-group-service.js';
 import { getContactScope } from '../contacts/contact-scope.js';
 import { getZaloScope } from '../zalo/zalo-scope.js';
 
@@ -19,17 +21,20 @@ export async function searchRoutes(app: FastifyInstance) {
   app.get('/api/v1/search', async (request) => {
     const user = request.user!;
     const { q = '' } = request.query as { q: string };
-    if (!q || q.length < 2) return { contacts: [], messages: [], appointments: [] };
+    const searchTerm = typeof q === 'string' ? q.trim() : '';
+    if (searchTerm.length < 2 || searchTerm.length > 160) return { contacts: [], messages: [], appointments: [] };
 
-    const searchTerm = q.trim();
-
-    const [cScope, zScope] = await Promise.all([
+    const [cScope, zScope, contactAccess, conversationAccess, privacyCtx] = await Promise.all([
       getContactScope(user.id, user.orgId, user.role),
       getZaloScope(user.id, user.orgId, user.role),
+      userHasGrant(user.id, 'contact', 'access'),
+      userHasGrant(user.id, 'conversation', 'access'),
+      buildPrivacyContext(request),
     ]);
 
     const contactWhere: any = {
       orgId: user.orgId,
+      mergedInto: null,
       OR: [
         { fullName: { contains: searchTerm, mode: 'insensitive' } },
         { phone: { contains: searchTerm } },
@@ -40,16 +45,20 @@ export async function searchRoutes(app: FastifyInstance) {
       contactWhere.id = { in: cScope.accessibleContactIds };
     }
 
-    const messageWhere: any = {
-      conversation: { orgId: user.orgId },
-      content: { contains: searchTerm, mode: 'insensitive' },
+    const messageWhere = {
+      isDeleted: false,
+      content: { contains: searchTerm, mode: 'insensitive' as const },
+      conversation: {
+        orgId: user.orgId, deletedAt: null,
+        ...(!zScope.isOrgAdmin ? { zaloAccountId: { in: zScope.displayableIds } } : {}),
+        zaloAccount: {
+          OR: [
+            { privacyMode: { not: 'main' } },
+            ...(privacyCtx.privacyUnlocked ? [{ ownerUserId: user.id }] : []),
+          ],
+        },
+      },
     };
-    if (!zScope.isOrgAdmin && zScope.accessibleIds.length >= 0) {
-      messageWhere.conversation = {
-        orgId: user.orgId,
-        zaloAccountId: { in: zScope.accessibleIds },
-      };
-    }
 
     const appointmentWhere: any = {
       orgId: user.orgId,
@@ -63,12 +72,12 @@ export async function searchRoutes(app: FastifyInstance) {
     }
 
     const [contacts, messages, appointments] = await Promise.all([
-      prisma.contact.findMany({
+      contactAccess ? prisma.contact.findMany({
         where: contactWhere,
         select: { id: true, fullName: true, phone: true },
         take: 10,
-      }),
-      prisma.message.findMany({
+      }) : [],
+      conversationAccess ? prisma.message.findMany({
         where: messageWhere,
         select: {
           id: true,
@@ -86,8 +95,8 @@ export async function searchRoutes(app: FastifyInstance) {
         },
         orderBy: { sentAt: 'desc' },
         take: 10,
-      }),
-      prisma.appointment.findMany({
+      }) : [],
+      contactAccess ? prisma.appointment.findMany({
         where: appointmentWhere,
         select: {
           id: true,
@@ -98,13 +107,9 @@ export async function searchRoutes(app: FastifyInstance) {
           contact: { select: { fullName: true } },
         },
         take: 10,
-      }),
+      }) : [],
     ]);
 
-    // Phase Riêng Tư v2: blur message content khi conversation thuộc nick main-nick non-owned.
-    const { buildPrivacyContext, redactMessage, buildOffendingContactIds, PRIVACY_BLUR_TOKEN } =
-      await import('../privacy/redact.js');
-    const privacyCtx = await buildPrivacyContext(request);
     const redactedMessages = messages.map((m: any) => {
       const conv = m.conversation;
       if (!conv?.zaloAccount) return m;

@@ -76,7 +76,7 @@ Trên macOS, `scripts/zalo-dev-tunnel.sh` hỗ trợ `start`, `status`, `stop` v
 | **Claude Code** | Dùng `claude mcp add-json zalocrm-http '{"type":"http","url":"https://mcp.example.com/mcp","oauth":{"clientId":"zalocrm-claude","callbackPort":8788,"scopes":"crm:read crm:write"}}'` rồi `claude mcp login zalocrm-http`. Callback phải khớp phiên bản Claude Code. [Claude Code MCP](https://code.claude.com/docs/en/mcp) |
 | **Cursor** | Trong `mcp.json`, đặt `url` và `auth.CLIENT_ID` bằng client đã đăng ký. Thêm `auth.scopes` với danh sách quyền phù hợp và `offline_access` nếu cần refresh. Đăng ký callback desktop `http://localhost:8787/callback` hoặc callback web theo tài liệu Cursor. [Cursor MCP](https://cursor.com/docs/mcp) |
 
-Với CIMD, `MCP_OAUTH_CIMD_CLIENTS_JSON` là mảng với các trường `clientId` (URL metadata HTTPS nguyên văn), `name`, `redirectUris` (mảng URI HTTPS chính xác) và `jwksUri` (URL HTTPS public JWKS cho `private_key_jwt`). Sử dụng URL và callback mà trang quản lý ChatGPT hiển thị. Khi ChatGPT chọn callback ổn định, các giá trị là `https://chatgpt.com/oauth/client.json`, `https://chatgpt.com/connector_platform_oauth_redirect` và `https://chatgpt.com/oauth/jwks.json`. Gateway công bố scope `crm:read`, `crm:write` và `group:admin`. Challenge mặc định xin quyền đọc. Khi tool cần thêm quyền, gateway trả 403 cùng danh sách scope cần cấp. Quyền hiệu lực là scope đã cấp kết hợp với quyền CRM hiện hành.
+Với CIMD, `MCP_OAUTH_CIMD_CLIENTS_JSON` là mảng với các trường `clientId` (URL metadata HTTPS nguyên văn), `name`, `redirectUris` (mảng URI HTTPS chính xác) và `jwksUri` (URL HTTPS public JWKS cho `private_key_jwt`). Sử dụng URL và callback mà trang quản lý ChatGPT hiển thị. Khi ChatGPT chọn callback ổn định, các giá trị là `https://chatgpt.com/oauth/client.json`, `https://chatgpt.com/connector_platform_oauth_redirect` và `https://chatgpt.com/oauth/jwks.json`. Gateway công bố scope `crm:read`, `crm:write`, `group:admin` và `crm:admin`. Tool quản trị mới yêu cầu `crm:admin` cùng quyền tương ứng của người gọi. Cấp lại quyền cho client tương tác nếu cần và khai báo scope rõ ràng cho workflow được phép. Challenge mặc định xin quyền đọc. Khi tool cần thêm quyền, gateway trả 403 cùng danh sách scope cần cấp. Quyền hiệu lực là scope đã cấp kết hợp với quyền CRM hiện hành.
 
 Người dùng đăng nhập bằng email hoặc SĐT CRM và xác nhận quyền ở issuer. Sau khi chọn **Cho phép** hoặc **Từ chối**, trình duyệt tự quay lại ứng dụng. Nếu dừng ở trang **Đang chuyển trang…**, bấm **Tiếp tục nếu trình duyệt chưa tự chuyển** để hoàn tất lượt kết nối đang mở.
 
@@ -90,6 +90,43 @@ Workflow lấy access token bằng `client_credentials` với HTTP Basic, `resou
 - Để rollback, tắt `MCP_OAUTH_ENABLED` và khởi động lại backend. Kiểm tra CRM `/health` và chạy lại stdio trước khi kết thúc.
 - Kiểm tra discovery tại `/.well-known/oauth-protected-resource/mcp` và `/.well-known/oauth-authorization-server` trên cùng origin ứng dụng. POST `/mcp` thiếu token phải trả 401 kèm `WWW-Authenticate`.
 - Kiểm thử tích hợp local cần cài npm dependencies của cả backend lẫn MCP và có `redis-server` trong PATH. Chạy `MCP_OAUTH_E2E=1 npm --prefix backend test -- tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts`. Test dùng Redis riêng, tài khoản mô phỏng và REST fixture. ChatGPT, Codex, Claude Code và Cursor cần nghiệm thu trên HTTPS staging bằng client thật.
+
+## Báo cáo, trạng thái nick và AI
+
+| Nhu cầu | Tool để bắt đầu |
+|---|---|
+| Đọc dashboard hoặc báo cáo | `get_crm_dashboard`, `get_crm_report`, `get_crm_analytics`, `run_custom_report`. Dùng `list_saved_reports` để tìm báo cáo đã lưu. `export_crm_report` trả XLSX có MIME, tên tệp và dữ liệu base64 được giới hạn. |
+| Xem trạng thái nick | `list_zalo_account_health`, `get_zalo_account_health`, `get_zalo_health_summary`, `get_zalo_account_sdk_limits`. `statusSource` cho biết trạng thái đến từ pool hay dữ liệu lưu. `unknown` nghĩa là chưa xác nhận được trạng thái hiện tại. Uptime tính từ nhật ký kết nối. |
+| Chỉnh AI Chat nội bộ | `get_ai_config`, `list_ai_provider_models`, `update_ai_config`, `get_ai_assistant_config`, `update_ai_assistant_config`. Việc nhập khóa và đổi endpoint đi qua trang cài đặt ZaloCRM. Endpoint HTTP hoặc mạng nội bộ cần nằm trong biến `*_BASE_URL` của provider trên máy chủ. Quyền ghi dùng cho các action phát sinh usage hoặc ghi dữ liệu. |
+| Đọc lịch sử và chạy lại bot | `list_chatbot_conversations`, `list_chatbot_runs`, `get_chatbot_run`, `get_chatbot_trace`, `compare_chatbot_runs`. Xem chi tiết bước, nguồn và nội dung có quyền bằng các tham số tùy chọn. |
+
+Gọi `start_chatbot_replay` với `runId`, `revision` và `idempotencyKey`, rồi theo dõi `operationId` bằng `get_chatbot_replay_operation`. Dùng lại cùng key và input khi cần xác nhận yêu cầu sau khi mất kết nối. `original` dùng dữ liệu gốc có thể kiểm chứng. `current` dùng cấu hình đang xuất bản. Replay dùng model và quota, chạy với quyền nguồn hiện tại và không gửi Zalo, hiển thị typing hay thực thi công cụ ghi. Review hồi quy dùng `create_chatbot_case` và `run_chatbot_case`.
+
+Các nhóm mới mặc định bật. Đặt `MCP_REPORTS_ENABLED=false`, `MCP_ZALO_HEALTH_ENABLED=false`, `MCP_INTERNAL_AI_ENABLED=false` hoặc `MCP_CHATBOT_HISTORY_ENABLED=false` trong môi trường tương ứng của backend và tiến trình stdio để tắt theo nhóm. Đặt `MCP_CHATBOT_REPLAY_ENABLED=false` để tắt riêng việc gửi yêu cầu chạy lại mới. Tool đọc lịch sử và theo dõi trạng thái tác vụ vẫn có thể dùng khi nhóm lịch sử đang bật. Với HTTP dùng thiết lập trên backend, sau khi chạy migration. Với stdio khởi động lại server để cập nhật danh sách tool.
+
+## Quản trị trợ lý, tổ chức và vận hành
+
+| Nghiệp vụ | Luồng qua MCP |
+|---|---|
+| Trợ lý tổ chức và Bot trực | Dùng `list_chatbot_assistants`, `update_chatbot_assistant` và `publish_chatbot_assistant` để quản lý cấu hình và quyền truy cập skill, tài liệu, bài học và MCP theo phiên bản trợ lý. Dùng `list_chatbot_bots` và `update_chatbot_bot` để xem hoặc cập nhật cấu hình trực theo kênh, giờ trực, đối tượng trả lời và chuyển người phụ trách. |
+| Thử bản nháp | Dùng `start_chatbot_draft_trial` với bot, lượt chạy nguồn và phiên bản bản nháp. Theo dõi bằng `get_chatbot_draft_trial`, sau đó đọc `get_chatbot_draft_trial_trace`. Phép thử dùng model và quota, chỉ mô phỏng hướng xử lý. |
+| Quyền, tích hợp và API | Tra cứu hồ sơ, phòng ban, nhóm quyền, nhật ký và trạng thái tích hợp. Các thao tác quản trị dùng scope `crm:admin` và quyền CRM hiện tại. Các tool trả trạng thái và đường dẫn thao tác khi cần nhập hoặc xem mật khẩu, khóa API, thông tin Telegram hoặc proxy. |
+| CRM và hộp thư | Dùng `filter_crm_contacts` hoặc `filter_crm_inbox` để tìm khách và hội thoại. MCP hỗ trợ lịch hẹn, ghi chú, phân loại, scoring, thư viện media và các thao tác trên hội thoại theo quyền CRM. |
+| Nick, nhóm và tệp khách hàng | Dùng `get_zalo_account_health` để xác nhận kết quả của `reconnect_saved_zalo_nick`. `sync_zalo_nicks` trả mã yêu cầu riêng cho từng nick. Đọc tiến độ bằng `get_zalo_sync_operation` theo ID hoặc theo lượt mới nhất của nick. Sau timeout, tra lại trạng thái trước khi gửi lại cùng `idempotencyKey`. `start_zalo_group_scan` trả ID để theo dõi bằng `get_zalo_group_scan`. `preview_customer_list_import` đọc số liệu dự kiến, còn `import_customer_list` tạo tệp khách hàng từ dữ liệu đã xác nhận. |
+
+Mỗi yêu cầu dùng danh tính CRM, tenant và quyền hiện tại của nick hoặc tài nguyên. Các tool có thể gửi tin, xuất bản nội dung, cấp quyền hoặc xóa dữ liệu yêu cầu xác nhận theo schema. Nếu một thao tác yêu cầu `operationId`, giữ lại ID và input ban đầu khi kiểm tra sau timeout. Để kết nối MCP có xác thực cho trợ lý, mở trang **Kết nối MCP** trong workspace Trợ lý, lưu mã truy cập cho URL đã chọn rồi dùng mã tham chiếu khi cập nhật cấu hình. Các tool upload ảnh và tài liệu nhận tối đa 512 KiB dữ liệu tệp trực tiếp qua MCP. Tệp lớn hơn tải qua CRM. Kết nối có Bearer token dùng `TOKEN_ENCRYPTION_KEY` của backend để mã hóa khi lưu. Giá trị này dùng chung với token tích hợp đã lưu.
+
+| Tắt nhóm MCP | Biến môi trường |
+|---|---|
+| Quản trị Trợ lý và Bot trực | `MCP_CHATBOT_ADMIN_ENABLED=false` |
+| Dừng nhận bản nháp thử mới, giữ chức năng theo dõi | `MCP_CHATBOT_DRAFT_ENABLED=false` |
+| Quản trị tổ chức | `MCP_ORGANIZATION_ENABLED=false` |
+| CRM và hộp thư | `MCP_CRM_MANAGEMENT_ENABLED=false` |
+| Tạm dừng ghi từ nhóm CRM mới, giữ đọc | `MCP_CRM_MANAGEMENT_WRITES_ENABLED=false` |
+| Vận hành nick, bạn bè và nhóm | `MCP_ZALO_OPERATIONS_ENABLED=false` |
+| Tệp khách hàng | `MCP_MARKETING_ENABLED=false` |
+
+Để bật, chạy migration theo quy trình triển khai CRM, sau đó khởi động backend và tiến trình stdio với thiết lập cùng nhau. Để tắt một nhóm, đặt cờ tương ứng trên cả hai tiến trình và kiểm tra lại `tools/list` sau khi khởi động. Theo dõi các tác vụ đã nhận đến khi hoàn tất trước khi tắt toàn bộ nhóm quản trị.
 
 ## Danh mục tool
 

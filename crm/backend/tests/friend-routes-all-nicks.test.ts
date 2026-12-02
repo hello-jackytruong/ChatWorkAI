@@ -12,6 +12,7 @@ import Fastify, { FastifyInstance } from 'fastify';
 import { mockUser } from './test-helpers.js';
 
 const prismaMock = {
+  user: { findFirst: vi.fn().mockResolvedValue(null) },
   zaloAccount: { findMany: vi.fn(), findFirst: vi.fn() },
   zaloAccountAccess: { findMany: vi.fn() },
   friend: { findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
@@ -21,8 +22,9 @@ vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }
 vi.mock('../src/shared/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
+vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: vi.fn().mockResolvedValue(true) }));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
-  authMiddleware: async (req: any) => { req.user = mockUser(); },
+  authMiddleware: async (req: any) => { req.user = mockUser({ role: 'member' }); },
 }));
 vi.mock('../src/modules/zalo/zalo-route-helpers.js', () => ({
   resolveAccount: vi.fn().mockResolvedValue({ id: 'za-1', orgId: 'org-1' }),
@@ -73,12 +75,12 @@ describe('GET /api/v1/friends-db/all-nicks', () => {
 
   it('queries Friend filtered by accessible accountIds (union of access + owned)', async () => {
     prismaMock.zaloAccountAccess.findMany.mockResolvedValue([
-      { zaloAccountId: 'za-A' },
-      { zaloAccountId: 'za-B' },
+      { zaloAccountId: 'za-A', zaloAccount: { archivedAt: null } },
+      { zaloAccountId: 'za-B', zaloAccount: { archivedAt: null } },
     ]);
     prismaMock.zaloAccount.findMany.mockResolvedValue([
-      { id: 'za-B' }, // overlap with access
-      { id: 'za-C' }, // owned but no access row
+      { id: 'za-B', archivedAt: null }, // overlap with access
+      { id: 'za-C', archivedAt: null }, // owned but no access row
     ]);
     prismaMock.friend.findMany.mockResolvedValue([
       { id: 'f1', zaloAccountId: 'za-A', contact: { fullName: 'KH 1' } },
@@ -100,7 +102,7 @@ describe('GET /api/v1/friends-db/all-nicks', () => {
   });
 
   it('applies kind filter when provided', async () => {
-    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A' }]);
+    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A', zaloAccount: { archivedAt: null } }]);
     prismaMock.zaloAccount.findMany.mockResolvedValue([]);
     prismaMock.friend.findMany.mockResolvedValue([]);
     prismaMock.friend.count.mockResolvedValue(0);
@@ -115,7 +117,7 @@ describe('GET /api/v1/friends-db/all-nicks', () => {
   });
 
   it('uses deterministic orderBy chain (lastInboundAt → lastOutboundAt → createdAt → id)', async () => {
-    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A' }]);
+    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A', zaloAccount: { archivedAt: null } }]);
     prismaMock.zaloAccount.findMany.mockResolvedValue([]);
     prismaMock.friend.findMany.mockResolvedValue([]);
     prismaMock.friend.count.mockResolvedValue(0);
@@ -132,7 +134,7 @@ describe('GET /api/v1/friends-db/all-nicks', () => {
   });
 
   it('respects pagination params (page=2, limit=10)', async () => {
-    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A' }]);
+    prismaMock.zaloAccountAccess.findMany.mockResolvedValue([{ zaloAccountId: 'za-A', zaloAccount: { archivedAt: null } }]);
     prismaMock.zaloAccount.findMany.mockResolvedValue([]);
     prismaMock.friend.findMany.mockResolvedValue([]);
     prismaMock.friend.count.mockResolvedValue(0);

@@ -10,6 +10,8 @@
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '../../shared/database/prisma-client.js';
+import { buildOffendingContactIds, buildPrivacyContext } from '../privacy/redact.js';
+import { requireGrant } from '../rbac/rbac-middleware.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
 import { parseAppointmentFromText } from '../ai/ai-service.js';
@@ -22,6 +24,13 @@ const NOTE_INCLUDE = {
   },
   appointment: { select: { id: true, appointmentDate: true, appointmentTime: true, status: true, type: true } },
 } as const;
+
+async function canUseNote(request: FastifyRequest, contactId: string) {
+  const user = request.user!;
+  if (!(await assertContactVisible({ userId: user.id, orgId: user.orgId, legacyRole: user.role, contactId }))) return false;
+  const privacy = await buildPrivacyContext(request);
+  return !(await buildOffendingContactIds([contactId], privacy)).has(contactId);
+}
 
 export async function notesRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -121,11 +130,11 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── PATCH /api/v1/notes/:id ───────────────────────────────────────────────
-  app.patch('/api/v1/notes/:id', async (request: FastifyRequest<{ Params: { id: string }; Body: { body: string } }>, reply: FastifyReply) => {
+  app.patch<{ Params: { id: string }; Body: { body: string } }>('/api/v1/notes/:id', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId } });
-      if (!note) return reply.status(404).send({ error: 'Note not found' });
+      if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
       // Author only — manager/admin có thể override sau (Phase 2)
       if (note.authorUserId !== user.id) return reply.status(403).send({ error: 'Forbidden — not your note' });
 
@@ -146,11 +155,11 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── DELETE /api/v1/notes/:id ──────────────────────────────────────────────
-  app.delete('/api/v1/notes/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+  app.delete<{ Params: { id: string } }>('/api/v1/notes/:id', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId } });
-      if (!note) return reply.status(404).send({ error: 'Note not found' });
+      if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
       if (note.authorUserId !== user.id && user.role !== 'admin' && user.role !== 'owner') {
         return reply.status(403).send({ error: 'Forbidden' });
       }
@@ -164,14 +173,14 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
 
   // ── POST /api/v1/notes/:id/reactions ──────────────────────────────────────
   // Toggle: nếu (note, user, emoji) đã tồn tại → xoá; chưa có → tạo.
-  app.post('/api/v1/notes/:id/reactions', async (request: FastifyRequest<{ Params: { id: string }; Body: { emoji: string } }>, reply: FastifyReply) => {
+  app.post<{ Params: { id: string }; Body: { emoji: string } }>('/api/v1/notes/:id/reactions', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const emoji = (request.body?.emoji || '').trim();
       if (!emoji || emoji.length > 16) return reply.status(400).send({ error: 'Invalid emoji' });
 
-      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId }, select: { id: true } });
-      if (!note) return reply.status(404).send({ error: 'Note not found' });
+      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId }, select: { id: true, contactId: true } });
+      if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
 
       const existing = await prisma.noteReaction.findUnique({
         where: { noteId_userId_emoji: { noteId: note.id, userId: user.id, emoji } },
@@ -196,11 +205,11 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   // Run AI extract on note body → return parsed appointment proposal.
   // KHÔNG tạo appointment ở đây — frontend hiện dialog với prefilled values,
   // user confirm sau thì gọi POST /appointments riêng.
-  app.post('/api/v1/notes/:id/ai-parse', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+  app.post<{ Params: { id: string } }>('/api/v1/notes/:id/ai-parse', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
-      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId }, select: { id: true, body: true } });
-      if (!note) return reply.status(404).send({ error: 'Note not found' });
+      const note = await prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId }, select: { id: true, body: true, contactId: true } });
+      if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
 
       const parsed = await parseAppointmentFromText({ orgId: user.orgId, text: note.body });
       if (!parsed || !parsed.hasIntent) {
@@ -217,16 +226,16 @@ export async function notesRoutes(app: FastifyInstance): Promise<void> {
   // ── POST /api/v1/notes/:id/link-appointment ───────────────────────────────
   // Sau khi user confirm tạo appointment từ note → wire suggestedAppointmentId
   // để hiển thị badge "✓ Đã tạo lịch" trên note.
-  app.post('/api/v1/notes/:id/link-appointment', async (request: FastifyRequest<{ Params: { id: string }; Body: { appointmentId: string } }>, reply: FastifyReply) => {
+  app.post<{ Params: { id: string }; Body: { appointmentId: string } }>('/api/v1/notes/:id/link-appointment', { preHandler: requireGrant('contact', 'access') }, async (request, reply: FastifyReply) => {
     try {
       const user = request.user!;
       const { appointmentId } = request.body;
       const [note, appt] = await Promise.all([
         prisma.note.findFirst({ where: { id: request.params.id, orgId: user.orgId } }),
-        prisma.appointment.findFirst({ where: { id: appointmentId, orgId: user.orgId }, select: { id: true } }),
+        prisma.appointment.findFirst({ where: { id: appointmentId, orgId: user.orgId }, select: { id: true, contactId: true } }),
       ]);
-      if (!note) return reply.status(404).send({ error: 'Note not found' });
-      if (!appt) return reply.status(404).send({ error: 'Appointment not found' });
+      if (!note || !(await canUseNote(request, note.contactId))) return reply.status(404).send({ error: 'Note not found' });
+      if (!appt || appt.contactId !== note.contactId) return reply.status(404).send({ error: 'Appointment not found' });
 
       const updated = await prisma.note.update({
         where: { id: note.id },

@@ -66,6 +66,7 @@ import { orgRoutes } from './modules/auth/org-routes.js';
 import { zaloAccessRoutes } from './modules/zalo/zalo-access-routes.js';
 import { zaloSyncRoutes } from './modules/zalo/zalo-sync-routes.js';
 import { zaloDashboardRoutes } from './modules/zalo/zalo-dashboard-routes.js';
+import { zaloHealthRoutes } from './modules/zalo/zalo-health-routes.js';
 import { zaloPool } from './modules/zalo/zalo-pool.js';
 import { registerZaloSocketHandlers } from './modules/zalo/zalo-socket.js';
 import { registerSocketAuth } from './shared/realtime/socket-auth.js';
@@ -313,6 +314,7 @@ async function bootstrap() {
   await app.register(zaloAccessRoutes);
   await app.register(zaloSyncRoutes);
   await app.register(zaloDashboardRoutes);
+  await app.register(zaloHealthRoutes);
   await app.register(notificationRoutes);
   await app.register(systemNotifyRoutes);
   await app.register(userCreateWithZaloRoutes);

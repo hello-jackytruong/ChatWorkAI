@@ -10,6 +10,7 @@ import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import fastifyFormbody from '@fastify/formbody';
+import fastifyJwt from '@fastify/jwt';
 import jwt from 'jsonwebtoken';
 import { createOAuthProvider } from '../src/modules/mcp-auth/provider.js';
 
@@ -33,6 +34,7 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
   const human = { id: 'employee-1', email: 'sale@example.test', orgId: 'org-a', role: 'sale', tv: 1 };
   const worker = { id: 'workflow-1', email: 'worker@example.test', orgId: 'org-b', role: 'sale', tv: 2 };
   const workerSecret = randomBytes(32).toString('hex');
+  const adminSecret = randomBytes(32).toString('hex');
   const callback = 'http://127.0.0.1:7253/callback';
 
   beforeAll(async () => {
@@ -97,6 +99,9 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
           { client_id: 'worker', client_secret: workerSecret, token_endpoint_auth_method: 'client_secret_basic',
             redirect_uris: [], grant_types: ['client_credentials'], response_types: [],
             worker: { userId: worker.id, orgId: worker.orgId, scopes: ['crm:read'] } },
+          { client_id: 'admin-workflow', client_secret: adminSecret, token_endpoint_auth_method: 'client_secret_basic',
+            redirect_uris: [], grant_types: ['client_credentials'], response_types: [],
+            worker: { userId: human.id, orgId: human.orgId, scopes: ['crm:admin'] } },
         ],
         authenticate: async (name, password) => {
           if (name === human.email && password === 'test-password') return identity.get(human.id)!;
@@ -286,6 +291,28 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
           return user && { jwtTokenVersion: user.tv, isActive: true, orgId: user.orgId, role: user.role };
         });
         backend.get('/api/v1/contacts', { preHandler: authMiddleware }, (req) => getContact(req.user.orgId));
+        backend.get('/api/v1/ai/config', { preHandler: authMiddleware }, req => ({
+          provider: 'openai', model: 'fixture-' + req.user.orgId, maxDaily: 100, enabled: true,
+        }));
+        backend.post('/api/v1/analytics/custom', { preHandler: authMiddleware }, req => ({
+          rows: [{ group: '2026-12-01', messages_sent: req.user.orgId === worker.orgId ? 3 : 9 }],
+        }));
+        backend.get('/api/v1/zalo-accounts/health', { preHandler: authMiddleware }, req => ({
+          accounts: [{ id: req.user.orgId === worker.orgId ? 'nick-b' : 'nick-a' }],
+        }));
+        backend.get('/api/v1/chatbot/runs/:id/summary', { preHandler: authMiddleware }, req => ({
+          model: req.user.orgId === worker.orgId ? 'fixture-b' : 'fixture-a',
+        }));
+        backend.get('/api/v1/chatbot/bots', { preHandler: authMiddleware }, (req) => ({
+          items: [{ id: 'fixture-bot-' + req.user.orgId }],
+        }));
+        backend.get('/api/v1/organization', { preHandler: authMiddleware }, (req) => ({ id: req.user.orgId }));
+        backend.get('/api/v1/zalo-accounts/:id/group-scans/:scanId', { preHandler: authMiddleware }, (req) => ({
+          scan: { id: 'scan-' + req.user.orgId, state: 'queued' },
+        }));
+        backend.post('/api/v1/customer-lists/dry-run', { preHandler: authMiddleware }, (req) => ({
+          total: (req.body as { rows?: unknown[] }).rows?.length ?? 0, valid: 1,
+        }));
         backend.post<{ Params: { contactId: string } }>('/api/v1/contacts/:contactId/notes', { preHandler: authMiddleware }, (req, reply) => {
           if (req.user.role !== 'manager') return reply.code(403).send({ code: 'insufficient_permission' });
           if (req.user.orgId !== 'org-a' || req.params.contactId !== 'contact-a') return reply.code(404).send({ code: 'not_found' });
@@ -332,13 +359,43 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
           expect(invalidTokenRequest.status).toBe(400);
           expect(invalidTokenRequest.body.error).toBe('invalid_grant');
           expect((await backend.inject({ method: 'POST', url: '/internal/mcp/exchange' })).statusCode).toBe(404);
-          await expect(exchange(workflow.access_token, { method: 'GET', url: '/api/v1/users' })).rejects.toThrow('Unsupported MCP REST operation');
+          await expect(exchange(workflow.access_token, { method: 'POST', url: '/api/v1/users' })).rejects.toThrow('Unsupported MCP REST operation');
           const [operatorRead, workflowRead] = await Promise.all([
             rpc(cimdToken.access_token, 'search_contacts').then(res => res.json()),
             rpc(workflow.access_token, 'search_contacts').then(res => res.json()),
           ]);
           expect(operatorRead.result.structuredContent.contacts).toEqual([{ id: 'contact-a' }]);
           expect(workflowRead.result.structuredContent.contacts).toEqual([{ id: 'contact-b' }]);
+          const [analytics, health, trace] = await Promise.all([
+            rpc(workflow.access_token, 'run_custom_report', {
+              metrics: ['messages_sent'], groupBy: 'day', dateRange: { from: '2026-12-01', to: '2026-12-01' },
+            }).then(res => res.json()),
+            rpc(workflow.access_token, 'list_zalo_account_health').then(res => res.json()),
+            rpc(cimdToken.access_token, 'get_chatbot_run', { runId: 'fixture-run' }).then(res => res.json()),
+          ]);
+          expect(analytics.result.isError).not.toBe(true);
+          expect(health.result.structuredContent.accounts).toEqual([{ id: 'nick-b' }]);
+          expect(trace.result.structuredContent).toEqual({ model: 'fixture-a' });
+          const adminDenied = await rpc(issued.access_token, 'get_ai_config');
+          expect(adminDenied.status).toBe(403);
+          expect(adminDenied.headers.get('www-authenticate')).toContain('crm:admin');
+          const admin = await token({ ...workflowForm, scope: 'crm:admin' },
+            'Basic ' + Buffer.from('admin-workflow:' + adminSecret).toString('base64'));
+          expect(admin.status).toBe(200);
+          const { access_token: adminToken } = await admin.json();
+          const config = await rpc(adminToken, 'get_ai_config').then(res => res.json());
+          expect(config.result.structuredContent).toMatchObject({ provider: 'openai', model: 'fixture-org-a' });
+          const [bots, organization, scan, preview] = await Promise.all([
+            rpc(adminToken, 'list_chatbot_bots').then(res => res.json()),
+            rpc(workflow.access_token, 'get_crm_organization').then(res => res.json()),
+            rpc(workflow.access_token, 'get_zalo_group_scan', { accountId: 'nick-b', scanId: 'scan-org-b' }).then(res => res.json()),
+            rpc(workflow.access_token, 'preview_customer_list_import', { rows: [{ phone: 'fixture' }] }).then(res => res.json()),
+          ]);
+          expect(bots.result.structuredContent).toEqual({ items: [{ id: 'fixture-bot-org-a' }] });
+          expect(organization.result.structuredContent).toEqual({ id: 'org-b' });
+          expect(scan.result.structuredContent).toEqual({ scan: { id: 'scan-org-b', state: 'queued' } });
+          expect(preview.result.structuredContent).toEqual({ total: 1, valid: 1 });
+          expect((await rpc(workflow.access_token, 'list_chatbot_bots')).status).toBe(403);
           const note = { contactId: 'contact-b', body: 'Fixture note' };
           const denied = await rpc(workflow.access_token, 'add_contact_note', note);
           expect(denied.status).toBe(403);
@@ -384,4 +441,85 @@ describe.skipIf(!redisAvailable)('MCP OAuth integration with Redis', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 15_000);
+});
+
+describe('MCP REST operation authorization', () => {
+  const identity = { id: 'employee', email: 'employee@example.test', orgId: 'tenant', role: 'owner', tv: 1 };
+  function forToken(scopes: string[], chatbot = false) {
+    return createRestExchange(async () => ({ identity, scopes, actor: 'worker', clientId: 'fixture', chatbot }));
+  }
+
+  it('checks the registered operation scope independently of its HTTP method', async () => {
+    const read = forToken(['crm:read']);
+    await expect(read('fixture', { method: 'POST', url: '/api/v1/analytics/custom' })).resolves.toHaveProperty('crmToken');
+    await expect(read('fixture', { method: 'POST', url: '/api/v1/customer-lists/dry-run' })).resolves.toHaveProperty('crmToken');
+    await expect(read('fixture', { method: 'GET', url: '/api/v1/chatbot/bots' })).resolves.toBeNull();
+    await expect(forToken(['crm:admin'])('fixture', { method: 'GET', url: '/api/v1/chatbot/bots' })).resolves.toHaveProperty('crmToken');
+    await expect(read('fixture', { method: 'GET', url: '/api/v1/tags?scope=crm&limit=20' })).resolves.toHaveProperty('crmToken');
+    await expect(read('fixture', { method: 'POST', url: '/api/v1/saved-reports' })).resolves.toBeNull();
+    await expect(read('fixture', { method: 'GET', url: '/api/v1/zalo-accounts/n/groups/g/link' })).resolves.toBeNull();
+    await expect(read('fixture', { method: 'GET', url: '/api/v1/ai/config' })).resolves.toBeNull();
+    await expect(forToken(['crm:admin'])('fixture', { method: 'GET', url: '/api/v1/ai/config' })).resolves.toHaveProperty('crmToken');
+    await expect(forToken(['group:admin'])('fixture', { method: 'GET', url: '/api/v1/zalo-accounts/n/groups/g/link' })).resolves.toHaveProperty('crmToken');
+  });
+
+  it('rejects unregistered operations, methods and noncanonical paths', async () => {
+    const call = forToken(['crm:read', 'crm:write', 'crm:admin', 'group:admin']);
+    for (const [method, url] of [
+      ['GET', '/api/v1/zalo-accounts/n/credentials/export'],
+      ['POST', '/api/v1/zalo-accounts/n/login'],
+      ['POST', '/api/v1/contacts/c/unknown-action'],
+      ['GET', '/api/v1/tags?scope=crm&recount=1'],
+      ['GET', '/api/v1/crm-tags?recount=1'],
+      ['DELETE', '/api/v1/contacts/c/notes'],
+      ['GET', '/api/v1/contacts/%2e%2e/zalo-accounts'],
+      ['GET', '/api/v1/contacts/abc%2Fnotes'],
+      ['GET', '/api/v1/contacts/abc#'],
+      ['PUT', '/api/v1/ai/providers/openai'],
+    ]) {
+      await expect(call('fixture', { method, url })).rejects.toThrow('Unsupported MCP REST operation');
+    }
+  });
+
+  it('limits a chatbot OAuth client to its two possible write operations', async () => {
+    const call = forToken(['crm:read', 'crm:write', 'crm:admin'], true);
+    await expect(call('fixture', { method: 'POST', url: '/api/v1/contacts/c/notes' })).resolves.toHaveProperty('crmToken');
+    await expect(call('fixture', { method: 'POST', url: '/api/v1/appointments' })).resolves.toHaveProperty('crmToken');
+    await expect(call('fixture', { method: 'GET', url: '/api/v1/ai/config' })).resolves.toBeNull();
+    await expect(call('fixture', { method: 'GET', url: '/api/v1/contacts' })).resolves.toBeNull();
+  });
+
+  it('rejects an old stdio access token after a role change and denies ambiguous route matches', async () => {
+    const app = Fastify();
+    await app.register(fastifyJwt, { secret: 'fixture-stdio-secret' });
+    const handler = vi.fn(() => ({ status: 'ok' }));
+    app.get('/api/v1/ai/config', { preHandler: authMiddleware }, handler);
+    app.get('/api/v1/contacts/duplicates', { preHandler: authMiddleware }, handler);
+    const headers = {
+      authorization: 'Bearer ' + app.jwt.sign({ ...identity, typ: 'access' }),
+      'x-zalocrm-mcp-client': 'stdio',
+    };
+    vi.stubEnv('MCP_CRM_MANAGEMENT_ENABLED', 'false');
+    testContext.findUser.mockResolvedValue({ ...identity, role: 'sale', jwtTokenVersion: identity.tv, isActive: true });
+    try {
+      expect((await app.inject({ url: '/api/v1/ai/config', headers })).statusCode).toBe(401);
+      testContext.findUser.mockResolvedValue({ ...identity, jwtTokenVersion: identity.tv, isActive: true });
+      expect((await app.inject({ url: '/api/v1/contacts/duplicates', headers })).statusCode).toBe(403);
+      expect(handler).not.toHaveBeenCalled();
+      expect((await app.inject({ url: '/api/v1/ai/config', headers })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+      testContext.findUser.mockReset();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('stops issuing REST credentials when a new tool family is disabled', async () => {
+    const call = forToken(['crm:read']);
+    vi.stubEnv('MCP_REPORTS_ENABLED', 'false');
+    try {
+      await expect(call('fixture', { method: 'GET', url: '/api/v1/reports/overview' })).rejects.toThrow('Unsupported MCP REST operation');
+      await expect(call('fixture', { method: 'GET', url: '/api/v1/contacts' })).resolves.toHaveProperty('crmToken');
+    } finally { vi.unstubAllEnvs(); }
+  });
 });
