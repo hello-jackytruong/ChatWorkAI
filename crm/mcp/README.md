@@ -84,13 +84,47 @@ Người dùng đăng nhập bằng email hoặc SĐT CRM và xác nhận quyề
 
 Workflow lấy access token bằng `client_credentials` với HTTP Basic, `resource` bằng URL MCP và scope đã đăng ký. Dùng Bearer token trên cùng endpoint MCP. Access token sống 5 phút. Với client CIMD đã cấu hình như ChatGPT, kết nối OAuth có thể tự gia hạn trong phiên ZaloCRM ngay cả khi request chỉ có scope nghiệp vụ. Client tương tác có thể xin refresh ngoài phiên bằng `offline_access` và `prompt=consent` nếu đã đăng ký grant `refresh_token`. Workflow xin access token mới khi hết hạn.
 
+### Cài đặt MCP theo workspace
+
+Mở **Cài đặt → MCP** để xem kết nối OAuth gọi vào ZaloCRM. Người dùng xem và thu hồi kết nối của chính mình bằng phiên CRM hiện hành. Quyền `mcp_workspace.access` cho xem kết nối toàn tổ chức, thêm `mcp_workspace.edit` để thu hồi kết nối của người khác và tạm dừng hoặc mở lại. Quyền `mcp_audit.access` cho xem nhật ký của mình. Thêm `mcp_audit.view_all` để xem toàn workspace. Quyền `mcp.access` vẫn kiểm khi dùng tool và `mcp.edit` vẫn dành cho kết nối đi ra ngoài từ Trợ lý.
+
+Kết nối OAuth cũ được đồng bộ theo lô. Ô thời điểm trống có nghĩa là nguồn cũ chưa ghi nhận thời điểm đó. Nếu trạng thái là **Chưa xác định**, kiểm tra trạng thái dịch vụ OAuth và Redis. Thu hồi từ Cài đặt ghi quyết định vào PostgreSQL ngay. OAuth sẽ dọn các token liên quan khi Redis sẵn sàng. Grant đã thu hồi cần được cấp lại qua luồng OAuth mới.
+
+Tạm dừng chặn thao tác MCP mới và các tác vụ chưa được phép thực thi. Tác vụ đã qua bước cho phép gửi có thể hoàn tất. Các trang CRM thông thường và phần tự thu hồi kết nối vẫn truy cập được theo quyền. Mở lại workspace cho phép những kết nối còn hợp lệ tiếp tục chạy.
+
+Nhật ký giữ metadata đã lọc trong 90 ngày. Có thể tìm theo mã truy vết, người gọi, kết nối, tool, thời gian và kết quả. Một tác vụ **Đã tiếp nhận** có thể có mã thao tác riêng để tra kết quả cuối khi backend có biên nhận. Nếu kết quả chưa xác định, tra mã trước khi gửi lại. Nhật ký không chứa token, nội dung tin nhắn hoặc prompt.
+
+Client stdio hiện tại tự xin credential dùng một lần cho mỗi REST operation. Chỉ dùng `MCP_LEGACY_STDIO_ENABLED=true` tạm thời nếu phải chuyển một client còn gửi JWT trực tiếp kèm marker stdio. Mặc định đường cũ bị tắt.
+
+### Token MCP cho Codex và workflow
+
+Trong **Cài đặt → MCP → Token**, chọn nhóm tool, quyền và phạm vi nick nếu nhóm tool hỗ trợ. Ví dụ, chọn **Đọc báo cáo** để tích hợp chỉ cần báo cáo. Công cụ và trần quyền của người cấp được chốt tại thời điểm cấp. Quyền hiện hành của người được ủy quyền và quyền trên tài nguyên tiếp tục được kiểm tra khi gọi. Để cấp token workflow, dùng tài khoản CRM chuyên dụng có quyền cần thiết trong cùng workspace.
+
+- `mcp_token.create` cho phép cấp token. `mcp_token.edit` cho phép xoay vòng. Kết hợp quyền quản lý workspace khi cấp hoặc xoay vòng cho người khác. Người dùng có thể tự thu hồi token qua phiên CRM khi mất quyền MCP hoặc workspace đang tạm dừng.
+- Token mới mặc định có hạn 30 ngày trong giới hạn của tổ chức. Admin có thể đặt giới hạn và bật lựa chọn vô thời hạn. Màn chính sách cho xem trước số token bị ảnh hưởng. Thu hồi, xoay vòng và siết thời hạn có hiệu lực với credential đã phát. Mở lại hoặc nới chính sách không kích hoạt lại token đã bị thu hồi.
+- Sao chép secret lúc cấp hoặc xoay vòng và lưu trong trình quản lý bí mật của client. Server chỉ lưu hash và fingerprint. Token dùng Bearer tại `/mcp`.
+
+Nạp secret vào biến `ZALOCRM_MCP_TOKEN` trong môi trường chạy Codex, rồi đăng ký máy chủ HTTP.
+
+```sh
+codex mcp add zalocrm --url https://crm.example.com/mcp --bearer-token-env-var ZALOCRM_MCP_TOKEN
+```
+
+### Công cụ CRM trong Trợ lý và xác nhận thao tác
+
+Chọn công cụ CRM trong cấu hình đã xuất bản của Trợ lý. Chat riêng dùng danh tính phiên CRM của người đang thao tác. Các công cụ đọc kiểm tra cả quyền nghiệp vụ và phạm vi dữ liệu. Với Trợ lý có quyền ghi, thao tác gửi tin chỉ tạo yêu cầu để nhân viên mở bản xem trước và xác nhận trong CRM.
+
+MCP trả `approval_required`, `operationId` và liên kết CRM cho thao tác thuộc danh mục xác nhận. Phiên web cần cookie xác nhận cấp khi đăng nhập hoặc gia hạn phiên, quyền `mcp_approval.access` và quyền hiện hành trên đối tượng. Yêu cầu từ workflow có thể do người đủ quyền cùng workspace duyệt. Bản xem trước giữ tối đa 10 phút và được xóa khi hết hạn hoặc xử lý xong. Kiểm tra trạng thái bằng `get_mcp_approval_status` dưới đúng kết nối ban đầu. Khi kết quả **Chưa xác định**, tra mã thao tác và đối chiếu lịch sử hội thoại trước khi tạo yêu cầu mới.
+
+Luồng xác nhận tệp nhận một tệp JPEG, PNG, WebP hoặc PDF tối đa 512 KiB mỗi lượt. Với thao tác cũ phụ thuộc danh sách đích hoặc nội dung có thể đổi như chuyển tiếp và gửi block, CRM yêu cầu thực hiện từ màn nghiệp vụ tương ứng. Để lặp lại một ý định có chủ đích, dùng `echoId` hoặc `idempotencyKey` mới theo tool. Dùng lại cùng mã để kiểm lần yêu cầu cũ.
+
 ### Vận hành và kiểm thử
 
 - Thu hồi token qua endpoint trong `revocation_endpoint` của issuer. Với kết nối người dùng, thu hồi refresh token để vô hiệu grant. Khi cần khóa toàn bộ kết nối của một người, khóa tài khoản hoặc dùng luồng CRM đặt lại mật khẩu. Để khóa workflow, gỡ client khỏi cấu hình trên mọi replica và khởi động lại hoặc khóa tài khoản CRM chuyên dụng. Client secret của workflow có vòng đời riêng với mật khẩu CRM, nên thu hồi hoặc đổi secret tại đăng ký workflow khi cần.
 - Log MCP ghi tool, kết quả, actor, client và tổ chức. Khi thử ghi, chọn nick, hội thoại và dữ liệu thử riêng. Kiểm tra một ca đọc, một ca ghi đủ quyền và một ca bị từ chối trước khi thêm người dùng khác.
 - Chỉ bật `send_attachments` qua HTTP khi gateway có `MCP_UPLOAD_ROOT` và một thư mục thật `<MCP_UPLOAD_ROOT>/<crm-user-id>` cho danh tính gọi tool. Cấp quyền đọc thư mục cho tiến trình gateway, rồi truyền tên tệp tương đối qua tool.
-- Để dừng MCP qua HTTP, đặt `MCP_OAUTH_ENABLED=false`. Để dừng stdio, đặt `MCP_STDIO_ENABLED=false`. Khởi động lại backend và kiểm tra CRM `/health`.
-- Kiểm tra discovery tại `/.well-known/oauth-protected-resource/mcp` và `/.well-known/oauth-authorization-server` trên cùng origin ứng dụng. POST `/mcp` thiếu token phải trả 401 kèm `WWW-Authenticate`.
+- `MCP_PAT_ISSUE_ENABLED=false` dừng cấp và xoay vòng. `MCP_PAT_ENABLED=false` dừng nhận token. `MCP_INTERNAL_ENABLED=false` dừng adapter của chat riêng. `MCP_APPROVALS_ENABLED=false` dừng thực thi các thao tác cần duyệt. Muốn dừng toàn bộ HTTP MCP, tắt cả OAuth và PAT. Để dừng stdio, đặt `MCP_STDIO_ENABLED=false`. Khởi động lại backend và kiểm tra CRM `/health`.
+- Kiểm tra discovery tại `/.well-known/oauth-protected-resource/mcp`. `/.well-known/oauth-authorization-server` có mặt khi OAuth bật. Chế độ chỉ dùng PAT vẫn cần Redis để xác thực yêu cầu nội bộ dùng một lần. POST `/mcp` thiếu token phải trả 401 kèm `WWW-Authenticate`.
 - Kiểm thử tích hợp local cần cài npm dependencies của cả backend lẫn MCP và có `redis-server` trong PATH. Chạy `MCP_OAUTH_E2E=1 npm --prefix backend test -- tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts`. Test dùng Redis riêng, tài khoản mô phỏng và REST fixture. ChatGPT, Codex, Claude Code và Cursor cần nghiệm thu trên HTTPS staging bằng client thật.
 
 ## Báo cáo, trạng thái nick và AI

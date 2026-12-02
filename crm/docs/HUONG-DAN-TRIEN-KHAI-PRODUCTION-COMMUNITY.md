@@ -81,7 +81,8 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 | `CRM_MANAGE_NGINX` | Mặc định `true`. Đặt `false` nếu hostname đã có virtual host HTTPS chuyển tiếp tới cổng CRM. |
 | `CRM_INITIAL_ORG`, `CRM_INITIAL_OWNER_NAME`, `CRM_INITIAL_OWNER_EMAIL`, `CRM_INITIAL_OWNER_PASSWORD` | Dùng để tạo owner khi DB còn trống và trước khi mở virtual host. Có thể bỏ các giá trị này khỏi secret sau khi deploy thành công. |
 | `STORAGE_DRIVER`, `S3_*` | Với R2, đặt `STORAGE_DRIVER=r2` và dùng bucket/key riêng của CRM. |
-| `MCP_OAUTH_*` | MCP tự bật khi có khoá và client. Đặt `MCP_OAUTH_ENABLED=false` để tắt. [Thiết lập client OAuth](../mcp/README.md#https-và-oauth-nội-bộ) |
+| `MCP_OAUTH_*` | OAuth tự bật khi có khoá và client. Đặt `MCP_OAUTH_ENABLED=false` để tắt OAuth. [Thiết lập client OAuth](../mcp/README.md#https-và-oauth-nội-bộ) |
+| `MCP_PAT_ENABLED` | Token MCP bật mặc định. Để tắt hoàn toàn HTTP MCP, đặt biến này và `MCP_OAUTH_ENABLED` thành `false`. [Thiết lập token MCP](../mcp/README.md#token-mcp-cho-codex-và-workflow) |
 | `ZALO_LABEL_SYNC_ENABLED`, `ZALO_PRESENCE_SYNC_ENABLED`, `ZALO_FRIEND_SYNC_ENABLED` | Mặc định bật. Đặt từng biến thành `false` để tắt tác vụ đồng bộ nền tương ứng. |
 
 ### Mỗi lần merge hoặc push vào crm
@@ -104,6 +105,8 @@ Chạy `bash scripts/test-authorization.sh` từ thư mục `crm/` sau khi cài 
 3. Kiểm tra `ACCESS_TOKEN_TTL=15m` và luồng đăng nhập lại. Access token cũ thiếu mã phiên sẽ bị từ chối. Thử logout một thiết bị, khóa nhân viên và thu hồi ACL nick trong khi thiết bị khác đang kết nối.
 4. Nghiệm thu AI và chatbot bằng tài khoản chỉ có quyền sử dụng, tài khoản quản trị và người duyệt hành động. Nếu dùng endpoint AI tùy chỉnh, cấu hình danh sách HTTPS origin được phép qua `AI_CUSTOM_PROVIDER_ORIGINS` và khóa riêng của tổ chức cho endpoint đó. Kiểm MCP qua cả HTTP và stdio, kể cả lần gọi sau khi mất quyền.
 5. Chuyển từng tích hợp sang khóa Public API mới, giới hạn thao tác và người đại diện theo nghiệp vụ. Chạy migration trên bản sao dữ liệu trước khi cấp khóa. Kiểm tích hợp bằng dữ liệu thử của hai tổ chức và thử thu hồi khóa.
+6. Với quản lý MCP theo workspace, áp migration trước rồi đưa toàn bộ backend và worker lên bản hiểu trạng thái tạm dừng/thu hồi. Kiểm một luồng cấp OAuth, gọi tool, tra nhật ký, thu hồi và từ chối lần gọi kế. Kiểm Redis ngắt thì tool tạm không khả dụng và trang quản lý vẫn dùng được nếu PostgreSQL còn hoạt động. Khi buộc quay về bản chưa kiểm quyết định thu hồi của workspace, dừng các luồng MCP bị ảnh hưởng trước khi hạ bản. [Hướng dẫn Cài đặt MCP](../mcp/README.md#cài-đặt-mcp-theo-workspace).
+7. Trên staging, cấp một token chỉ đọc, kiểm tool ghi bị từ chối và thu hồi. Mở yêu cầu xác nhận trong CRM, đăng nhập lại nếu phiên chưa có cookie xác nhận và kiểm SDK chỉ nhận một thao tác. Triển khai đủ backend và worker trước khi mở quyền cấp token để cả tác vụ nhắc lịch cùng hiểu chính sách mới. [Hướng dẫn token và xác nhận](../mcp/README.md#token-mcp-cho-codex-và-workflow).
 
 Dừng rollout khi phát hiện dữ liệu vượt phạm vi, thao tác thiếu audit, lỗi phiên tăng bất thường hoặc workflow đã cấp quyền ngừng hoạt động. Tạm dừng tích hợp hoặc hành động tự động bị ảnh hưởng trong khi xử lý.
 
