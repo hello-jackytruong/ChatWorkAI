@@ -260,9 +260,15 @@ function handleClick(): void {
 </script>
 
 <template>
-  <RouterLink v-if="showBadge && labelData && message.metadata?.chatbot?.runId" class="source-badge source-badge--bot_ai"
-    :to="{path:'/assistants/history',query:{runId:message.metadata.chatbot.runId}}" title="Xem lượt AI">
-    {{ labelData.icon }} {{ labelData.label }}
+  <RouterLink
+    v-if="showBadge && labelData && message.metadata?.chatbot?.runId"
+    class="source-badge source-badge--bot_ai source-badge--link"
+    :to="{ path: '/assistants/history', query: { runId: message.metadata.chatbot.runId } }"
+    title="Xem chi tiết lượt phản hồi AI"
+  >
+    <span class="source-badge-icon" aria-hidden="true">{{ labelData.icon }}</span>
+    <span class="source-badge-label">{{ labelData.label }}</span>
+    <span class="source-badge-arrow" aria-hidden="true">↗</span>
   </RouterLink>
   <div
     v-else-if="showBadge && labelData"
@@ -272,7 +278,7 @@ function handleClick(): void {
     :style="{ cursor: labelData.clickable ? 'pointer' : 'help' }"
     @click="handleClick"
   >
-    <span class="source-badge-icon">{{ labelData.icon }}</span>
+    <span class="source-badge-icon" aria-hidden="true">{{ labelData.icon }}</span>
     <span class="source-badge-label">{{ labelData.label }}</span>
     <!-- Icon sync trailing cho Sale gõ trên Zalo Real (Anh chốt 2026-06-02) -->
     <span
@@ -286,33 +292,60 @@ function handleClick(): void {
 <style scoped>
 .source-badge {
   display: inline-flex;
-  align-items: flex-start;
-  gap: 3px;
-  font-size: 10px;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
   font-weight: 600;
-  border-radius: 6px;
-  padding: 1px 6px;
-  margin-bottom: 4px;
+  border-radius: 7px;
+  padding: 2px 7px;
+  margin-bottom: 5px;
   border: 1px solid transparent;
-  line-height: 1.4;
+  line-height: 1.35;
+  text-decoration: none;
   user-select: none;
-  /* 2026-06-15 (anh báo): badge tên luồng bị CẮT NGẮN "...". Bỏ nowrap+ellipsis →
-     cho XUỐNG DÒNG hiện ĐỦ tên luồng. max-width theo bong bóng (100%), không cắt. */
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.source-badge--link {
+  cursor: pointer;
+  text-decoration: none !important;
+}
+
+.source-badge--link:hover {
+  background: #dbeafe;
+  border-color: rgba(37, 99, 235, 0.55);
+}
+
+.source-badge--link:focus-visible {
+  outline: 2px solid var(--brand, #1786be);
+  outline-offset: 1px;
 }
 
 .source-badge-icon {
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.2;
   flex-shrink: 0;
 }
 
 .source-badge-label {
   font-weight: 600;
   min-width: 0;
+}
+
+.source-badge-arrow {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.7;
+  flex-shrink: 0;
+  margin-left: 1px;
+}
+
+.source-badge--link:hover .source-badge-arrow {
+  opacity: 1;
 }
 
 /* Icon sync trailing — Sale gõ trên Zalo Real (Anh chốt 2026-06-02) */
@@ -359,7 +392,15 @@ function handleClick(): void {
   background: rgba(224, 242, 254, 0.8);
   border-color: rgba(56, 189, 248, 0.45);
 }
-:global([data-theme="dark"]) .source-badge--bot_ai { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+:global([data-theme="dark"]) .source-badge--bot_ai {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.42);
+}
+:global([data-theme="dark"]) .source-badge--link:hover {
+  background: rgba(59, 130, 246, 0.3);
+  border-color: rgba(96, 165, 250, 0.65);
+}
 :global([data-theme="dark"]) .source-badge--bot_system { background: var(--surface-3); color: var(--ink-3); border-color: var(--line); }
 :global([data-theme="dark"]) .source-badge--bridge { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
 </style>

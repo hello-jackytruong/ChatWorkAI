@@ -216,10 +216,15 @@ watch(() => props.config, (value) => {
   flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 9px; border: none; border-radius: 9px; font-weight: 600; font-size: 13.5px; cursor: pointer;
 }
-.aic-apply { background: #f04438; color: #fff; }
-.aic-apply:hover:not(:disabled) { background: #d92d20; }
-.aic-clear { background: #fff; border: 1px solid #FECACA; color: #B91C1C; }
-.aic-clear:hover:not(:disabled) { background: #FEF2F2; }
+.aic-apply { background: var(--brand, #1786be); color: #fff; }
+.aic-apply:hover:not(:disabled) { background: var(--brand-600, #0f6fa0); }
+.aic-clear {
+  background: var(--surface, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--error, #f04438) 38%, transparent);
+  color: var(--error, #b91c1c);
+}
+.aic-clear:hover:not(:disabled) { background: var(--error-soft, #fdeceb); }
+:global([data-theme="dark"]) .aic-clear { color: #fca5a5; }
 .aic-apply:disabled, .aic-clear:disabled { opacity: .4; cursor: not-allowed; }
 .aic-spin { animation: aic-spin .8s linear infinite; }
 @keyframes aic-spin { to { transform: rotate(360deg); } }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { Bot as BotIcon, FileText, History, Pencil, Play, Plus, Search, Settings2 } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
@@ -14,16 +14,24 @@ import {
   type Peer,
   type Run,
 } from '@/api/chatbot';
+import { useOptionalRouter } from '@/composables/use-optional-router';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 import AssistanceQueue from '@/components/chatbot/AssistanceQueue.vue';
 import BotWizard from '@/components/chatbot/BotWizard.vue';
 import RunEvidence from '@/components/chatbot/RunEvidence.vue';
-const props = defineProps<{ botId?: string; assistantId?: string }>();
+
+const props = defineProps<{ id?: string; botId?: string; assistantId?: string }>();
+const { route, push, replace, replaceQuery, pickQuery } = useOptionalRouter();
+const botQuery = (extra?: Record<string, string | undefined>) =>
+  pickQuery(['assistantId', 'mode', 'step', 'returnRunId'], extra);
+
 const bots = ref<Bot[]>([]),
   accounts = ref<Account[]>([]),
   assistants = ref<Assistant[]>([]),
   active = ref(''),
   editing = ref(false),
+  loaded = ref(false),
+  statusFilter = ref<'all' | 'on' | 'off'>('all'),
   runtime = ref(false),
   liveSend = ref(false);
 const chats = ref<(Peer & { group: boolean; name: string; count: number })[]>([]),
@@ -51,10 +59,26 @@ const scopedBots = computed(() =>
 );
 const filteredBots = computed(() => {
   const query = normalize(search.value.trim());
-  return scopedBots.value.filter((b) =>
-    normalize([b.name, ...channelsOf(b).map((a) => a.name)].join(' ')).includes(query),
-  );
+  return scopedBots.value.filter((b) => {
+    if (statusFilter.value === 'on' && !b.enabled) return false;
+    if (statusFilter.value === 'off' && b.enabled) return false;
+    if (!query) return true;
+    return normalize([b.name, ...channelsOf(b).map((a) => a.name)].join(' ')).includes(query);
+  });
 });
+
+const routeTargetId = computed(() => {
+  const param = route?.params.id;
+  if (typeof param === 'string' && param) return param;
+  return props.id || props.botId || '';
+});
+const wizardStep = computed<1 | 2>(() => {
+  const s = route?.query.step;
+  if (s === '1') return 1;
+  if (s === '2') return 2;
+  return selected.value ? 2 : 1;
+});
+
 const selectedAssistant = computed(() => assistants.value.find((a) => a.id === selected.value?.assistantId));
 const audienceNames = {
   all: 'Mọi cuộc chat trên kênh',
@@ -77,25 +101,53 @@ async function focusPanel(target = '.bot-overview-title') {
 function openEditor() {
   error.value = notice.value = '';
   editing.value = true;
+  if (active.value) {
+    replaceQuery({ mode: 'edit', step: String(wizardStep.value), botId: undefined }, ['assistantId', 'mode', 'step', 'returnRunId']);
+  }
   void focusPanel('.bot-editor-heading h2');
+}
+function onWizardStep(nextStep: 1 | 2) {
+  if (!editing.value) return;
+  replaceQuery({ mode: active.value ? 'edit' : undefined, step: String(nextStep) }, ['assistantId', 'mode', 'step', 'returnRunId']);
 }
 function create() {
   previousBot = active.value;
   choose('');
-  openEditor();
+  editing.value = true;
+  push('/assistants/bots/new', botQuery({ botId: undefined, mode: undefined, step: '1' }));
+  void focusPanel('.bot-editor-heading h2');
 }
 function cancelEdit() {
-  if (!active.value && previousBot) choose(previousBot);
+  if (!active.value && previousBot) {
+    choose(previousBot);
+    previousBot = '';
+    editing.value = false;
+    push('/assistants/bots/' + encodeURIComponent(active.value), botQuery({ mode: undefined, step: undefined, botId: undefined }));
+    void focusPanel('.bot-overview-title');
+    return;
+  }
   previousBot = '';
   editing.value = false;
+  if (!active.value) {
+    push('/assistants/bots', botQuery({ mode: undefined, step: undefined, botId: undefined }));
+  } else {
+    replaceQuery({ mode: undefined, step: undefined, botId: undefined }, ['assistantId', 'mode', 'step', 'returnRunId']);
+  }
   void focusPanel(selected.value ? '.bot-overview-title' : '.bot-overview-empty');
 }
 function selectBot(id: string) {
   choose(id);
+  push('/assistants/bots/' + encodeURIComponent(id), botQuery({ botId: undefined, mode: undefined, step: undefined }));
   void focusPanel();
+}
+function backToList() {
+  choose('');
+  previousBot = '';
+  push('/assistants/bots', botQuery({ botId: undefined, mode: undefined, step: undefined }));
 }
 function toggleTry() {
   showTry.value = !showTry.value;
+  replaceQuery({ mode: showTry.value ? 'test' : undefined }, ['assistantId', 'mode', 'step', 'returnRunId']);
   if (showTry.value) void focusPanel('#bot-simulation');
 }
 const url = (id: string) => chatbot + '/bots/' + pathId(id);
@@ -127,10 +179,35 @@ function choose(id: string) {
     text: '',
   };
 }
+function syncFromRoute() {
+  if (!loaded.value) return;
+  const target = routeTargetId.value;
+  if (!target) {
+    if (active.value || editing.value) choose('');
+    return;
+  }
+  if (target === 'new') {
+    if (!editing.value || active.value) {
+      choose('');
+      editing.value = true;
+    }
+    return;
+  }
+  const found = bots.value.find((b) => b.id === target);
+  if (found) {
+    if (active.value !== found.id) choose(found.id);
+    const mode = route?.query.mode;
+    editing.value = mode === 'edit';
+    showTry.value = mode === 'test';
+  }
+}
+watch([routeTargetId, () => route?.query.mode], syncFromRoute);
+
 onMounted(() =>
   run(async () => {
     await load();
-    choose(scopedBots.value.find((b) => b.id === props.botId)?.id ?? scopedBots.value[0]?.id ?? '');
+    loaded.value = true;
+    syncFromRoute();
   }),
 );
 async function saved(bot: Bot) {
@@ -138,6 +215,7 @@ async function saved(bot: Bot) {
     await load();
     previousBot = '';
     choose(bot.id);
+    replace('/assistants/bots/' + encodeURIComponent(bot.id), botQuery({ botId: undefined, mode: undefined, step: undefined }));
     notice.value = 'Đã lưu cấu hình bot.';
     await focusPanel();
   });
@@ -151,7 +229,12 @@ function lifecycle(action: 'enable' | 'disable' | 'archive') {
     if (action === 'archive') await api.delete(url(b.id), { data: body });
     else await api.post(url(b.id) + '/' + action, body);
     await load();
-    choose(action === 'archive' ? (scopedBots.value[0]?.id ?? '') : b.id);
+    if (action === 'archive') {
+      choose('');
+      replace('/assistants/bots', botQuery({ botId: undefined, mode: undefined, step: undefined }));
+    } else {
+      choose(b.id);
+    }
     notice.value =
       action === 'archive' ? 'Đã lưu trữ bot.' : action === 'enable' ? 'Đã bật bot.' : 'Đã tắt bot.';
   });
@@ -220,243 +303,302 @@ function sync(id: string) {
 }
 </script>
 <template>
-  <div class="cb-layout bot-console" :class="{ 'is-editing': editing }">
-    <aside class="cb-card bot-directory cb-stack">
-      <div class="bot-list-heading">
+  <!-- Directory Grid View -->
+  <div v-if="!selected && !editing" class="cb-directory-shell">
+    <header class="cb-page-toolbar">
+      <div class="cb-page-toolbar-title">
         <h2>Bot trực</h2>
+        <span class="cb-badge">{{ filteredBots.length }} bot</span>
+      </div>
+      <div class="cb-page-toolbar-actions">
         <button type="button" class="primary bot-icon-button" :disabled="busy" @click="create">
           <Plus :size="16" aria-hidden="true" /> Tạo bot
         </button>
       </div>
-      <div v-if="scopedBots.length" class="bot-search">
+    </header>
+
+    <div class="cb-toolbar-filters">
+      <div class="bot-search cb-toolbar-search">
         <Search :size="16" aria-hidden="true" />
-        <input v-model="search" type="search" placeholder="Tên bot hoặc nick Zalo" aria-label="Tìm bot" />
+        <input v-model="search" type="search" placeholder="Tên bot hoặc nick Zalo..." aria-label="Tìm bot" />
       </div>
-      <div v-if="filteredBots.length" class="bot-directory-list" aria-label="Danh sách bot">
+      <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái bot">
         <button
-          v-for="b in filteredBots"
-          :key="b.id"
+          v-for="[key, label] in [
+            ['all', 'Tất cả'],
+            ['on', 'Đang bật'],
+            ['off', 'Đang tắt'],
+          ]"
+          :key="key"
           type="button"
-          class="bot-directory-row"
-          :disabled="busy"
-          :aria-current="active === b.id ? 'true' : undefined"
-          @click="selectBot(b.id)"
+          class="cb-filter-pill"
+          :class="{ 'is-active': statusFilter === key }"
+          @click="statusFilter = key as typeof statusFilter"
         >
-          <span class="bot-directory-avatar"><BotIcon :size="17" aria-hidden="true" /></span>
-          <span class="bot-directory-description">
-            <strong>{{ b.name }}</strong>
-            <small>{{
-              channelsOf(b)
-                .map((a) => a.name)
-                .join(' · ') || modes[b.mode]
-            }}</small>
-          </span>
-          <span class="bot-state" :class="{ 'is-on': b.enabled }">{{ b.enabled ? 'Bật' : 'Tắt' }}</span>
+          {{ label }}
         </button>
       </div>
-      <p v-else-if="!busy" class="cb-muted">
-        {{ scopedBots.length ? 'Không tìm thấy bot phù hợp.' : 'Chưa có bot trong danh sách.' }}
-      </p>
-      <details class="bot-directory-quota" @toggle="loadQuota">
-        <summary>Hạn mức AI của tổ chức</summary>
-        <form v-if="quota" class="cb-fields" @submit.prevent="saveQuota">
-          <p class="cb-muted">
-            Bot đã dùng {{ quota.botUsed }} / {{ quota.botDaily }} lượt. Cả tổ chức đã dùng
-            {{ quota.usedToday }} / {{ quota.maxDaily }} lượt.
-          </p>
-          <label
-            >Hạn mức bot mỗi ngày
+    </div>
+
+    <details class="cb-disclosure" @toggle="loadQuota">
+      <summary>Hạn mức AI của tổ chức</summary>
+      <form v-if="quota" class="cb-fields" @submit.prevent="saveQuota">
+        <p class="cb-muted">
+          Bot đã dùng {{ quota.botUsed }} / {{ quota.botDaily }} lượt. Cả tổ chức đã dùng
+          {{ quota.usedToday }} / {{ quota.maxDaily }} lượt.
+        </p>
+        <div class="cb-grid">
+          <label>
+            Hạn mức bot mỗi ngày
             <input type="number" v-model.number="botDaily" required min="0" :max="quota.maxDaily" />
           </label>
-          <div><button :disabled="busy">Lưu hạn mức</button></div>
-        </form>
-      </details>
-    </aside>
-    <div ref="panel" class="bot-console-panel cb-stack">
-      <OperationStatus :busy :error :notice />
-      <BotWizard
-        v-if="editing"
-        :key="active || 'new'"
-        :bot="selected"
-        :accounts
-        :assistants
-        @saved="saved"
-        @cancel="cancelEdit"
-      />
-      <template v-else-if="selected">
-        <section class="cb-card bot-overview">
-          <header class="bot-overview-head">
-            <div class="bot-overview-identity">
-              <span class="bot-heading-icon"><BotIcon :size="22" aria-hidden="true" /></span>
-              <div>
-                <h2 class="bot-overview-title" tabindex="-1">{{ selected.name }}</h2>
-                <p>{{ selectedAssistant?.name || 'Trợ lý chưa khả dụng' }}</p>
-              </div>
-            </div>
-            <span class="bot-state" :class="{ 'is-on': selected.enabled }">{{
-              selected.enabled ? 'Đang bật' : 'Đang tắt'
-            }}</span>
-          </header>
-          <div class="bot-overview-actions">
-            <button type="button" class="primary bot-icon-button" :disabled="busy" @click="openEditor()">
-              <Pencil :size="16" aria-hidden="true" /> Sửa bot
-            </button>
-            <button
-              type="button"
-              class="bot-icon-button"
-              :disabled="busy"
-              :aria-expanded="showTry"
-              @click="toggleTry"
-            >
-              <Play :size="16" aria-hidden="true" /> Thử bot
-            </button>
-            <RouterLink class="cb-btn bot-icon-button" :to="history(selected)"
-              ><History :size="16" aria-hidden="true" /> Lịch sử</RouterLink
-            >
-            <button
-              type="button"
-              class="bot-lifecycle-button"
-              :disabled="busy"
-              @click="lifecycle(selected.enabled ? 'disable' : 'enable')"
-            >
-              {{ selected.enabled ? 'Tắt bot' : 'Bật bot' }}
-            </button>
+        </div>
+        <div><button class="primary" :disabled="busy">Lưu hạn mức</button></div>
+      </form>
+    </details>
+
+    <OperationStatus :busy :error :notice />
+
+    <div v-if="filteredBots.length" class="cb-list cb-entity-grid" aria-label="Danh sách bot">
+      <button
+        v-for="b in filteredBots"
+        :key="b.id"
+        type="button"
+        class="cb-entity-card"
+        :disabled="busy"
+        @click="selectBot(b.id)"
+      >
+        <div class="cb-entity-top">
+          <div class="cb-entity-identity">
+            <span class="cb-entity-icon"><BotIcon :size="19" aria-hidden="true" /></span>
+            <span class="cb-entity-title">
+              <strong>{{ b.name }}</strong>
+              <span class="cb-entity-sub">
+                {{
+                  channelsOf(b)
+                    .map((a) => a.name)
+                    .join(' · ') || 'Chưa gắn tài khoản Zalo'
+                }}
+              </span>
+            </span>
           </div>
-          <div v-if="!runtime || !liveSend" class="bot-runtime-notice">
-            {{ !runtime ? 'Máy chủ đang tắt xử lý tin mới.' : 'Máy chủ đang tắt gửi Zalo.' }}
+          <span class="bot-state" :class="{ 'is-on': b.enabled }">{{ b.enabled ? 'Đang bật' : 'Đang tắt' }}</span>
+        </div>
+        <div class="cb-entity-meta">
+          <span>{{ modes[b.mode] }}</span>
+          <span>{{ assistants.find((a) => a.id === b.assistantId)?.name || 'Trợ lý' }} →</span>
+        </div>
+      </button>
+    </div>
+
+    <div v-else-if="!busy" class="cb-empty-state">
+      <span class="bot-heading-icon"><BotIcon :size="22" aria-hidden="true" /></span>
+      <p class="cb-muted">
+        {{ scopedBots.length ? 'Không tìm thấy bot phù hợp.' : 'Chưa có bot trực. Tạo bot để gắn trợ lý với nick Zalo.' }}
+      </p>
+      <button v-if="!scopedBots.length" type="button" class="primary bot-icon-button" @click="create">
+        <Plus :size="16" aria-hidden="true" /> Tạo bot
+      </button>
+    </div>
+  </div>
+
+  <!-- Detail / Wizard View -->
+  <div v-else ref="panel" class="cb-detail-shell">
+    <header v-if="!editing" class="cb-detail-bar">
+      <div class="cb-detail-bar-left">
+        <button type="button" class="cb-btn-sm" @click="backToList">← Danh sách bot</button>
+        <h2>{{ selected?.name }}</h2>
+        <span v-if="selected" class="bot-state" :class="{ 'is-on': selected.enabled }">
+          {{ selected.enabled ? 'Đang bật' : 'Đang tắt' }}
+        </span>
+      </div>
+    </header>
+
+    <OperationStatus :busy :error :notice />
+
+    <BotWizard
+      v-if="editing"
+      :key="active || 'new'"
+      :bot="selected"
+      :accounts
+      :assistants
+      :initial-step="wizardStep"
+      @step-change="onWizardStep"
+      @saved="saved"
+      @cancel="cancelEdit"
+    />
+
+    <template v-else-if="selected">
+      <section class="cb-card bot-overview">
+        <header class="bot-overview-head">
+          <div class="bot-overview-identity">
+            <span class="bot-heading-icon"><BotIcon :size="22" aria-hidden="true" /></span>
+            <div>
+              <h2 class="bot-overview-title" tabindex="-1">{{ selected.name }}</h2>
+              <p>{{ selectedAssistant?.name || 'Trợ lý chưa khả dụng' }}</p>
+            </div>
           </div>
-          <dl class="bot-overview-details">
-            <div>
-              <dt>Tài khoản Zalo</dt>
-              <dd v-if="!bound.length">Chưa có tài khoản khả dụng</dd>
-              <dd v-for="a in bound" :key="a.id">
-                {{ a.name }}
-                <small>{{
-                  a.status === 'connected'
-                    ? 'Đã kết nối'
-                    : a.status === 'disconnected'
-                      ? 'Mất kết nối'
-                      : 'Chờ xác minh'
-                }}</small>
-              </dd>
-            </div>
-            <div>
-              <dt>Chế độ Inbox</dt>
-              <dd>{{ modes[selected.mode] }}</dd>
-            </div>
-            <div>
-              <dt>Bot trả lời ai</dt>
-              <dd>{{ audienceOf(selected) }}</dd>
-              <dd v-if="selected.config.audience !== 'all'" class="bot-overview-note">
-                {{ selected.config.audience === 'chon' ? selected.config.people.length + ' người · ' : ''
-                }}{{ selected.config.groups.length }} nhóm được chọn
-              </dd>
-            </div>
-          </dl>
-          <section class="bot-document-summary" aria-label="Trợ lý phụ trách">
-            <span class="bot-heading-icon"><FileText :size="18" aria-hidden="true" /></span>
-            <div>
-              <h3>Trợ lý phụ trách</h3>
-              <p class="cb-muted">Quản lý tài liệu, quyền và công cụ của {{ selectedAssistant?.name || 'trợ lý' }}.</p>
-            </div>
-            <RouterLink
-              class="bot-inline-link"
-              :to="{ path: '/assistants/profiles', query: { assistantId: selected.assistantId } }"
-            >Mở cấu hình trợ lý</RouterLink>
-          </section>
+          <span class="bot-state" :class="{ 'is-on': selected.enabled }">
+            {{ selected.enabled ? 'Đang bật' : 'Đang tắt' }}
+          </span>
+        </header>
+        <div class="bot-overview-actions">
+          <button type="button" class="primary bot-icon-button" :disabled="busy" @click="openEditor()">
+            <Pencil :size="16" aria-hidden="true" /> Sửa bot
+          </button>
+          <button
+            type="button"
+            class="bot-icon-button"
+            :disabled="busy"
+            :aria-expanded="showTry"
+            @click="toggleTry"
+          >
+            <Play :size="16" aria-hidden="true" /> Thử bot
+          </button>
+          <RouterLink class="cb-btn bot-icon-button" :to="history(selected)">
+            <History :size="16" aria-hidden="true" /> Lịch sử
+          </RouterLink>
+          <button
+            type="button"
+            class="bot-lifecycle-button"
+            :disabled="busy"
+            @click="lifecycle(selected.enabled ? 'disable' : 'enable')"
+          >
+            {{ selected.enabled ? 'Tắt bot' : 'Bật bot' }}
+          </button>
+        </div>
+        <div v-if="!runtime || !liveSend" class="bot-runtime-notice">
+          {{ !runtime ? 'Máy chủ đang tắt xử lý tin mới.' : 'Máy chủ đang tắt gửi Zalo.' }}
+        </div>
+        <dl class="bot-overview-details">
+          <div>
+            <dt>Tài khoản Zalo</dt>
+            <dd v-if="!bound.length">Chưa có tài khoản khả dụng</dd>
+            <dd v-for="a in bound" :key="a.id">
+              {{ a.name }}
+              <small>{{
+                a.status === 'connected'
+                  ? 'Đã kết nối'
+                  : a.status === 'disconnected'
+                    ? 'Mất kết nối'
+                    : 'Chờ xác minh'
+              }}</small>
+            </dd>
+          </div>
+          <div>
+            <dt>Chế độ Inbox</dt>
+            <dd>{{ modes[selected.mode] }}</dd>
+          </div>
+          <div>
+            <dt>Bot trả lời ai</dt>
+            <dd>{{ audienceOf(selected) }}</dd>
+            <dd v-if="selected.config.audience !== 'all'" class="bot-overview-note">
+              {{ selected.config.audience === 'chon' ? selected.config.people.length + ' người · ' : ''
+              }}{{ selected.config.groups.length }} nhóm được chọn
+            </dd>
+          </div>
+        </dl>
+        <section class="bot-document-summary" aria-label="Trợ lý phụ trách">
+          <span class="bot-heading-icon"><FileText :size="18" aria-hidden="true" /></span>
+          <div>
+            <h3>Trợ lý phụ trách</h3>
+            <p class="cb-muted">Quản lý tài liệu, quyền và công cụ của {{ selectedAssistant?.name || 'trợ lý' }}.</p>
+          </div>
+          <RouterLink
+            class="bot-inline-link"
+            :to="{ path: '/assistants/profiles/' + encodeURIComponent(selected.assistantId) }"
+          >Mở cấu hình trợ lý</RouterLink>
         </section>
-        <form
-          v-if="showTry"
-          id="bot-simulation"
-          class="cb-card cb-fields"
-          tabindex="-1"
-          @submit.prevent="simulate"
-        >
-          <h3>Thử bot</h3>
-          <p class="cb-muted">Kết quả được lưu trong lịch sử mô phỏng.</p>
-          <div class="cb-grid">
-            <label>
-              Tài khoản
-              <select required v-model="trial.accountId">
-                <option v-for="a in bound" :key="a.id" :value="a.id">{{ a.name }}</option>
-              </select>
-            </label>
-            <label>
-              ID hội thoại CRM (tùy chọn)
-              <input v-model.trim="trial.threadId" />
-            </label>
-            <label>
-              Thời điểm giả định
-              <input type="datetime-local" v-model="trial.now" />
-            </label>
-          </div>
-          <label class="cb-check">
-            <input type="checkbox" v-model="trial.group" />
-            Hội thoại nhóm
-          </label>
-          <label v-if="trial.group" class="cb-check">
-            <input type="checkbox" v-model="trial.mentioned" />
-            Nhắc đích danh bot
-          </label>
-          <label class="cb-check">
-            <input type="checkbox" v-model="trial.assumeAllowed" />
-            Giả định hội thoại nằm trong phạm vi cho phép
+      </section>
+
+      <form
+        v-if="showTry"
+        id="bot-simulation"
+        class="cb-card cb-fields"
+        tabindex="-1"
+        @submit.prevent="simulate"
+      >
+        <h3>Thử bot</h3>
+        <p class="cb-muted">Kết quả được lưu trong lịch sử mô phỏng.</p>
+        <div class="cb-grid">
+          <label>
+            Tài khoản
+            <select required v-model="trial.accountId">
+              <option v-for="a in bound" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
           </label>
           <label>
-            Tin khách
-            <textarea v-model.trim="trial.text" rows="3" required />
+            ID hội thoại CRM (tùy chọn)
+            <input v-model.trim="trial.threadId" />
           </label>
-          <div><button class="primary" :disabled="busy">Chạy mô phỏng</button></div>
-          <RunEvidence v-if="result" :run="result" />
-        </form>
+          <label>
+            Thời điểm giả định
+            <input type="datetime-local" v-model="trial.now" />
+          </label>
+        </div>
+        <label class="cb-check">
+          <input type="checkbox" v-model="trial.group" />
+          Hội thoại nhóm
+        </label>
+        <label v-if="trial.group" class="cb-check">
+          <input type="checkbox" v-model="trial.mentioned" />
+          Nhắc đích danh bot
+        </label>
+        <label class="cb-check">
+          <input type="checkbox" v-model="trial.assumeAllowed" />
+          Giả định hội thoại nằm trong phạm vi cho phép
+        </label>
+        <label>
+          Tin khách
+          <textarea v-model.trim="trial.text" rows="3" required />
+        </label>
+        <div><button class="primary" :disabled="busy">Chạy mô phỏng</button></div>
+        <RunEvidence v-if="result" :run="result" />
+      </form>
 
-        <details class="cb-card bot-operations">
-          <summary><Settings2 :size="16" aria-hidden="true" /> Vận hành bot</summary>
-          <div class="cb-stack">
-            <div class="cb-row">
-              <button type="button" :disabled="busy" @click="pending">Hội thoại chờ cho phép</button>
-              <button type="button" :disabled="busy" @click="lifecycle('archive')">Lưu trữ bot</button>
-            </div>
-            <section v-if="showPending" class="cb-stack">
-              <h3>Chờ cho phép</h3>
-              <p v-if="!chats.length" class="cb-muted">Chưa có hội thoại chờ.</p>
-              <div v-for="p in chats" :key="p.accountId + '/' + p.chatId" class="cb-row">
-                <span>
-                  {{ p.name || p.chatId }} · {{ bound.find((a) => a.id === p.accountId)?.name }} ·
-                  {{
-                    p.group
-                      ? p.count
-                        ? 'Đã gọi bot ' + p.count + ' lần'
-                        : 'Nhóm mới xuất hiện'
-                      : 'Tin riêng'
-                  }}
-                </span>
-                <button :disabled="busy || allowed(p)" @click="allow(p)">
-                  {{ allowed(p) ? 'Đã cho phép' : 'Cho phép' }}
-                </button>
-              </div>
-            </section>
-
-            <div v-for="a in bound" :key="a.id" class="cb-stack">
-              <small>{{ a.name }}</small>
-              <AssistanceQueue :account-id="a.id" />
-            </div>
-            <details>
-              <summary>Nhập tin cũ theo tài khoản</summary>
-              <div class="cb-actions">
-                <button v-for="a in bound" :key="a.id" :disabled="busy" @click="sync(a.id)">
-                  Nhập tin cũ · {{ a.name }}
-                </button>
-              </div>
-            </details>
+      <details class="cb-card bot-operations">
+        <summary><Settings2 :size="16" aria-hidden="true" /> Vận hành bot</summary>
+        <div class="cb-stack">
+          <div class="cb-row">
+            <button type="button" :disabled="busy" @click="pending">Hội thoại chờ cho phép</button>
+            <button type="button" class="cb-btn-danger" :disabled="busy" @click="lifecycle('archive')">
+              Lưu trữ bot
+            </button>
           </div>
-        </details>
-      </template>
-      <section v-else-if="!busy" class="cb-card bot-overview-empty" tabindex="-1">
-        <span class="bot-heading-icon"><BotIcon :size="22" aria-hidden="true" /></span>
-        <h2>{{ scopedBots.length ? 'Chọn bot để xem' : 'Chưa có bot trực' }}</h2>
-        <p v-if="!scopedBots.length" class="cb-muted">Tạo bot để gắn trợ lý với một nick Zalo.</p>
-      </section>
-    </div>
+          <section v-if="showPending" class="cb-stack">
+            <h3>Chờ cho phép</h3>
+            <p v-if="!chats.length" class="cb-muted">Chưa có hội thoại chờ.</p>
+            <div v-for="p in chats" :key="p.accountId + '/' + p.chatId" class="cb-row">
+              <span>
+                {{ p.name || p.chatId }} · {{ bound.find((a) => a.id === p.accountId)?.name }} ·
+                {{
+                  p.group
+                    ? p.count
+                      ? 'Đã gọi bot ' + p.count + ' lần'
+                      : 'Nhóm mới xuất hiện'
+                    : 'Tin riêng'
+                }}
+              </span>
+              <button :disabled="busy || allowed(p)" @click="allow(p)">
+                {{ allowed(p) ? 'Đã cho phép' : 'Cho phép' }}
+              </button>
+            </div>
+          </section>
+
+          <div v-for="a in bound" :key="a.id" class="cb-stack cb-subcard">
+            <small>{{ a.name }}</small>
+            <AssistanceQueue :account-id="a.id" />
+          </div>
+          <details class="cb-disclosure">
+            <summary>Nhập tin cũ theo tài khoản</summary>
+            <div class="cb-actions">
+              <button v-for="a in bound" :key="a.id" type="button" :disabled="busy" @click="sync(a.id)">
+                Nhập tin cũ · {{ a.name }}
+              </button>
+            </div>
+          </details>
+        </div>
+      </details>
+    </template>
   </div>
 </template>

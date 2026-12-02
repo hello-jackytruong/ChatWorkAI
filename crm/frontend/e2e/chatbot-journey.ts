@@ -173,13 +173,16 @@ async function main() {
     if (r.status() >= 400 && r.url().includes('/chatbot/'))
       console.error('API', r.status(), new URL(r.url()).pathname);
   });
+  const navigation = page.getByRole('navigation', { name: 'Quản lý trợ lý' });
+  const toolbar = page.locator('.cb-page-toolbar');
   await page.goto(address + '/assistants/skills');
+  await toolbar.getByRole('button', { name: '+ Thêm mới', exact: true }).click();
   await page.getByLabel('Tên kỹ năng').fill('Tư vấn lớp học');
   await page.getByLabel('Hướng dẫn thực hiện').fill('Báo học phí từ bảng giá đã duyệt.');
   await page.getByRole('button', { name: 'Lưu kỹ năng' }).click();
   await page.getByText('Đã lưu kỹ năng.').waitFor();
-  await page.getByRole('link', { name: 'Danh sách', exact: true }).click();
-  await page.getByRole('button', { name: 'Tạo trợ lý', exact: true }).click();
+  await navigation.getByRole('link', { name: 'Trợ lý', exact: true }).click();
+  await toolbar.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
   await page.getByLabel('Tên trợ lý').fill('Trợ giảng');
   await page.getByLabel('Vai trò').fill('Tư vấn học viên');
   await page.getByLabel('Chỉ dẫn', { exact: true }).fill('Trích dẫn thông tin học phí đã duyệt.');
@@ -189,14 +192,14 @@ async function main() {
   await page.getByRole('button', { name: 'Lưu và xuất bản' }).click();
   await page.getByText('Đã xuất bản trợ lý.').waitFor();
   const agent = (await request('GET', '/assistants')).items[0];
-  await page.getByRole('link', { name: 'Tài liệu', exact: true }).last().click();
-  await page.getByRole('button', { name: 'Thêm tài liệu' }).click();
+  await navigation.getByRole('link', { name: 'Tài liệu', exact: true }).click();
+  await toolbar.getByRole('button', { name: '+ Thêm tài liệu', exact: true }).click();
   await page.getByLabel('Tên tài liệu').fill('Học phí HSK3');
   await page.getByLabel('Nội dung', { exact: true }).fill(answer);
   await page.getByRole('button', { name: 'Lưu và xem trước' }).click();
   await page.getByRole('button', { name: 'Xuất bản phiên bản này' }).click();
   await page.getByText('Đã xuất bản.', { exact: true }).waitFor();
-  await page.goto(address + '/assistants/profiles?assistantId=' + agent.id);
+  await page.goto(address + '/assistants/profiles/' + agent.id);
   await page.getByRole('checkbox', { name: /Học phí HSK3/ }).check();
   await page.getByRole('button', { name: 'Lưu và xuất bản' }).click();
   await page.getByText('Đã xuất bản trợ lý.').waitFor();
@@ -204,7 +207,7 @@ async function main() {
   assert.equal(publishedAgent.documentIds.length, 1);
   assert.equal(publishedAgent.permission, 'read_docs');
   await page.getByRole('link', { name: 'Bot trực', exact: true }).click();
-  await page.getByRole('button', { name: 'Tạo bot', exact: true }).click();
+  await toolbar.getByRole('button', { name: 'Tạo bot', exact: true }).click();
   await page.getByLabel(/Nick nội bộ/).check();
   await page.getByRole('button', { name: 'Tiếp tục' }).click();
   const controls = page.locator('.cb-page');
@@ -238,6 +241,7 @@ async function main() {
   await page.getByRole('heading', { name: 'Tài liệu của trợ lý' }).waitFor();
   assert.equal(await page.getByRole('checkbox', { name: /Học phí HSK3/ }).isChecked(), true);
   await page.getByRole('link', { name: 'Bot trực', exact: true }).click();
+  await page.getByRole('button', { name: /Bot lớp thử/ }).click();
   if (process.env.CHATBOT_SCREENSHOTS) {
     const dir = process.env.CHATBOT_SCREENSHOTS;
     for (const width of [1440, 375]) {
@@ -306,6 +310,7 @@ async function main() {
   for (const width of [1440, 768, 375]) {
     await page.setViewportSize({ width, height: 800 });
     if (width === 375) {
+      await page.getByRole('button', { name: 'Hội thoại', exact: true }).click();
       await page.locator('.history-thread').first().click();
       await page.getByRole('button', { name: 'Hội thoại', exact: true }).waitFor();
     }

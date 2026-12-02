@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { Bot } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -13,15 +14,23 @@ import {
   type Skill,
   type Provider,
 } from '@/api/chatbot';
+import { useOptionalRouter } from '@/composables/use-optional-router';
 import AssistantAccessPicker, { type AssistantResourceOptions } from '@/components/chatbot/AssistantAccessPicker.vue';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
-const props = defineProps<{ assistantId?: string }>();
+
+const props = defineProps<{ id?: string; assistantId?: string }>();
+const { route, push, replace, pickQuery } = useOptionalRouter();
+const profileQuery = () => pickQuery(['returnRunId']);
+
 const assistants = ref<Assistant[]>([]),
   providers = ref<Provider[]>([]),
   skills = ref<Skill[]>([]);
 const olderSkills = ref<Skill[]>([]);
 const selected = ref<Assistant | null>(null),
   creating = ref(false),
+  loaded = ref(false),
+  listQuery = ref(''),
+  statusFilter = ref<'all' | 'published' | 'draft' | 'archived'>('all'),
   skillFilter = ref('');
 const blank = () => ({
   name: '',
@@ -108,7 +117,27 @@ async function loadPins(a: Assistant) {
 function removePin(id: string) {
   form.value.skillRevisionIds = form.value.skillRevisionIds.filter((i) => i !== id);
 }
-function edit(a?: Assistant) {
+const normalized = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+
+const filteredAssistants = computed(() => {
+  const q = normalized(listQuery.value.trim());
+  return assistants.value.filter((a) => {
+    if (statusFilter.value === 'published' && (!a.publishedRevisionId || a.archived)) return false;
+    if (statusFilter.value === 'draft' && (!!a.publishedRevisionId || a.archived)) return false;
+    if (statusFilter.value === 'archived' && !a.archived) return false;
+    if (!q) return true;
+    return normalized([a.name, a.role, a.model].filter(Boolean).join(' ')).includes(q);
+  });
+});
+
+const routeTargetId = computed(() => {
+  const param = route?.params.id;
+  if (typeof param === 'string' && param) return param;
+  return props.id || props.assistantId || '';
+});
+
+function applyForm(a?: Assistant) {
   ++skillLookup;
   olderSkills.value = [];
   selected.value = a || null;
@@ -135,6 +164,39 @@ function edit(a?: Assistant) {
     : blank();
   if (a) void loadPins(a);
 }
+
+function edit(a?: Assistant) {
+  applyForm(a);
+  if (a) push('/assistants/profiles/' + encodeURIComponent(a.id), profileQuery());
+  else push('/assistants/profiles/new', profileQuery());
+}
+
+function backToList() {
+  ++skillLookup;
+  selected.value = null;
+  creating.value = false;
+  error.value = notice.value = '';
+  push('/assistants/profiles', profileQuery());
+}
+
+function syncFromRoute() {
+  if (!loaded.value) return;
+  const target = routeTargetId.value;
+  if (!target) {
+    selected.value = null;
+    creating.value = false;
+    return;
+  }
+  if (target === 'new') {
+    if (!creating.value || selected.value) applyForm();
+    return;
+  }
+  const found = assistants.value.find((item) => item.id === target);
+  if (found && (selected.value?.id !== found.id || !creating.value)) applyForm(found);
+}
+
+watch(routeTargetId, syncFromRoute);
+
 function chooseModel() {
   form.value.reasoning = '';
   form.value.toolAllowlist = [];
@@ -154,8 +216,8 @@ async function load() {
 onMounted(() =>
   run(async () => {
     await load();
-    const a = assistants.value.find((a) => a.id === props.assistantId);
-    if (a) edit(a);
+    loaded.value = true;
+    syncFromRoute();
   }),
 );
 function save(publish = false) {
@@ -172,15 +234,17 @@ function save(publish = false) {
           expectedRevision: old.revision,
         })
       : await api.post(chatbot + '/assistants', payload);
-    const saved: Assistant = result.data;
-    edit(saved);
+    let saved: Assistant = result.data;
+    applyForm(saved);
     if (publish) {
       const res = await api.post(chatbot + '/assistants/' + pathId(saved.id) + '/publish', {
         expectedRevision: saved.revision,
       });
-      edit(res.data);
+      saved = res.data;
+      applyForm(saved);
     }
     await load();
+    if (!old) replace('/assistants/profiles/' + encodeURIComponent(saved.id), profileQuery());
     notice.value = publish ? 'Đã xuất bản trợ lý.' : 'Đã lưu bản nháp.';
   });
 }
@@ -192,42 +256,117 @@ function archive() {
     await load();
     selected.value = null;
     creating.value = false;
+    replace('/assistants/profiles', profileQuery());
     notice.value = 'Đã lưu trữ.';
   });
 }
 </script>
 <template>
-  <div class="cb-layout">
-    <section class="cb-card">
-      <div class="cb-title">
+  <!-- Directory Grid View -->
+  <div v-if="!creating" class="cb-directory-shell">
+    <header class="cb-page-toolbar">
+      <div class="cb-page-toolbar-title">
         <h2>Trợ lý của tổ chức</h2>
-        <button @click="edit()">Tạo trợ lý</button>
+        <span class="cb-badge">{{ filteredAssistants.length }} trợ lý</span>
       </div>
-      <div class="cb-list">
+      <div class="cb-page-toolbar-actions">
+        <button type="button" class="primary" @click="edit()">+ Tạo trợ lý</button>
+      </div>
+    </header>
+
+    <div class="cb-toolbar-filters">
+      <input
+        v-model="listQuery"
+        class="cb-toolbar-search"
+        type="search"
+        aria-label="Tìm trợ lý"
+        placeholder="Tìm theo tên, vai trò hoặc mô hình..."
+      />
+      <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái trợ lý">
         <button
-          v-for="a in assistants"
-          :key="a.id"
-          :class="{ selected: a.id === selected?.id }"
-          :data-test="'edit-' + a.id"
-          @click="edit(a)"
+          v-for="[key, label] in [
+            ['all', 'Tất cả'],
+            ['published', 'Đã xuất bản'],
+            ['draft', 'Bản nháp'],
+            ['archived', 'Đã lưu trữ'],
+          ]"
+          :key="key"
+          type="button"
+          class="cb-filter-pill"
+          :class="{ 'is-active': statusFilter === key }"
+          @click="statusFilter = key as typeof statusFilter"
         >
-          <strong>{{ a.name }}</strong>
-          <small>
-            {{ a.model }} · v{{ a.revision }} ·
-            {{ a.archived ? 'Đã lưu trữ' : a.publishedRevisionId ? 'Đã xuất bản' : 'Bản nháp' }}
-          </small>
+          {{ label }}
         </button>
       </div>
-      <p v-if="!assistants.length && !busy" class="cb-muted">Chưa có trợ lý.</p>
-    </section>
-    <section class="cb-card">
-      <OperationStatus :busy :error :notice />
-      <template v-if="creating">
-        <div class="cb-title">
-          <h2>{{ selected?.name || 'Tạo trợ lý' }}</h2>
-          <small v-if="selected">Phiên bản {{ selected.revision }}</small>
+    </div>
+
+    <OperationStatus :busy :error :notice />
+
+    <div v-if="filteredAssistants.length" class="cb-list cb-entity-grid">
+      <button
+        v-for="a in filteredAssistants"
+        :key="a.id"
+        type="button"
+        class="cb-entity-card"
+        :data-test="'edit-' + a.id"
+        @click="edit(a)"
+      >
+        <div class="cb-entity-top">
+          <div class="cb-entity-identity">
+            <span class="cb-entity-icon">
+              <Bot :size="19" aria-hidden="true" />
+            </span>
+            <span class="cb-entity-title">
+              <strong>{{ a.name }}</strong>
+              <span class="cb-entity-sub">{{ a.role || 'Chưa đặt mô tả vai trò' }}</span>
+            </span>
+          </div>
+          <span
+            class="cb-badge"
+            :class="a.archived ? 'cb-badge--off' : a.publishedRevisionId ? 'cb-badge--ok' : 'cb-badge--warn'"
+          >
+            {{ a.archived ? 'Đã lưu trữ' : a.publishedRevisionId ? 'Đã xuất bản' : 'Bản nháp' }}
+          </span>
         </div>
-        <form class="cb-fields" @submit.prevent="save()">
+        <div class="cb-entity-meta">
+          <span>{{ a.provider }} · {{ a.model }}</span>
+          <span>v{{ a.revision }} · Mở cấu hình →</span>
+        </div>
+      </button>
+    </div>
+
+    <div v-else-if="!busy" class="cb-empty-state">
+      <p class="cb-muted">
+        {{ assistants.length ? 'Không tìm thấy trợ lý phù hợp.' : 'Chưa có trợ lý nào. Hãy tạo trợ lý đầu tiên.' }}
+      </p>
+      <button v-if="!assistants.length" type="button" class="primary" @click="edit()">+ Tạo trợ lý</button>
+    </div>
+  </div>
+
+  <!-- Detail Workspace View -->
+  <div v-else class="cb-detail-shell">
+    <header class="cb-detail-bar">
+      <div class="cb-detail-bar-left">
+        <button type="button" class="cb-btn-sm" @click="backToList">← Danh sách trợ lý</button>
+        <h2>{{ selected?.name || 'Tạo trợ lý mới' }}</h2>
+        <span v-if="selected" class="cb-badge cb-badge--accent">v{{ selected.revision }}</span>
+        <span
+          v-if="selected"
+          class="cb-badge"
+          :class="selected.archived ? 'cb-badge--off' : selected.publishedRevisionId ? 'cb-badge--ok' : 'cb-badge--warn'"
+        >
+          {{ selected.archived ? 'Đã lưu trữ' : selected.publishedRevisionId ? 'Đã xuất bản' : 'Bản nháp' }}
+        </span>
+      </div>
+    </header>
+
+    <OperationStatus :busy :error :notice />
+
+    <div class="cb-detail-columns" :style="!selected ? { gridTemplateColumns: 'minmax(0, 1fr)' } : {}">
+      <form class="cb-fields" @submit.prevent="save()">
+        <section class="cb-card cb-fields">
+          <h3>Thông tin &amp; Chỉ dẫn</h3>
           <div class="cb-grid">
             <label>
               Tên trợ lý
@@ -240,12 +379,16 @@ function archive() {
           </div>
           <label>
             Vai trò
-            <input v-model.trim="form.role" />
+            <input v-model.trim="form.role" placeholder="VD: Chuyên viên tư vấn khóa học..." />
           </label>
           <label>
             Chỉ dẫn
-            <textarea v-model="form.prompt" name="prompt" rows="5" required />
+            <textarea v-model="form.prompt" name="prompt" rows="6" required />
           </label>
+        </section>
+
+        <section class="cb-card cb-fields">
+          <h3>Mô hình AI &amp; Kỹ năng</h3>
           <div class="cb-grid">
             <label>
               Nhà cung cấp
@@ -271,27 +414,32 @@ function archive() {
               </select>
             </label>
           </div>
-          <RouterLink v-if="provider && !provider.hasKey" to="/settings/crm/ai-assistant">
+          <RouterLink v-if="provider && !provider.hasKey" class="bot-inline-link" to="/settings/crm/ai-assistant">
             Cấu hình khóa nhà cung cấp AI
           </RouterLink>
           <fieldset class="cb-stack">
             <legend>Kỹ năng</legend>
             <input type="search" aria-label="Tìm kỹ năng" v-model="skillFilter" placeholder="Tìm kỹ năng" />
-            <label v-for="s in matches" :key="s.revisionId" class="cb-check">
-              <input
-                v-model="form.skillRevisionIds"
-                type="checkbox"
-                :value="s.revisionId"
-                :disabled="
-                  (!s.enabled ||
-                    olderSkills.some(
-                      (old) => old.id === s.id && form.skillRevisionIds.includes(old.revisionId),
-                    )) &&
-                  !form.skillRevisionIds.includes(s.revisionId)
-                "
-              />
-              {{ s.name }} · v{{ s.revision }} {{ s.enabled ? '' : '· Đã tắt' }}
-            </label>
+            <div class="bot-selector-list">
+              <label v-for="s in matches" :key="s.revisionId" class="bot-option-row">
+                <input
+                  v-model="form.skillRevisionIds"
+                  type="checkbox"
+                  :value="s.revisionId"
+                  :disabled="
+                    (!s.enabled ||
+                      olderSkills.some(
+                        (old) => old.id === s.id && form.skillRevisionIds.includes(old.revisionId),
+                      )) &&
+                    !form.skillRevisionIds.includes(s.revisionId)
+                  "
+                />
+                <span>
+                  <strong>{{ s.name }}</strong>
+                  <small>v{{ s.revision }}{{ s.enabled ? '' : ' · Đã tắt' }}</small>
+                </span>
+              </label>
+            </div>
             <div
               v-for="id in form.skillRevisionIds.filter((i) => !skills.some((s) => s.revisionId === i))"
               :key="id"
@@ -300,8 +448,12 @@ function archive() {
               Phiên bản đã ghim · {{ olderSkills.find((s) => s.revisionId === id)?.name || id }}
               <button type="button" @click="removePin(id)">Bỏ phiên bản cũ</button>
             </div>
-            <RouterLink to="/assistants/skills">Quản lý kỹ năng</RouterLink>
+            <RouterLink class="bot-inline-link" to="/assistants/skills">Quản lý kỹ năng</RouterLink>
           </fieldset>
+        </section>
+
+        <section class="cb-card cb-fields">
+          <h3>Quyền &amp; Nguồn tri thức</h3>
           <fieldset class="cb-stack">
             <legend>Quyền của trợ lý</legend>
             <label>
@@ -314,18 +466,20 @@ function archive() {
               Trợ lý đang dùng cấu hình cũ. Hãy kiểm tra quyền và danh sách nguồn trước khi xuất bản.
             </small>
             <small class="cb-muted">
-              {{ form.permission === 'suggest'
-                ? 'Trợ lý dùng đoạn tài liệu hệ thống tra sẵn.'
-                : form.permission === 'read_docs'
-                  ? 'Trợ lý có thể gọi các công cụ tìm và đọc tài liệu đã cấp.'
-                  : 'Công cụ ghi CRM còn phụ thuộc vào quyền của nick và hội thoại.' }}
+              {{
+                form.permission === 'suggest'
+                  ? 'Trợ lý dùng đoạn tài liệu hệ thống tra sẵn.'
+                  : form.permission === 'read_docs'
+                    ? 'Trợ lý có thể gọi các công cụ tìm và đọc tài liệu đã cấp.'
+                    : 'Công cụ ghi CRM còn phụ thuộc vào quyền của nick và hội thoại.'
+              }}
             </small>
           </fieldset>
           <fieldset v-if="model?.tools.length" class="cb-stack">
             <legend>Công cụ được phép</legend>
-            <label v-for="tool in model.tools" :key="tool" class="cb-check">
+            <label v-for="tool in model.tools" :key="tool" class="bot-option-row">
               <input v-model="form.toolAllowlist" type="checkbox" :value="tool" />
-              {{ toolLabels[tool] || tool }}
+              <span><strong>{{ toolLabels[tool] || tool }}</strong></span>
             </label>
           </fieldset>
 
@@ -339,7 +493,8 @@ function archive() {
             :supports-tools="!!model?.tools.length"
             :allows-mcp="form.permission === 'write' || form.permission === 'full'"
           />
-          <details>
+
+          <details class="cb-disclosure">
             <summary>Xem trước chỉ dẫn</summary>
             <p class="cb-body">
               {{ form.role }}
@@ -352,6 +507,7 @@ function archive() {
               {{ s.instructions }}
             </p>
           </details>
+
           <div class="cb-actions">
             <button class="primary" :disabled="busy" type="submit">Lưu nháp</button>
             <button
@@ -361,41 +517,54 @@ function archive() {
             >
               Lưu và xuất bản
             </button>
-            <button v-if="selected" type="button" :disabled="busy" @click="archive">Lưu trữ</button>
+            <button v-if="selected" type="button" class="cb-btn-danger" :disabled="busy" @click="archive">
+              Lưu trữ
+            </button>
           </div>
-        </form>
-        <div v-if="selected" class="cb-actions">
-          <button :disabled="busy" @click="showVersions">Các phiên bản</button>
+        </section>
+      </form>
+
+      <aside v-if="selected" class="cb-detail-side">
+        <section class="cb-card cb-stack">
+          <h3>Liên kết nhanh</h3>
           <RouterLink
             v-for="[tab, label] in [
-              ['documents', 'Tài liệu'],
-              ['lessons', 'Đã học'],
-              ['sessions', 'Chat riêng'],
-              ['history', 'Lịch sử'],
+              ['documents', 'Tài liệu theo trợ lý'],
+              ['lessons', 'Bài học đã học'],
+              ['sessions', 'Chat riêng với trợ lý'],
+              ['history', 'Lịch sử phản hồi AI'],
             ]"
             :key="tab"
             class="cb-btn"
+            style="justify-content: flex-start"
             :to="{ path: '/assistants/' + tab, query: { assistantId: selected.id } }"
           >
             {{ label }}
           </RouterLink>
-        </div>
-        <section v-if="revisions.length" class="cb-stack">
-          <label>
-            Xem phiên bản đã lưu
-            <select v-model="historical">
-              <option :value="null">Chọn phiên bản</option>
-              <option v-for="r in revisions" :key="r.id" :value="r">v{{ r.revision }}</option>
-            </select>
-          </label>
-          <div v-if="historical" class="cb-body">
-            <strong>{{ historical.name }} · {{ historical.model }} · {{ historical.reasoning }}</strong>
-            <p>{{ historical.prompt }}</p>
-            <p>{{ historical.skillRevisionIds.join(', ') }}</p>
-          </div>
         </section>
-      </template>
-      <p v-else class="cb-muted">Chọn một trợ lý để xem cấu hình hoặc tạo trợ lý mới.</p>
-    </section>
+
+        <section class="cb-card cb-stack">
+          <div class="cb-title">
+            <h3>Phiên bản</h3>
+            <button type="button" class="cb-btn-sm" :disabled="busy" @click="showVersions">Tải lịch sử</button>
+          </div>
+          <template v-if="revisions.length">
+            <label>
+              Xem phiên bản đã lưu
+              <select v-model="historical">
+                <option :value="null">Chọn phiên bản</option>
+                <option v-for="r in revisions" :key="r.id" :value="r">v{{ r.revision }}</option>
+              </select>
+            </label>
+            <div v-if="historical" class="cb-chunk-card">
+              <strong>{{ historical.name }} · {{ historical.model }} · {{ historical.reasoning }}</strong>
+              <p class="cb-body">{{ historical.prompt }}</p>
+              <p class="cb-muted">{{ historical.skillRevisionIds.join(', ') }}</p>
+            </div>
+          </template>
+          <p v-else class="cb-muted">Nhấn "Tải lịch sử" để đối chiếu các phiên bản trước đó.</p>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>

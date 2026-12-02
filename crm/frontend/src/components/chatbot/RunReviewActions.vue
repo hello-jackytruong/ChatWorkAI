@@ -149,7 +149,11 @@ function feedback() {
             {{ criterionNames[check.criterion] }} · {{ statusNames[check.status] }}
           </li>
         </ul>
-        <RouterLink v-if="saved.result" :to="{ path: '/assistants/history', query: { runId: saved.result.replayId } }">
+        <RouterLink
+          v-if="saved.result"
+          class="bot-inline-link"
+          :to="{ path: '/assistants/history', query: { runId: saved.result.replayId } }"
+        >
           Xem lượt chạy ca hồi quy
         </RouterLink>
       </section>

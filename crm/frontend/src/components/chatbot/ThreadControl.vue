@@ -39,7 +39,25 @@ let pendingHold: Promise<boolean> | null = null,
   loading: Promise<void> | null = null;
 const resolution = ref<'confirmed' | 'not_sent'>('confirmed'),
   proofMessage = ref(''),
-  proofNote = ref('');
+  proofNote = ref(''),
+  modeOpen = ref(false),
+  modeMenuRef = ref<HTMLElement | null>(null);
+
+const modeHints: Record<Mode, string> = {
+  human: 'Bot tạm dừng, nhân viên trực tiếp trả lời',
+  draft: 'Bot soạn nháp để nhân viên duyệt trước khi gửi',
+  auto: 'Bot tự động đọc và phản hồi khách hàng',
+};
+
+function selectMode(mode: Mode) {
+  modeOpen.value = false;
+  void change(mode);
+}
+function closeModeMenuOnOutside(e: MouseEvent) {
+  if (modeOpen.value && modeMenuRef.value && !modeMenuRef.value.contains(e.target as Node)) {
+    modeOpen.value = false;
+  }
+}
 async function reconcile() {
   const id = control.value?.deliveryId;
   if (!id || !proofNote.value.trim() || busy.value) return;
@@ -114,6 +132,7 @@ watch(
   { immediate: true },
 );
 onMounted(() => {
+  document.addEventListener('click', closeModeMenuOnOutside);
   timer = setInterval(() => {
     if (!document.hidden && !busy.value && control.value?.botId) void refresh();
   }, 8000);
@@ -121,6 +140,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   version++;
   clearInterval(timer);
+  document.removeEventListener('click', closeModeMenuOnOutside);
 });
 async function compose() {
   const v = version;
@@ -199,134 +219,542 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss') {
 <template>
   <aside
     v-if="control?.botId || control?.deliveryStatus || error"
-    class="cb-inline thread-bot"
+    class="thread-bot"
     aria-label="Điều khiển bot trong hội thoại"
   >
     <template v-if="control">
-      <div v-if="control.botId" class="cb-row">
-        <strong>{{ modes[control.mode] }}</strong>
-        <small v-if="control.enabled === false">Bot đang tắt</small>
-        <button
-          v-if="control.override !== 'human'"
-          data-test="takeover"
-          :disabled="busy"
-          @click="change('human')"
-        >
-          Tiếp quản
-        </button>
-        <button
-          v-if="control.override"
-          :disabled="busy"
-          @click="change(null)"
-          title="Trở về chế độ mặc định của tài khoản"
-        >
-          Giao lại
-        </button>
-        <details>
-          <summary>Chế độ</summary>
-          <div class="cb-row">
-            <button v-for="(label, key) in modes" :key="key" :disabled="busy" @click="change(key)">
-              {{ label }}
+      <!-- Top compact dock bar -->
+      <div class="tb-bar">
+        <div v-if="control.botId" class="tb-left">
+          <div ref="modeMenuRef" class="tb-mode-wrap">
+            <button
+              type="button"
+              class="tb-mode-trigger"
+              :class="`is-${control.mode}`"
+              :disabled="busy"
+              :aria-expanded="modeOpen"
+              aria-haspopup="menu"
+              title="Chuyển chế độ trực của trợ lý"
+              @click="modeOpen = !modeOpen"
+            >
+              <span class="tb-dot" :class="`tb-dot--${control.mode}`" aria-hidden="true"></span>
+              <span class="tb-mode-name">{{ modes[control.mode] }}</span>
+              <span class="tb-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div v-if="modeOpen" class="tb-mode-menu" role="menu" aria-label="Chọn chế độ bot">
+              <div class="tb-menu-title">Chế độ phản hồi</div>
+              <button
+                v-for="(label, key) in modes"
+                :key="key"
+                type="button"
+                role="menuitemradio"
+                class="tb-mode-option"
+                :class="{ 'is-selected': control.mode === key }"
+                :aria-checked="control.mode === key"
+                :disabled="busy"
+                @click="selectMode(key)"
+              >
+                <span class="tb-option-main">
+                  <span class="tb-dot" :class="`tb-dot--${key}`" aria-hidden="true"></span>
+                  <span class="tb-option-label">{{ label }}</span>
+                </span>
+                <span class="tb-option-hint">{{ modeHints[key] }}</span>
+              </button>
+            </div>
+          </div>
+
+          <span v-if="control.enabled === false" class="tb-status-pill tb-status-pill--off">
+            Bot đang tắt
+          </span>
+          <span
+            v-else-if="control.holdUntil && new Date(control.holdUntil) > new Date()"
+            class="tb-status-pill tb-status-pill--hold"
+          >
+            Giữ lượt · {{ dateLabel(control.holdUntil) }}
+          </span>
+          <span v-if="control.deliveryStatus" class="tb-status-pill">
+            Giao nhận · {{ stateNames[control.deliveryStatus] || control.deliveryStatus }}
+          </span>
+
+          <div class="tb-quick-actions">
+            <button
+              v-if="control.override !== 'human'"
+              type="button"
+              class="tb-btn tb-btn--ghost"
+              data-test="takeover"
+              :disabled="busy"
+              @click="change('human')"
+            >
+              Tiếp quản
+            </button>
+            <button
+              v-if="control.override"
+              type="button"
+              class="tb-btn tb-btn--ghost"
+              :disabled="busy"
+              title="Trở về chế độ mặc định của tài khoản"
+              @click="change(null)"
+            >
+              Giao lại
             </button>
           </div>
-        </details>
-        <RouterLink class="cb-btn" :to="{ path: '/assistants/history', query: { threadId: conversationId } }">
-          Xem lượt AI
-        </RouterLink>
-      </div>
-      <AssistanceQueue :key="conversationId" :conversation-id="conversationId" />
-      <small v-if="control.holdUntil && new Date(control.holdUntil) > new Date()">
-        Nhân viên giữ lượt đến {{ dateLabel(control.holdUntil) }}.
-      </small>
-      <small v-if="control.deliveryStatus">
-        Giao nhận · {{ stateNames[control.deliveryStatus] || control.deliveryStatus }}
-      </small>
-      <form
-        v-if="control.deliveryStatus === 'unknown' && control.deliveryId"
-        class="cb-fields"
-        @submit.prevent="reconcile"
-      >
-        <strong>Đối soát lượt gửi chưa rõ</strong>
-        <label>
-          Kết quả kiểm tra
-          <select v-model="resolution">
-            <option value="confirmed">Đã tìm thấy tin đã gửi</option>
-            <option value="not_sent">Đã kiểm tra và xác nhận chưa gửi</option>
-          </select>
-        </label>
-        <label v-if="resolution === 'confirmed'">
-          Tin gửi khớp trong CRM
-          <select required v-model="proofMessage">
-            <option value="">
-              {{ control.receipts?.length ? 'Chọn tin đã kiểm tra trên Zalo' : 'Chưa tìm thấy tin khớp' }}
-            </option>
-            <option v-for="receipt in control.receipts" :key="receipt.id" :value="receipt.id">
-              {{ dateLabel(receipt.sentAt) }} · {{ receipt.remote }}
-            </option>
-          </select>
-        </label>
-        <label>
-          Bằng chứng đối soát
-          <input v-model.trim="proofNote" required />
-        </label>
-        <div><button :disabled="busy">Lưu kết quả đối soát</button></div>
-      </form>
-      <details v-for="d in drafts.filter((d) => d.status === 'draft')" :key="d.id" open>
-        <summary>Nháp chờ duyệt · v{{ d.revision }}</summary>
-        <textarea
-          data-test="draft-text"
-          aria-label="Nội dung nháp cần duyệt"
-          v-model="edits[d.id]"
-          rows="2"
-          :disabled="busy"
-        />
-        <div class="cb-row">
-          <button
-            data-test="approve"
-            class="primary"
-            :disabled="busy || !edits[d.id]?.trim()"
-            @click="resolve(d, 'approve')"
-          >
-            Duyệt gửi
-          </button>
-          <button :disabled="busy" @click="resolve(d, 'dismiss')">Bỏ nháp</button>
-          <RouterLink class="cb-btn" :to="{ path: '/assistants/history', query: { runId: d.runId } }">
-            Xem nguồn
-          </RouterLink>
+        </div>
+
+        <div class="tb-right">
+          <AssistanceQueue :key="conversationId" :conversation-id="conversationId" compact />
           <RouterLink
-            class="cb-btn"
-            @click="stageChatbotText('lesson', d.id, edits[d.id] || d.text)"
-            :to="{
-              path: '/assistants/lessons',
-              query: { threadId: conversationId, runId: d.runId, draftId: d.id },
-            }"
+            v-if="control.botId"
+            class="tb-btn tb-btn--link"
+            :to="{ path: '/assistants/history', query: { threadId: conversationId } }"
           >
-            Soạn bài học
+            Xem lượt AI
           </RouterLink>
         </div>
-      </details>
+      </div>
+
+      <!-- Scrollable secondary panel for reconciliation & pending drafts -->
+      <div
+        v-if="
+          (control.deliveryStatus === 'unknown' && control.deliveryId) ||
+          drafts.some((d) => d.status === 'draft')
+        "
+        class="tb-scroll-area"
+      >
+        <form
+          v-if="control.deliveryStatus === 'unknown' && control.deliveryId"
+          class="tb-card tb-reconcile"
+          @submit.prevent="reconcile"
+        >
+          <div class="tb-card-head">
+            <strong>Đối soát lượt gửi chưa rõ</strong>
+          </div>
+          <div class="tb-reconcile-grid">
+            <label class="tb-field">
+              <span>Kết quả kiểm tra</span>
+              <select v-model="resolution">
+                <option value="confirmed">Đã tìm thấy tin đã gửi</option>
+                <option value="not_sent">Đã kiểm tra và xác nhận chưa gửi</option>
+              </select>
+            </label>
+            <label v-if="resolution === 'confirmed'" class="tb-field">
+              <span>Tin gửi khớp trong CRM</span>
+              <select required v-model="proofMessage">
+                <option value="">
+                  {{ control.receipts?.length ? 'Chọn tin đã kiểm tra trên Zalo' : 'Chưa tìm thấy tin khớp' }}
+                </option>
+                <option v-for="receipt in control.receipts" :key="receipt.id" :value="receipt.id">
+                  {{ dateLabel(receipt.sentAt) }} · {{ receipt.remote }}
+                </option>
+              </select>
+            </label>
+            <label class="tb-field">
+              <span>Bằng chứng đối soát</span>
+              <input v-model.trim="proofNote" required placeholder="Ghi chú xác minh..." />
+            </label>
+          </div>
+          <div class="tb-card-actions">
+            <button type="submit" class="tb-btn tb-btn--primary" :disabled="busy">
+              Lưu kết quả đối soát
+            </button>
+          </div>
+        </form>
+
+        <details
+          v-for="d in drafts.filter((d) => d.status === 'draft')"
+          :key="d.id"
+          class="tb-card tb-draft"
+          open
+        >
+          <summary class="tb-draft-summary">
+            <span class="tb-draft-badge">Nháp AI chờ duyệt</span>
+            <span class="tb-draft-rev">v{{ d.revision }}</span>
+          </summary>
+          <textarea
+            data-test="draft-text"
+            aria-label="Nội dung nháp cần duyệt"
+            v-model="edits[d.id]"
+            rows="2"
+            :disabled="busy"
+          />
+          <div class="tb-card-actions">
+            <button
+              type="button"
+              data-test="approve"
+              class="tb-btn tb-btn--primary primary"
+              :disabled="busy || !edits[d.id]?.trim()"
+              @click="resolve(d, 'approve')"
+            >
+              Duyệt gửi
+            </button>
+            <button type="button" class="tb-btn tb-btn--ghost" :disabled="busy" @click="resolve(d, 'dismiss')">
+              Bỏ nháp
+            </button>
+            <RouterLink
+              class="tb-btn tb-btn--ghost"
+              :to="{ path: '/assistants/history', query: { runId: d.runId } }"
+            >
+              Xem nguồn
+            </RouterLink>
+            <RouterLink
+              class="tb-btn tb-btn--ghost"
+              @click="stageChatbotText('lesson', d.id, edits[d.id] || d.text)"
+              :to="{
+                path: '/assistants/lessons',
+                query: { threadId: conversationId, runId: d.runId, draftId: d.id },
+              }"
+            >
+              Soạn bài học
+            </RouterLink>
+          </div>
+        </details>
+      </div>
     </template>
-    <p class="cb-error" v-if="error" role="alert">{{ error }}</p>
-    <p class="cb-notice" v-if="notice" role="status">{{ notice }}</p>
+
+    <p v-if="error" class="tb-alert tb-alert--error" role="alert">{{ error }}</p>
+    <p v-else-if="notice" class="tb-alert tb-alert--notice" role="status">{{ notice }}</p>
   </aside>
 </template>
 <style scoped>
 .thread-bot {
-  padding: 7px 14px;
-  border-top: 1px solid var(--line, #dce2ea);
-  background: var(--surface, #fff);
+  position: relative;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line, #e7eaf0);
+  background: var(--surface-2, #f7f9fc);
   font-size: 12px;
-  max-height: 34vh;
-  overflow: auto;
+  color: var(--ink, #141a24);
+  flex-shrink: 0;
+  z-index: 5;
+}
+.tb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tb-left,
+.tb-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.tb-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-mode-wrap {
+  position: relative;
+}
+.tb-mode-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.tb-mode-trigger:hover:not(:disabled) {
+  background: var(--surface-3, #f1f4f9);
+  border-color: color-mix(in srgb, var(--brand, #1786be) 36%, var(--line, #e7eaf0));
+}
+.tb-mode-trigger.is-auto {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.tb-mode-trigger.is-draft {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.tb-chevron {
+  font-size: 11px;
+  color: var(--ink-3, #6b7488);
+}
+.tb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
   flex-shrink: 0;
 }
-.thread-bot details > summary {
+.tb-dot--auto {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+.tb-dot--draft {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+.tb-dot--human {
+  background: var(--ink-3, #6b7488);
+}
+.tb-mode-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  width: min(290px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 11px;
+  border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #ffffff);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  display: grid;
+  gap: 2px;
+}
+.tb-menu-title {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-3, #6b7488);
+}
+.tb-mode-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink, #141a24);
+  text-align: left;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
-.thread-bot textarea {
-  margin: 5px 0;
+.tb-mode-option:hover:not(:disabled) {
+  background: var(--surface-3, #f1f4f9);
 }
-.thread-bot small {
-  color: var(--ink-3, #637184);
+.tb-mode-option.is-selected {
+  background: var(--brand-softer, #f2f8fc);
+  border-color: color-mix(in srgb, var(--brand, #1786be) 32%, transparent);
+}
+.tb-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.tb-option-hint {
+  font-size: 11px;
+  color: var(--ink-3, #6b7488);
+  padding-left: 14px;
+}
+.tb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-3, #f1f4f9);
+  border: 1px solid var(--line, #e7eaf0);
+  color: var(--ink-2, #475066);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tb-status-pill--off {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.25);
+  color: #b91c1c;
+}
+.tb-status-pill--hold {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: #b45309;
+}
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line, #e7eaf0);
+  background: var(--surface, #ffffff);
+  color: var(--ink-2, #475066);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.tb-btn:hover:not(:disabled) {
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink, #141a24);
+  border-color: color-mix(in srgb, var(--brand, #1786be) 32%, var(--line, #e7eaf0));
+}
+.tb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tb-btn--primary {
+  background: var(--brand, #1786be);
+  border-color: var(--brand, #1786be);
+  color: #ffffff;
+}
+.tb-btn--primary:hover:not(:disabled) {
+  background: var(--brand-600, #0f6fa0);
+  border-color: var(--brand-600, #0f6fa0);
+  color: #ffffff;
+}
+.tb-btn--link {
+  background: transparent;
+  border-color: transparent;
+  color: var(--brand-600, #0f6fa0);
+}
+.tb-btn--link:hover {
+  background: var(--brand-soft, #e4f1f8);
+  border-color: transparent;
+  color: var(--brand-700, #0b5880);
+}
+.tb-scroll-area {
+  margin-top: 8px;
+  max-height: 26vh;
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+}
+.tb-card {
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: 10px;
+  background: var(--surface, #ffffff);
+  padding: 10px 12px;
+}
+.tb-card-head {
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.tb-reconcile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tb-field {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2, #475066);
+}
+.tb-field input,
+.tb-field select,
+.tb-draft textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: 8px;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 9px;
+}
+.tb-field input,
+.tb-field select {
+  height: 32px;
+}
+.tb-draft-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.tb-draft-summary::-webkit-details-marker {
+  display: none;
+}
+.tb-draft-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--brand-soft, #e4f1f8);
+  color: var(--brand-700, #0b5880);
+  font-size: 11px;
+  font-weight: 700;
+}
+.tb-draft-rev {
+  font-size: 11px;
+  color: var(--ink-3, #6b7488);
+}
+.tb-draft textarea {
+  margin: 8px 0;
+  min-height: 54px;
+  resize: vertical;
+}
+.tb-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tb-alert {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.tb-alert--error {
+  background: rgba(239, 68, 68, 0.1);
+  color: #b91c1c;
+}
+.tb-alert--notice {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+@media (max-width: 767px) {
+  .thread-bot {
+    padding: 6px 10px;
+  }
+  .tb-bar {
+    gap: 6px;
+  }
+  .tb-btn,
+  .tb-mode-trigger {
+    height: 30px;
+    padding: 0 9px;
+  }
+}
+:global([data-theme="dark"]) .tb-mode-menu {
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.48);
+}
+:global([data-theme="dark"]) .tb-mode-option.is-selected {
+  background: rgba(56, 189, 248, 0.14);
+}
+:global([data-theme="dark"]) .tb-btn--link {
+  color: var(--brand-700, #7dd3fc);
+}
+:global([data-theme="dark"]) .tb-draft-badge {
+  color: var(--brand-700, #7dd3fc);
+}
+:global([data-theme="dark"]) .tb-status-pill--off,
+:global([data-theme="dark"]) .tb-alert--error {
+  color: #fca5a5;
+}
+:global([data-theme="dark"]) .tb-status-pill--hold {
+  color: #fcd34d;
+}
+:global([data-theme="dark"]) .tb-alert--notice {
+  color: #6ee7b7;
 }
 </style>

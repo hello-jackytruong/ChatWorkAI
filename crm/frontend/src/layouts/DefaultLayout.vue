@@ -21,6 +21,28 @@
           <v-icon :icon="tab.icon" size="16" class="ic-svg" />{{ tab.label }}
         </RouterLink>
 
+        <!-- Trợ lý AI dropdown — cấu trúc đồng bộ với menu Báo cáo -->
+        <v-menu v-if="authStore.canAccess('conversation')" v-model="assistantsMenu" :offset="6" :close-on-content-click="true">
+          <template #activator="{ props: act }">
+            <button type="button" class="nav-tab" :class="{ active: isAssistantsActive }" v-bind="act">
+              <v-icon icon="mdi-robot-outline" size="16" class="ic-svg" />
+              <span>Trợ lý</span>
+              <v-icon icon="mdi-chevron-down" size="14" class="caret-ic" />
+            </button>
+          </template>
+          <v-list density="compact" min-width="236">
+            <v-list-subheader>Trợ lý AI</v-list-subheader>
+            <v-list-item v-if="canManageAssistants" to="/assistants/profiles"  :active="isAssistantSubActive('profiles')"  title="Danh sách trợ lý" prepend-icon="mdi-account-cog-outline" />
+            <v-list-item v-if="canManageAssistants" to="/assistants/bots"      :active="isAssistantSubActive('bots')"      title="Bot trực"          prepend-icon="mdi-robot-happy-outline" />
+            <v-list-item v-if="canManageAssistants" to="/assistants/skills"    :active="isAssistantSubActive('skills')"    title="Kỹ năng"           prepend-icon="mdi-lightning-bolt-outline" />
+            <v-list-item                             to="/assistants/documents" :active="isAssistantSubActive('documents')" title="Tài liệu"          prepend-icon="mdi-file-document-outline" />
+            <v-list-item v-if="canManageAssistants" to="/assistants/lessons"   :active="isAssistantSubActive('lessons')"   title="Bài học đã học"    prepend-icon="mdi-book-open-page-variant-outline" />
+            <v-divider v-if="canManageAssistants" />
+            <v-list-item                             to="/assistants/sessions"  :active="isAssistantSubActive('sessions')"  title="Chat riêng"        prepend-icon="mdi-chat-processing-outline" />
+            <v-list-item                             to="/assistants/history"   :active="isAssistantSubActive('history')"   title="Lịch sử AI"        prepend-icon="mdi-history" />
+          </v-list>
+        </v-menu>
+
         <!-- Báo cáo dropdown — gộp Phân tích + Báo cáo (anh chốt 2026-05-28).
              RBAC: chỉ hiện cho ai có engagement_score (Sale Senior trở lên).
              2026-06-09 (anh báo menu bar kẹt không click được, phải F5): đổi
@@ -189,10 +211,12 @@ const router = useRouter();
 // 2026-06-09 (anh báo menu bar kẹt, phải F5) — điều khiển dropdown nav bằng v-model
 // + ép đóng HẾT sau mỗi điều hướng (kể cả khi điều hướng bị huỷ/chặn quyền). Dropdown
 // Vuetify (z-index 2000) nếu kẹt mở sẽ phủ lên nav (z-index 100) nuốt click → đây là gốc lỗi.
+const assistantsMenu = ref(false);
 const reportsMenu = ref(false);
 const settingsMenu = ref(false);
 const userMenu = ref(false);
 function closeAllNavMenus() {
+  assistantsMenu.value = false;
   reportsMenu.value = false;
   settingsMenu.value = false;
   userMenu.value = false;
@@ -299,7 +323,6 @@ interface NavTab {
 const primaryTabs: NavTab[] = [
   { path: '/',                       label: 'Dashboard',   icon: 'mdi-view-dashboard-outline', matchPrefix: '/$' },
   { path: '/chat',                   label: 'Tin nhắn',    icon: 'mdi-message-text-outline', resource: 'conversation' },
-  { path: '/assistants',             label: 'Trợ lý',      icon: 'mdi-robot-outline', resource: 'conversation' },
   { path: '/friends',                label: 'Bạn bè',      icon: 'mdi-account-multiple-outline', resource: 'friend' },
   { path: '/contacts',               label: 'Khách hàng',  icon: 'mdi-account-outline', resource: 'contact' },
   { path: '/appointments',           label: 'Lịch hẹn',    icon: 'mdi-calendar-outline' },
@@ -354,6 +377,14 @@ function isActive(tab: NavTab): boolean {
     return route.path === tab.matchPrefix || route.path.startsWith(tab.matchPrefix + '/');
   }
   return route.path === tab.path || route.path.startsWith(tab.path + '/');
+}
+const canManageAssistants = computed(() => authStore.canAccess('settings', 'edit'));
+const isAssistantsActive = computed(
+  () => route.path === '/assistants' || route.path.startsWith('/assistants/'),
+);
+function isAssistantSubActive(sub: string): boolean {
+  const prefix = '/assistants/' + sub;
+  return route.path === prefix || route.path.startsWith(prefix + '/');
 }
 const isSettingsActive = computed(() =>
   route.path === '/settings' || route.path.startsWith('/settings/'),

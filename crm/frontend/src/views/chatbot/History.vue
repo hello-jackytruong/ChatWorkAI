@@ -14,6 +14,7 @@ import {
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 import RunEvidence from '@/components/chatbot/RunEvidence.vue';
 import RunReviewActions from '@/components/chatbot/RunReviewActions.vue';
+import { useOptionalRouter } from '@/composables/use-optional-router';
 
 const props = defineProps<{
   assistantId?: string;
@@ -21,8 +22,11 @@ const props = defineProps<{
   accountId?: string;
   threadId?: string;
   runId?: string;
+  conversation?: string;
   canManage?: boolean;
 }>();
+const { route, replaceQuery } = useOptionalRouter();
+const historyKeys = ['assistantId', 'botId', 'accountId', 'threadId', 'conversation', 'runId'];
 const filters = ref({ search: '', kind: '', status: '', from: '', to: '' });
 const scope = {
   assistantId: props.assistantId,
@@ -149,7 +153,10 @@ async function openThread(group: HistoryConversation, more = false, focus?: Run)
 }
 function selectThread(group: HistoryConversation) {
   mobileThread.value = true;
-  if (active.value?.key !== group.key || transcriptError.value) void openThread(group);
+  if (active.value?.key !== group.key || transcriptError.value) {
+    replaceQuery({ conversation: group.key, runId: undefined }, historyKeys);
+    void openThread(group);
+  }
 }
 function applyFilters() {
   void run(async () => {
@@ -157,11 +164,14 @@ function applyFilters() {
     stats.value = undefined;
     await listConversations();
     mobileThread.value = false;
-    if (conversations.value[0]) await openThread(conversations.value[0]);
-    else {
+    if (conversations.value[0]) {
+      replaceQuery({ conversation: conversations.value[0].key, runId: undefined }, historyKeys);
+      await openThread(conversations.value[0]);
+    } else {
       ++threadRequest;
       active.value = undefined;
       transcript.value = [];
+      replaceQuery({ conversation: undefined, runId: undefined }, historyKeys);
     }
   });
 }
@@ -169,6 +179,7 @@ async function openEvidence(id: string) {
   const request = ++detailRequest;
   expanded.value = id;
   detail.value = undefined;
+  replaceQuery({ conversation: active.value?.key, runId: id }, historyKeys);
   await run(async () => {
     const { data } = await api.get<Run>(chatbot + '/runs/' + pathId(id));
     if (request === detailRequest) detail.value = data;
@@ -176,8 +187,10 @@ async function openEvidence(id: string) {
 }
 function toggleEvidence(id: string) {
   if (busy.value) return;
-  if (expanded.value === id) expanded.value = undefined;
-  else void openEvidence(id);
+  if (expanded.value === id) {
+    expanded.value = undefined;
+    replaceQuery({ runId: undefined }, historyKeys);
+  } else void openEvidence(id);
 }
 function inputMessages(turn: Run) {
   if (turn.input) return [turn.input];
@@ -189,9 +202,12 @@ onMounted(() =>
   run(async () => {
     appliedFilters.value = filterParams();
     let linked: Run | undefined;
-    if (props.runId) {
+    const targetRunId = (typeof route?.query.runId === 'string' && route.query.runId) || props.runId;
+    const targetConversation =
+      (typeof route?.query.conversation === 'string' && route.query.conversation) || props.conversation;
+    if (targetRunId) {
       try {
-        linked = (await api.get<Run>(chatbot + '/runs/' + pathId(props.runId))).data;
+        linked = (await api.get<Run>(chatbot + '/runs/' + pathId(targetRunId))).data;
       } catch (err) {
         error.value = errorText(err);
       }
@@ -212,6 +228,22 @@ onMounted(() =>
         await openThread(fallback, false, linked);
         return;
       }
+    }
+    const savedConv = targetConversation
+      ? conversations.value.find((group) => group.key === targetConversation) ??
+        (
+          await api.get<{ items: HistoryConversation[] }>(chatbot + '/history/conversations', {
+            params: { conversation: targetConversation },
+          })
+        ).data.items[0]
+      : undefined;
+    if (savedConv) {
+      if (!conversations.value.some((group) => group.key === savedConv.key)) {
+        conversations.value.unshift(savedConv);
+      }
+      mobileThread.value = true;
+      await openThread(savedConv);
+      return;
     }
     if (conversations.value[0]) await openThread(conversations.value[0]);
   }),

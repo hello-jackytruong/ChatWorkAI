@@ -84,15 +84,15 @@ function formatNum(n: number): string {
   margin-bottom: 16px;
 }
 .stat-card {
-  background: #FFFFFF;
-  border: 1px solid #F3F4F6;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e7eaf0);
   border-radius: 10px;
   padding: 12px 14px;
   position: relative;
 }
 .lab {
   font-size: 11px;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
   text-transform: uppercase;
   letter-spacing: .04em;
   font-weight: 600;
@@ -104,18 +104,18 @@ function formatNum(n: number): string {
 .val {
   font-size: 22px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ink, #141a24);
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 .val .small {
   font-size: 12px;
-  color: #9CA3AF;
+  color: var(--ink-4, #97a0b3);
   font-weight: 500;
 }
 .delta {
   font-size: 11px;
-  color: #6B7280;
+  color: var(--ink-3, #6b7488);
   margin-top: 4px;
 }
 .stat-card.green .val { color: #047857 }
@@ -124,6 +124,12 @@ function formatNum(n: number): string {
 .stat-card.purple .val { color: #6D28D9 }
 .stat-card.blue .val { color: #1D4ED8 }
 .stat-card.teal .val { color: #0E7490 }
+:global([data-theme="dark"]) .stat-card.green .val { color: #4ade80; }
+:global([data-theme="dark"]) .stat-card.red .val { color: #fca5a5; }
+:global([data-theme="dark"]) .stat-card.yellow .val { color: #fcd34d; }
+:global([data-theme="dark"]) .stat-card.purple .val { color: #c4b5fd; }
+:global([data-theme="dark"]) .stat-card.blue .val { color: #93c5fd; }
+:global([data-theme="dark"]) .stat-card.teal .val { color: #67e8f9; }
 .d {
   width: 6px;
   height: 6px;

@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { BookOpen } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import { chatbot, catalogItems as items, pathId, useOperation, stateNames, type Lesson } from '@/api/chatbot';
 import { takeChatbotText } from '@/composables/chatbot-draft-transfer';
+import { useOptionalRouter } from '@/composables/use-optional-router';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 import KnowledgeScope from '@/components/chatbot/KnowledgeScope.vue';
 const props = defineProps<{
+  id?: string;
   assistantId?: string;
   accountId?: string;
   threadId?: string;
   runId?: string;
   draftId?: string;
 }>();
+const { route, push, replace, pickQuery } = useOptionalRouter();
+const lessonQuery = (extra?: Record<string, string | undefined>) =>
+  pickQuery(['assistantId', 'returnRunId'], extra);
+const scopeAssistantId = computed(() =>
+  (typeof route?.query.assistantId === 'string' && route.query.assistantId) || props.assistantId || '',
+);
 const selected = ref<Lesson | null>(null),
+  creating = ref(false),
+  loaded = ref(false),
+  query = ref(''),
+  stateFilter = ref<'all' | 'published' | 'draft' | 'revoked'>('all'),
   rows = ref<Lesson[]>([]);
 const kinds = { fact: 'Kiến thức nghiệp vụ', method: 'Phương pháp', policy: 'Quy tắc nói / im' };
 const blank = () => ({
@@ -28,9 +41,26 @@ const reviewed = ref(false),
   wider = ref(false);
 const form = ref(blank()),
   { busy, error, notice, run } = useOperation();
-function edit(l?: Lesson) {
+
+const filteredRows = computed(() => {
+  const q = query.value.trim().toLocaleLowerCase('vi');
+  return rows.value.filter((l) => {
+    if (stateFilter.value !== 'all' && l.state !== stateFilter.value) return false;
+    return !q || l.text.toLocaleLowerCase('vi').includes(q);
+  });
+});
+
+const routeTargetId = computed(() => {
+  const param = route?.params.id;
+  if (typeof param === 'string' && param) return param;
+  return props.id || '';
+});
+
+function applyForm(l?: Lesson) {
   selected.value = l || null;
+  creating.value = true;
   reviewed.value = wider.value = false;
+  error.value = notice.value = '';
   form.value = l
     ? {
         kind: l.kind,
@@ -43,22 +73,62 @@ function edit(l?: Lesson) {
       }
     : blank();
 }
+function edit(l?: Lesson) {
+  applyForm(l);
+  if (l) push('/assistants/lessons/' + encodeURIComponent(l.id), lessonQuery());
+  else push('/assistants/lessons/new', lessonQuery());
+}
+function backToList() {
+  selected.value = null;
+  creating.value = false;
+  error.value = notice.value = '';
+  push('/assistants/lessons', lessonQuery());
+}
+function clearScope() {
+  push('/assistants/lessons', lessonQuery({ assistantId: undefined }));
+}
+function syncFromRoute() {
+  if (!loaded.value) return;
+  const target = routeTargetId.value;
+  if (!target) {
+    if (!props.runId && !props.draftId) {
+      selected.value = null;
+      creating.value = false;
+    }
+    return;
+  }
+  if (target === 'new') {
+    if (!creating.value || selected.value) applyForm();
+    return;
+  }
+  const found = rows.value.find((item) => item.id === target);
+  if (found && (selected.value?.id !== found.id || !creating.value)) applyForm(found);
+}
+watch(routeTargetId, syncFromRoute);
+
 async function load() {
   rows.value = await items<Lesson>(
     '/lessons',
-    props.assistantId ? { assistantId: props.assistantId } : undefined,
+    scopeAssistantId.value ? { assistantId: scopeAssistantId.value } : undefined,
   );
 }
+watch(scopeAssistantId, () => {
+  if (loaded.value) void run(load);
+});
 onMounted(() =>
   run(async () => {
     await load();
+    loaded.value = true;
+    syncFromRoute();
     if (props.runId) {
+      creating.value = true;
       const r = (await api.get(chatbot + '/runs/' + pathId(props.runId))).data;
       form.value.assistantId = r.assistantId || '';
       form.value.accountId = r.accountId || '';
       form.value.threadId = r.threadId || '';
     }
     if (props.draftId && props.threadId) {
+      creating.value = true;
       const { data } = await api.get(chatbot + '/threads/' + pathId(props.threadId) + '/drafts');
       const d = data.drafts.find((d: { id: string }) => d.id === props.draftId);
       if (d) form.value.text = takeChatbotText('lesson', props.draftId) ?? d.text;
@@ -86,8 +156,9 @@ function save() {
     const result = s
       ? await api.put(base + '/' + pathId(s.id), { ...data, expectedRevision: s.revision })
       : await api.post(base, data);
-    edit(result.data);
+    applyForm(result.data);
     await load();
+    if (!s && result.data?.id) replace('/assistants/lessons/' + encodeURIComponent(result.data.id), lessonQuery());
     notice.value = 'Đã lưu bài học để duyệt.';
   });
 }
@@ -97,29 +168,124 @@ function lifecycle(op: 'publish' | 'revoke') {
   if (op === 'revoke' && !window.confirm('Thu hồi bài học này?')) return;
   void run(async () => {
     const { data } = await api.post(base + '/' + pathId(s.id) + '/' + op, { expectedRevision: s.revision });
-    edit(data);
+    applyForm(data);
     await load();
     notice.value = op === 'publish' ? 'Đã duyệt bài học.' : 'Đã thu hồi bài học.';
   });
 }
 </script>
 <template>
-  <div class="cb-layout">
-    <section class="cb-card">
-      <div class="cb-title">
+  <!-- Directory Grid View -->
+  <div v-if="!creating" class="cb-directory-shell">
+    <header class="cb-page-toolbar">
+      <div class="cb-page-toolbar-title">
         <h2>Bài học đã lưu</h2>
-        <button @click="edit()">Thêm bài học</button>
-      </div>
-      <div class="cb-list">
-        <button v-for="l in rows" :key="l.id" @click="edit(l)">
-          <strong>{{ l.text.slice(0, 110) }}</strong>
-          <small>{{ kinds[l.kind] }} · v{{ l.revision }} · {{ stateNames[l.state] || l.state }}</small>
+        <span class="cb-badge">{{ filteredRows.length }} bài học</span>
+        <button v-if="scopeAssistantId" type="button" class="cb-btn-sm" @click="clearScope">
+          Đang lọc theo trợ lý · Xem tất cả ✕
         </button>
       </div>
-      <p v-if="!rows.length && !busy" class="cb-muted">Chưa có bài học.</p>
-    </section>
+      <div class="cb-page-toolbar-actions">
+        <button type="button" class="primary" @click="edit()">+ Thêm bài học</button>
+      </div>
+    </header>
+
+    <div class="cb-toolbar-filters">
+      <input
+        v-model="query"
+        class="cb-toolbar-search"
+        type="search"
+        aria-label="Tìm bài học"
+        placeholder="Tìm trong nội dung bài học..."
+      />
+      <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái bài học">
+        <button
+          v-for="[key, label] in [
+            ['all', 'Tất cả'],
+            ['published', 'Đã duyệt'],
+            ['draft', 'Bản nháp'],
+            ['revoked', 'Đã thu hồi'],
+          ]"
+          :key="key"
+          type="button"
+          class="cb-filter-pill"
+          :class="{ 'is-active': stateFilter === key }"
+          @click="stateFilter = key as typeof stateFilter"
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
+
+    <OperationStatus :busy :error :notice />
+
+    <div v-if="filteredRows.length" class="cb-list cb-entity-grid">
+      <button
+        v-for="l in filteredRows"
+        :key="l.id"
+        type="button"
+        class="cb-entity-card"
+        @click="edit(l)"
+      >
+        <div class="cb-entity-top">
+          <div class="cb-entity-identity">
+            <span class="cb-entity-icon">
+              <BookOpen :size="18" aria-hidden="true" />
+            </span>
+            <span class="cb-entity-title">
+              <strong>{{ l.text.slice(0, 110) }}</strong>
+              <span class="cb-entity-sub">{{ kinds[l.kind] }}</span>
+            </span>
+          </div>
+          <span
+            class="cb-badge"
+            :class="
+              l.state === 'published'
+                ? 'cb-badge--ok'
+                : l.state === 'revoked'
+                  ? 'cb-badge--off'
+                  : 'cb-badge--warn'
+            "
+          >
+            {{ stateNames[l.state] || l.state }}
+          </span>
+        </div>
+        <div class="cb-entity-meta">
+          <span>v{{ l.revision }}</span>
+          <span>Mở chi tiết →</span>
+        </div>
+      </button>
+    </div>
+
+    <div v-else-if="!busy" class="cb-empty-state">
+      <p class="cb-muted">Chưa có bài học phù hợp.</p>
+      <button type="button" class="primary" @click="edit()">+ Thêm bài học</button>
+    </div>
+  </div>
+
+  <!-- Detail Form View -->
+  <div v-else class="cb-detail-shell cb-detail-shell--narrow">
+    <header class="cb-detail-bar">
+      <div class="cb-detail-bar-left">
+        <button type="button" class="cb-btn-sm" @click="backToList">← Danh sách bài học</button>
+        <h2>{{ selected ? 'Chi tiết bài học' : 'Soạn bài học mới' }}</h2>
+        <span
+          v-if="selected"
+          class="cb-badge"
+          :class="
+            selected.state === 'published'
+              ? 'cb-badge--ok'
+              : selected.state === 'revoked'
+                ? 'cb-badge--off'
+                : 'cb-badge--warn'
+          "
+        >
+          {{ stateNames[selected.state] || selected.state }} · v{{ selected.revision }}
+        </span>
+      </div>
+    </header>
+
     <form class="cb-card cb-fields" @submit.prevent="save">
-      <h2>{{ selected ? 'Chi tiết bài học' : 'Soạn bài học' }}</h2>
       <OperationStatus :busy :error :notice />
       <label>
         Loại bài học
@@ -129,7 +295,7 @@ function lifecycle(op: 'publish' | 'revoke') {
       </label>
       <label>
         Nội dung được phép chia sẻ
-        <textarea rows="6" required v-model.trim="form.text" />
+        <textarea rows="7" required v-model.trim="form.text" />
       </label>
       <p class="cb-muted">Kiểm tra thông tin cá nhân trong nội dung và chọn phạm vi trước khi duyệt.</p>
       <KnowledgeScope
@@ -182,6 +348,7 @@ function lifecycle(op: 'publish' | 'revoke') {
         <button
           v-if="selected && selected.state !== 'revoked'"
           type="button"
+          class="cb-btn-danger"
           :disabled="busy"
           @click="lifecycle('revoke')"
         >

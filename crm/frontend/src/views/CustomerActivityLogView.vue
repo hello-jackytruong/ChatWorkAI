@@ -619,9 +619,9 @@ watch(() => route.params.id, () => {
 .muted { color: var(--smax-grey-500); font-style: italic; }
 
 .items-list {
-  background: #fff;
-  border: 1px solid var(--smax-grey-200);
-  border-radius: 10px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, var(--smax-grey-200));
+  border-radius: var(--ui-r-card, 12px);
   padding: 8px 4px;
 }
 

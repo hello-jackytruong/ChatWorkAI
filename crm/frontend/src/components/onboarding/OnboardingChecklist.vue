@@ -242,10 +242,10 @@ defineExpose({ fetchState });
 <style scoped>
 /* Calm palette — không còn warning yellow */
 .ob-card {
-  background: #FFFFFF;
-  border: 1px solid #E5E7EB;
+  background: var(--surface, #FFFFFF);
+  border: 1px solid var(--line, #e7eaf0);
   border-radius: 14px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   overflow: hidden;
   margin-bottom: 24px;
 }
@@ -256,7 +256,7 @@ defineExpose({ fetchState });
   align-items: center;
   gap: 20px;
   padding: 20px 24px;
-  border-bottom: 1px solid #E5E7EB;
+  border-bottom: 1px solid var(--line, #e7eaf0);
 }
 
 .ob-progress {
@@ -272,12 +272,12 @@ defineExpose({ fetchState });
 }
 .ob-progress-track {
   fill: none;
-  stroke: #E5E7EB;
+  stroke: var(--line, #e7eaf0);
   stroke-width: 5;
 }
 .ob-progress-fill {
   fill: none;
-  stroke: #5E6AD2;
+  stroke: var(--brand, #1786be);
   stroke-width: 5;
   stroke-linecap: round;
   transition: stroke-dashoffset 0.6s ease;
@@ -290,7 +290,7 @@ defineExpose({ fetchState });
   justify-content: center;
   font-weight: 700;
   font-size: 13px;
-  color: #0F172A;
+  color: var(--ink, #141a24);
 }
 
 .ob-headline {
@@ -301,20 +301,20 @@ defineExpose({ fetchState });
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: #0F172A;
+  color: var(--ink, #141a24);
   line-height: 1.4;
 }
-.ob-greeting strong { color: #5E6AD2; font-weight: 700; }
+.ob-greeting strong { color: var(--brand, #1786be); font-weight: 700; }
 .ob-sub {
   margin: 3px 0 0;
   font-size: 13px;
-  color: #475569;
+  color: var(--ink-2, #475066);
 }
 
 .ob-dismiss {
   background: transparent;
   border: none;
-  color: #94A3B8;
+  color: var(--ink-3, #6b7488);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -323,7 +323,7 @@ defineExpose({ fetchState });
   font-family: inherit;
   transition: background 0.15s, color 0.15s;
 }
-.ob-dismiss:hover:not(:disabled) { background: #F1F5F9; color: #475569; }
+.ob-dismiss:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
 .ob-dismiss:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ─── Steps ─── */
@@ -340,10 +340,10 @@ defineExpose({ fetchState });
   border-left: 3px solid transparent;
   transition: background 0.15s;
 }
-.ob-step + .ob-step { border-top: 1px solid #E5E7EB; }
-.ob-step:hover { background: #FAFBFC; }
-.ob-step.is-done { background: #FAFBFC; }
-.ob-step.is-pending { border-left-color: #5E6AD2; }
+.ob-step + .ob-step { border-top: 1px solid var(--line-2, #eef1f6); }
+.ob-step:hover { background: var(--surface-2, #f7f9fc); }
+.ob-step.is-done { background: var(--surface-2, #f7f9fc); }
+.ob-step.is-pending { border-left-color: var(--brand, #1786be); }
 .ob-step.is-skipped { opacity: 0.65; }
 
 .ob-marker {
@@ -356,46 +356,46 @@ defineExpose({ fetchState });
   justify-content: center;
   font-weight: 700;
   font-size: 12px;
-  border: 1.5px solid #D1D5DB;
-  color: #94A3B8;
-  background: #FFFFFF;
+  border: 1.5px solid var(--line, #e7eaf0);
+  color: var(--ink-3, #6b7488);
+  background: var(--surface, #FFFFFF);
 }
 .ob-step.is-done .ob-marker {
-  border-color: #10B981;
-  background: #10B981;
+  border-color: var(--success, #12b76a);
+  background: var(--success, #12b76a);
   color: white;
 }
 .ob-step.is-pending .ob-marker {
-  border-color: #5E6AD2;
-  color: #5E6AD2;
-  background: #EEF0FF;
+  border-color: var(--brand, #1786be);
+  color: var(--brand, #1786be);
+  background: var(--brand-soft, #e4f1f8);
 }
 .ob-step.is-optional .ob-marker {
   border-style: dashed;
 }
 .ob-step.is-skipped .ob-marker {
-  background: #F1F5F9;
-  color: #94A3B8;
-  border-color: #E5E7EB;
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink-3, #6b7488);
+  border-color: var(--line, #e7eaf0);
 }
 
 .ob-body { flex: 1; min-width: 0; }
 .ob-title {
   font-size: 14px;
   font-weight: 600;
-  color: #0F172A;
+  color: var(--ink, #141a24);
   margin: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.ob-step.is-done .ob-title { color: #475569; }
-.ob-step.is-skipped .ob-title { color: #94A3B8; }
+.ob-step.is-done .ob-title { color: var(--ink-2, #475066); }
+.ob-step.is-skipped .ob-title { color: var(--ink-3, #6b7488); }
 
 .ob-tag {
-  background: #F1F5F9;
-  color: #94A3B8;
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink-3, #6b7488);
   font-size: 10.5px;
   font-weight: 600;
   padding: 2px 8px;
@@ -407,7 +407,7 @@ defineExpose({ fetchState });
 .ob-detail {
   margin: 3px 0 0;
   font-size: 12.5px;
-  color: #475569;
+  color: var(--ink-2, #475066);
   line-height: 1.5;
 }
 
@@ -419,11 +419,11 @@ defineExpose({ fetchState });
 }
 
 .ob-btn {
-  background: #5E6AD2;
+  background: var(--brand, #1786be);
   color: white;
   border: none;
   padding: 7px 14px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-weight: 600;
   font-size: 12.5px;
   cursor: pointer;
@@ -431,35 +431,35 @@ defineExpose({ fetchState });
   white-space: nowrap;
   transition: background 0.15s, transform 0.1s;
 }
-.ob-btn:hover { background: #4F46E5; }
+.ob-btn:hover { background: var(--brand-600, #0f6fa0); }
 .ob-btn:active { transform: translateY(1px); }
 
 .ob-btn-ghost {
   background: transparent;
-  color: #94A3B8;
+  color: var(--ink-3, #6b7488);
   border: none;
   padding: 7px 10px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   font-family: inherit;
-  border-radius: 6px;
+  border-radius: 7px;
   transition: background 0.15s, color 0.15s;
 }
-.ob-btn-ghost:hover:not(:disabled) { background: #F1F5F9; color: #475569; }
+.ob-btn-ghost:hover:not(:disabled) { background: var(--surface-3, #f1f4f9); color: var(--ink, #141a24); }
 .ob-btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .ob-done-label {
   color: #047857;
   font-size: 12px;
   font-weight: 600;
-  background: #ECFDF5;
+  background: var(--success-soft, #e7f7ef);
   padding: 4px 10px;
   border-radius: 9999px;
 }
 
 .ob-skipped-label {
-  color: #94A3B8;
+  color: var(--ink-3, #6b7488);
   font-size: 12px;
   font-style: italic;
   padding: 4px 10px;
@@ -467,12 +467,17 @@ defineExpose({ fetchState });
 
 /* ─── Complete state — subtle green gradient ─── */
 .ob-card.is-complete {
-  background: linear-gradient(135deg, #FFFFFF 0%, #ECFDF5 100%);
-  border-color: #A7F3D0;
+  background: var(--success-soft, #e7f7ef);
+  border-color: color-mix(in srgb, var(--success, #12b76a) 35%, var(--line, #e7eaf0));
 }
 .ob-card.is-complete .ob-greeting strong { color: #047857; }
-.ob-card.is-complete .ob-progress-fill { stroke: #10B981; }
+.ob-card.is-complete .ob-progress-fill { stroke: var(--success, #12b76a); }
 .ob-card.is-complete .ob-progress-label { color: #047857; }
+:global([data-theme="dark"]) .ob-done-label,
+:global([data-theme="dark"]) .ob-card.is-complete .ob-greeting strong,
+:global([data-theme="dark"]) .ob-card.is-complete .ob-progress-label {
+  color: #86efac;
+}
 
 /* ─── Responsive ─── */
 @media (max-width: 640px) {

@@ -21,10 +21,12 @@ const props = defineProps<{
   bot?: Bot;
   accounts: Account[];
   assistants: { id: string; name: string; publishedRevisionId?: string | null }[];
+  initialStep?: 1 | 2;
 }>();
-const emit = defineEmits<{ saved: [bot: Bot]; cancel: [] }>();
+const emit = defineEmits<{ saved: [bot: Bot]; cancel: []; 'step-change': [step: 1 | 2] }>();
 const old = props.bot;
-const step = ref(old ? 2 : 1);
+const step = ref<1 | 2>(props.initialStep === 1 ? 1 : props.initialStep === 2 && old ? 2 : old ? 2 : 1);
+watch(step, (value) => emit('step-change', value));
 const selected = ref<string[]>([...(old?.accountIds || [])]);
 const name = ref(old?.name || '');
 const avatar = ref(old?.avatar || '');

@@ -825,7 +825,7 @@ onMounted(() => { void fetchTags(); });
   padding: 40px;
   text-align: center;
   color: var(--smax-grey-500);
-  background: #fff;
+  background: var(--smax-bg, #fff);
   border: 1px solid var(--smax-grey-200);
   border-radius: 10px;
 }

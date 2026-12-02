@@ -520,14 +520,14 @@ function copy(text: string) {
 .zui-row {
   display: flex; align-items: center; gap: 6px;
   font-size: 13px; padding: 4px 0;
-  color: #424242;
+  color: var(--ink-2, #475066);
 }
 .zui-devices {
   display: flex; align-items: center; gap: 6px;
   margin-top: 10px; font-size: 12px;
   justify-content: center;
 }
-.zui-devices-label { color: #757575; }
+.zui-devices-label { color: var(--ink-3, #6b7488); }
 .zui-actions {
   display: flex; gap: 8px; justify-content: center;
   margin-top: 16px; flex-wrap: wrap;
@@ -535,18 +535,18 @@ function copy(text: string) {
 .zui-actions-secondary {
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px dashed rgba(0, 0, 0, 0.06);
+  border-top: 1px dashed var(--line, #e7eaf0);
 }
 
 /* CRM contact panel — tách rõ với Zalo info bằng nền + border */
 .zui-crm-panel {
-  background: linear-gradient(180deg, #f5faff 0%, #ffffff 100%);
-  border-top: 1px solid rgba(25, 118, 210, 0.15);
+  background: var(--brand-softer, #f2f8fc);
+  border-top: 1px solid color-mix(in srgb, var(--brand, #1786be) 22%, var(--line, #e7eaf0));
   padding: 12px 16px;
 }
 .zui-crm-header {
   display: flex; align-items: center; gap: 6px;
-  font-size: 11px; font-weight: 600; color: #1565c0;
+  font-size: 11px; font-weight: 600; color: var(--brand, #1786be);
   text-transform: uppercase; letter-spacing: 0.5px;
   margin-bottom: 8px;
 }
@@ -560,18 +560,18 @@ function copy(text: string) {
   display: flex; gap: 12px;
   margin-top: 8px;
   padding: 8px 0;
-  border-top: 1px dashed rgba(0, 0, 0, 0.06);
+  border-top: 1px dashed var(--line, #e7eaf0);
 }
 .zui-stat {
   flex: 1; text-align: center;
 }
 .zui-stat-num {
-  font-size: 18px; font-weight: 700; color: #1565c0;
+  font-size: 18px; font-weight: 700; color: var(--brand, #1786be);
   line-height: 1;
 }
-.zui-stat-score { color: #f57c00; }
+.zui-stat-score { color: var(--warning, #f5a524); }
 .zui-stat-label {
-  font-size: 10px; color: #757575;
+  font-size: 10px; color: var(--ink-3, #6b7488);
   text-transform: uppercase; letter-spacing: 0.5px;
   margin-top: 2px;
 }
@@ -581,8 +581,8 @@ function copy(text: string) {
 }
 .zui-crm-notes {
   font-size: 11px;
-  color: #757575;
-  background: rgba(0, 0, 0, 0.03);
+  color: var(--ink-3, #6b7488);
+  background: var(--surface-3, #f1f4f9);
   padding: 6px 8px;
   border-radius: 6px;
   margin-top: 8px;

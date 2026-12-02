@@ -248,8 +248,10 @@ watch(
   padding: 16px;
 }
 .modal-card {
-  background: white;
-  border-radius: 12px;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141a24);
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: 14px;
   width: 100%;
   max-width: 600px;
   max-height: 90vh;
@@ -259,7 +261,7 @@ watch(
 }
 .modal-header {
   padding: 16px 20px;
-  border-bottom: 1px solid #F3F4F6;
+  border-bottom: 1px solid var(--line, #e7eaf0);
   display: grid;
   grid-template-columns: 1fr auto auto;
   align-items: center;
@@ -400,7 +402,8 @@ watch(
 .tag-atrisk { background: #FED7AA; color: #9A3412; }
 
 .signals-list {
-  background: #F9FAFB;
+  background: var(--surface-2, #f7f9fc);
+  border: 1px solid var(--line, #e7eaf0);
   border-radius: 8px;
   padding: 12px;
   font-size: 12px;
@@ -412,7 +415,7 @@ watch(
   grid-template-columns: 1fr auto;
   gap: 8px;
   padding: 4px 0;
-  border-bottom: 1px dashed #E5E7EB;
+  border-bottom: 1px dashed var(--line, #e7eaf0);
   align-items: center;
 }
 .signal-item:last-child {
@@ -453,8 +456,8 @@ watch(
   margin-top: 16px;
 }
 .stuck-banner-mini {
-  background: #FEF3C7;
-  border-left: 3px solid #F59E0B;
+  background: var(--warning-soft, #fdf3e2);
+  border-left: 3px solid var(--warning, #f5a524);
   padding: 10px 12px;
   border-radius: 6px;
   font-size: 13px;
@@ -468,21 +471,21 @@ watch(
 }
 .contact-summary {
   font-size: 13px;
-  color: #4B5563;
+  color: var(--ink-2, #475066);
 }
 
 .updated-at {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px dashed #E5E7EB;
+  border-top: 1px dashed var(--line, #e7eaf0);
   font-size: 11px;
-  color: #9CA3AF;
+  color: var(--ink-3, #6b7488);
   text-align: right;
 }
 
 .modal-footer {
   padding: 12px 20px;
-  border-top: 1px solid #F3F4F6;
+  border-top: 1px solid var(--line, #e7eaf0);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -497,12 +500,16 @@ watch(
   cursor: pointer;
 }
 .btn-primary {
-  background: #6366F1;
+  background: var(--brand, #1786be);
   color: white;
 }
 .btn-secondary {
-  background: #F3F4F6;
-  color: #374151;
-  border: 1px solid #E5E7EB;
+  background: var(--surface-3, #f1f4f9);
+  color: var(--ink-2, #475066);
+  border: 1px solid var(--line, #e7eaf0);
 }
+:global([data-theme="dark"]) .stuck-banner-mini strong { color: #fcd34d; }
+:global([data-theme="dark"]) .signal-delta.pos { color: #4ade80; }
+:global([data-theme="dark"]) .signal-delta.neg { color: #fca5a5; }
+:global([data-theme="dark"]) .dim-bar { background: var(--surface-3, #22262e); }
 </style>

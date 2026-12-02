@@ -146,10 +146,10 @@ function avatarColor(name?: string | null): string {
 }
 .pv-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .pv-nick-name {
-  font-size: 13px; font-weight: 600; color: #0f172a; margin-top: 2px;
+  font-size: 13px; font-weight: 600; color: var(--ink, #141a24); margin-top: 2px;
 }
 .pv-nick-uid {
-  font-size: 9px; color: #94a3b8;
+  font-size: 9px; color: var(--ink-3, #6b7488);
   font-family: 'JetBrains Mono', monospace; letter-spacing: 0.3px;
 }
 
@@ -167,7 +167,7 @@ function avatarColor(name?: string | null): string {
 }
 .pv-lock-hex::before {
   content: ''; position: absolute; inset: 3px;
-  background: linear-gradient(135deg, #fff, #eff6ff);
+  background: var(--surface, #ffffff);
   clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);
 }
 .pv-lock-icon {
@@ -184,37 +184,38 @@ function avatarColor(name?: string | null): string {
 
 .pv-title {
   text-align: center; font-size: 14px; font-weight: 600;
-  color: #0f172a; margin-bottom: 4px;
+  color: var(--ink, #141a24); margin-bottom: 4px;
   position: relative; z-index: 2;
 }
 .pv-subtitle {
-  text-align: center; font-size: 11px; color: #475569;
+  text-align: center; font-size: 11px; color: var(--ink-2, #475066);
   margin-bottom: 14px; line-height: 1.5; max-width: 260px;
   margin-left: auto; margin-right: auto;
   position: relative; z-index: 2;
 }
 
 .pv-encryption-proof {
-  background: #eff6ff; border: 1px solid #dbeafe;
+  background: var(--brand-softer, #eff6ff);
+  border: 1px solid color-mix(in srgb, var(--brand, #1786be) 25%, var(--line, #e7eaf0));
   border-radius: 8px; padding: 9px 12px;
   margin-bottom: 12px; max-width: 260px;
   margin-left: auto; margin-right: auto;
   position: relative; z-index: 2;
 }
 .pv-enc-label {
-  font-size: 9px; color: #94a3b8;
+  font-size: 9px; color: var(--ink-3, #6b7488);
   text-transform: uppercase; letter-spacing: 0.5px;
   margin-bottom: 5px; display: flex;
   align-items: center; justify-content: space-between;
   font-weight: 600;
 }
 .pv-enc-label .pv-alg {
-  background: #1e40af; color: white; padding: 2px 6px;
+  background: var(--brand, #1e40af); color: white; padding: 2px 6px;
   border-radius: 3px; font-weight: 700; letter-spacing: 0.5px;
 }
 .pv-enc-hash {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 9.5px; color: #1e40af;
+  font-size: 9.5px; color: var(--brand-700, #1e40af);
   word-break: break-all; line-height: 1.5;
 }
 .pv-enc-hash .pv-blink { animation: pv-blink 1s infinite; color: #3b82f6; }

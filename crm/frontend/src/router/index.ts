@@ -7,9 +7,14 @@ import { eeSettingsChildren, eeReportsChildren, eeTopRoutes } from '@ee/routes';
 // Marketing CE khi KHÔNG phải EE (tránh đụng /marketing của EE trong eeTopRoutes).
 import { isExtension } from '@ee/edition';
 
-function chatbotPageProps(route:RouteLocationNormalized) {
-  const query=Object.fromEntries(Object.entries(route.query).filter(([, value])=>typeof value==='string'));
-  return {...query,canManage:useAuthStore().canAccess('settings','edit')};
+function chatbotPageProps(route: RouteLocationNormalized) {
+  const query = Object.fromEntries(Object.entries(route.query).filter(([, value]) => typeof value === 'string'));
+  const id = typeof route.params.id === 'string' && route.params.id ? route.params.id : undefined;
+  return {
+    ...query,
+    ...(id && { id }),
+    canManage: useAuthStore().canAccess('settings', 'edit'),
+  };
 }
 
 const routes: RouteRecordRaw[] = [
@@ -60,12 +65,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
     redirect: () => useAuthStore().canAccess('settings','edit') ? '/assistants/profiles' : '/assistants/history',
     children: [
-      { path: 'profiles', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Assistants', component: () => import('@/views/chatbot/Assistants.vue'), props: chatbotPageProps },
-      { path: 'skills', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
-      { path: 'documents', name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
-      { path: 'lessons', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
-      { path: 'bots', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
-      { path: 'sessions', name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
+      { path: 'profiles/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Assistants', component: () => import('@/views/chatbot/Assistants.vue'), props: chatbotPageProps },
+      { path: 'skills/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Skills', component: () => import('@/views/chatbot/Skills.vue'), props: chatbotPageProps },
+      { path: 'documents/:id?', name: 'Chatbot.Documents', component: () => import('@/views/chatbot/Documents.vue'), props: chatbotPageProps },
+      { path: 'lessons/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Lessons', component: () => import('@/views/chatbot/Lessons.vue'), props: chatbotPageProps },
+      { path: 'bots/:id?', meta: { resource: 'settings', action: 'edit' }, name: 'Chatbot.Bots', component: () => import('@/views/chatbot/Bots.vue'), props: chatbotPageProps },
+      { path: 'sessions/:id?', name: 'Chatbot.Sessions', component: () => import('@/views/chatbot/Sessions.vue'), props: chatbotPageProps },
       { path: 'history', name: 'Chatbot.History', component: () => import('@/views/chatbot/History.vue'), props: chatbotPageProps },
     ],
   },
@@ -350,6 +355,13 @@ const ROUTE_TITLES: Record<string, string> = {
   SetupPassword: 'Đổi mật khẩu',
   Dashboard: 'Tổng quan',
   Chat: 'Hội thoại',
+  'Chatbot.Assistants': 'Trợ lý · Danh sách trợ lý',
+  'Chatbot.Skills': 'Trợ lý · Kỹ năng',
+  'Chatbot.Documents': 'Trợ lý · Tài liệu',
+  'Chatbot.Lessons': 'Trợ lý · Bài học đã học',
+  'Chatbot.Bots': 'Trợ lý · Bot trực',
+  'Chatbot.Sessions': 'Trợ lý · Chat riêng',
+  'Chatbot.History': 'Trợ lý · Lịch sử AI',
   Contacts: 'Khách hàng',
   Media: 'Kho phương tiện',
   Profile: 'Hồ sơ cá nhân',
