@@ -20,9 +20,9 @@
           <input id="mcp-token-unlimited" v-model="unlimited" type="checkbox" :disabled="Boolean(busy)" />
           Cho phép token không hết hạn
         </label>
-        <button type="submit" :disabled="!validAge || !changed || Boolean(busy)">{{ busy === 'preview' ? 'Đang tính ảnh hưởng…' : 'Xem trước ảnh hưởng' }}</button>
+        <button type="submit" class="mcp-primary" :disabled="!validAge || !changed || Boolean(busy)">{{ busy === 'preview' ? 'Đang tính ảnh hưởng…' : 'Xem trước ảnh hưởng' }}</button>
       </form>
-      <section v-if="review && canManage" ref="reviewPanel" class="mcp-message mcp-form" tabindex="-1" aria-labelledby="mcp-token-impact-heading">
+      <section v-if="review && canManage" ref="reviewPanel" class="mcp-message mcp-form mcp-token-review" tabindex="-1" aria-labelledby="mcp-token-impact-heading">
         <h4 id="mcp-token-impact-heading">Ảnh hưởng đến token đang dùng</h4>
         <ul class="mcp-item-results">
           <li>{{ review.impact.activeCount }} token còn hiệu lực về thời hạn</li>
@@ -31,10 +31,10 @@
         </ul>
         <p v-if="review.impact.revokedCount" class="mcp-muted">Token bị thu hồi cần được cấp lại để ứng dụng tiếp tục truy cập.</p>
         <div class="mcp-inline">
-          <button type="button" :class="{ 'mcp-danger': review.impact.revokedCount > 0 }" :disabled="Boolean(busy)" @click="save">
+          <button type="button" :class="review.impact.revokedCount > 0 ? 'mcp-danger' : 'mcp-primary'" :disabled="Boolean(busy)" @click="save">
             {{ busy === 'save' ? 'Đang cập nhật…' : 'Xác nhận cập nhật' }}
           </button>
-          <button type="button" :disabled="Boolean(busy)" @click="review = undefined">Hủy</button>
+          <button type="button" class="mcp-btn-ghost" :disabled="Boolean(busy)" @click="review = undefined">Hủy</button>
         </div>
       </section>
     </template>

@@ -1,27 +1,71 @@
 <template>
-  <form id="mcp-connection-filters" class="mcp-filters" @submit.prevent="apply(draft)">
-    <label v-if="scope === 'workspace'" for="mcp-connection-user">
-      ID người dùng
-      <input id="mcp-connection-user" v-model="draft.userId" type="search" maxlength="512">
-    </label>
-    <label for="mcp-connection-client">
-      ID ứng dụng
-      <input id="mcp-connection-client" v-model="draft.clientId" type="search" maxlength="512">
-    </label>
-    <label for="mcp-connection-status">
-      Trạng thái
-      <select id="mcp-connection-status" v-model="draft.status">
-        <option value="">Tất cả</option>
-        <option v-for="(label, status) in connectionStatuses" :key="status" :value="status">{{ label }}</option>
-      </select>
-    </label>
-    <button type="submit">Lọc kết nối</button>
-  </form>
+  <div class="mcp-filter-card">
+    <form id="mcp-connection-filters" class="mcp-filters" @submit.prevent="apply(draft)">
+      <label v-if="scope === 'workspace'" for="mcp-connection-user">
+        ID người dùng
+        <input
+          id="mcp-connection-user"
+          v-model="draft.userId"
+          type="search"
+          maxlength="512"
+          placeholder="Nhập ID người dùng..."
+        >
+      </label>
+      <label for="mcp-connection-client">
+        ID ứng dụng
+        <input
+          id="mcp-connection-client"
+          v-model="draft.clientId"
+          type="search"
+          maxlength="512"
+          placeholder="VD: codex, claude-desktop..."
+        >
+      </label>
+      <label for="mcp-connection-status">
+        Trạng thái
+        <select id="mcp-connection-status" v-model="draft.status">
+          <option value="">Tất cả trạng thái</option>
+          <option v-for="(label, status) in connectionStatuses" :key="status" :value="status">{{ label }}</option>
+        </select>
+      </label>
+      <div class="mcp-filter-actions">
+        <button type="submit" class="mcp-primary"><Search :size="14" aria-hidden="true" />Lọc kết nối</button>
+        <button
+          v-if="hasConnectionFilter"
+          type="button"
+          class="mcp-btn-ghost mcp-btn-sm"
+          @click="resetConnectionFilters"
+        >
+          <X :size="13" aria-hidden="true" />Xóa lọc
+        </button>
+      </div>
+    </form>
+    <div class="mcp-pills-bar" role="group" aria-label="Lọc nhanh trạng thái kết nối">
+      <button
+        type="button"
+        class="mcp-pill"
+        :class="{ 'is-active': draft.status === '' }"
+        @click="quickStatus('')"
+      >
+        Tất cả
+      </button>
+      <button
+        v-for="(label, status) in connectionStatuses"
+        :key="status"
+        type="button"
+        class="mcp-pill"
+        :class="{ 'is-active': draft.status === status }"
+        @click="quickStatus(status)"
+      >
+        {{ label }}
+      </button>
+    </div>
+  </div>
 
   <div v-if="connectionId" class="mcp-detail">
     <div class="mcp-inline mcp-spread">
       <h3>Chi tiết kết nối</h3>
-      <button type="button" @click="$emit('select', null)">Đóng chi tiết</button>
+      <button type="button" class="mcp-btn-sm" @click="$emit('select', null)">Đóng chi tiết</button>
     </div>
     <p v-if="detailLoading" role="status">Đang tải chi tiết…</p>
     <div v-else-if="detailError" class="mcp-inline">
@@ -62,9 +106,9 @@
         <div><dt>Truy cập gần nhất</dt><dd>{{ formatMcpTime(connection.lastUsedAt) }}</dd></div>
       </dl>
       <div class="mcp-inline">
-        <button type="button" :aria-label="`Chi tiết kết nối ${connection.clientName || connection.clientId}`" @click="$emit('select', connection.id)">Chi tiết</button>
+        <button type="button" class="mcp-btn-sm" :aria-label="`Chi tiết kết nối ${connection.clientName || connection.clientId}`" @click="$emit('select', connection.id)">Chi tiết</button>
         <button
-          v-if="mayRevoke(connection)" type="button" class="mcp-danger" :disabled="Boolean(mutating)"
+          v-if="mayRevoke(connection)" type="button" class="mcp-danger mcp-btn-sm" :disabled="Boolean(mutating)"
           :aria-label="`Thu hồi kết nối ${connection.clientName || connection.clientId}`" @click="revoke(connection)"
         >{{ mutating === connection.id ? 'Đang thu hồi…' : 'Thu hồi' }}</button>
       </div>
@@ -78,7 +122,8 @@
 </template>
 
 <script setup lang="ts">
-import { onScopeDispose, reactive, ref } from 'vue';
+import { computed, onScopeDispose, reactive, ref } from 'vue';
+import { Search, X } from 'lucide-vue-next';
 import { mcpSettingsApi, type McpConnection, type McpScope } from '@/api/mcp-settings';
 import { useConfirm } from '@/composables/use-confirm';
 import { useMcpPage, useMcpRead } from '@/composables/use-mcp-settings';
@@ -93,6 +138,19 @@ const auth = useAuthStore();
 const { confirm } = useConfirm();
 const draft = reactive({ userId: '', clientId: '', status: '' });
 const { data, loading, error, reload, filters, page, apply, next, previous } = useMcpPage(props.scope, mcpSettingsApi.connections);
+const hasConnectionFilter = computed(
+  () => Boolean(draft.userId || draft.clientId || draft.status || Object.keys(filters.value).length),
+);
+function quickStatus(status: string) {
+  draft.status = status;
+  apply(draft);
+}
+function resetConnectionFilters() {
+  draft.userId = '';
+  draft.clientId = '';
+  draft.status = '';
+  apply(draft);
+}
 const { data: detail, loading: detailLoading, error: detailError, reload: reloadDetail } = useMcpRead(
   () => props.connectionId,
   (id, signal) => mcpSettingsApi.connection(id, props.scope, signal),

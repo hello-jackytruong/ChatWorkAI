@@ -659,7 +659,7 @@ async function run() {
           assert.equal((await revoked.json()).error, 'invalid_token');
           await adminMain.getByRole('tab', { name: 'Nhật ký' }).click();
           const adminAudit = adminMain.getByRole('list', { name: 'Nhật ký MCP' });
-          await adminMain.getByText('Bộ lọc khác', { exact: true }).click();
+          await adminMain.getByText('Bộ lọc nâng cao', { exact: true }).click();
           for (const operation of ['workspace_pause', 'workspace_resume', 'oauth_revoke', 'token_issue', 'token_rotate', 'token_revoke',
             'token_replace', 'token_template_create', 'token_template_update', 'token_template_archive']) {
             await adminMain.getByLabel('Thao tác backend').fill(operation);

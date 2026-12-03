@@ -1,8 +1,12 @@
 <template>
-  <div class="mcp-inline">
-    <button v-if="canCreate && !creating && !secret" ref="createButton" type="button" :disabled="!!pending" @click="creating = true">Tạo token</button>
-    <p v-if="!capabilities.workspaceEnabled" class="mcp-muted">MCP đang tạm dừng. Bạn vẫn có thể xem và thu hồi token.</p>
-    <p v-else-if="!capabilities.patEnabled || !capabilities.patIssuanceEnabled" class="mcp-muted">Hiện không thể cấp hoặc xoay token.</p>
+  <div class="mcp-inline mcp-spread">
+    <div class="mcp-inline">
+      <button v-if="canCreate && !creating && !secret" ref="createButton" type="button" class="mcp-primary" :disabled="!!pending" @click="creating = true">
+        <Plus :size="15" aria-hidden="true" />Tạo token
+      </button>
+      <p v-if="!capabilities.workspaceEnabled" class="mcp-muted">MCP đang tạm dừng. Bạn vẫn có thể xem và thu hồi token.</p>
+      <p v-else-if="!capabilities.patEnabled || !capabilities.patIssuanceEnabled" class="mcp-muted">Hiện không thể cấp hoặc xoay token.</p>
+    </div>
   </div>
 
   <McpCombinedTokenCreate v-if="creating && canCreate && capabilities.patCombinedEnabled"
@@ -15,8 +19,8 @@
     :catalog-revision="catalogRevision"
     @create="create" @close="closeCreate"
   />
-  <section v-if="secret" ref="secretPanel" class="mcp-detail" tabindex="-1" aria-labelledby="mcp-token-secret-title">
-    <h3 id="mcp-token-secret-title">Token mới</h3>
+  <section v-if="secret" ref="secretPanel" class="mcp-detail mcp-secret-card" tabindex="-1" aria-labelledby="mcp-token-secret-title">
+    <h3 id="mcp-token-secret-title">Token mới đã được tạo</h3>
     <p>Sao chép token để lưu vào kho bí mật. Sau khi đóng, bạn sẽ chỉ thấy mã nhận diện.</p>
     <code id="mcp-token-secret" class="mcp-secret" translate="no">{{ secret }}</code>
     <div v-if="revealedSource" class="mcp-review-section">
@@ -29,7 +33,7 @@
       </ol>
     </div>
     <div class="mcp-inline">
-      <button type="button" @click="copySecret">Sao chép token</button>
+      <button type="button" class="mcp-primary" @click="copySecret"><Copy :size="14" aria-hidden="true" />Sao chép token</button>
       <button type="button" @click="closeReveal">Đóng</button>
     </div>
     <p v-if="copyError" role="alert">Không thể sao chép tự động. Hãy chọn và sao chép mã token.</p>
@@ -40,6 +44,11 @@
     <summary>Cấu hình Codex và ứng dụng MCP</summary>
     <p>Chọn Streamable HTTP, sử dụng địa chỉ MCP bên dưới và lấy Bearer token từ kho bí mật hoặc biến môi trường <code>ZALOCRM_MCP_TOKEN</code>.</p>
     <pre><code>{{ config }}</code></pre>
+    <div class="mcp-inline">
+      <button type="button" class="mcp-btn-sm" @click="copyConfig">
+        <Copy :size="13" aria-hidden="true" />{{ configCopied ? 'Đã sao chép cấu hình' : 'Sao chép cấu hình' }}
+      </button>
+    </div>
   </details>
 
   <p v-if="actionError" ref="errorPanel" class="mcp-message" role="alert" tabindex="-1">{{ actionError }}</p>
@@ -49,19 +58,49 @@
     :loading="loadingTemplates" :error="templateError" :draft="templateDraft"
     @reload="reloadTemplates" @close-draft="templateDraft = undefined" />
 
-  <form v-if="scope === 'workspace'" class="mcp-filters" @submit.prevent="apply({ userId: filterUser })">
-    <label for="mcp-token-filter-user">ID người dùng
-      <input id="mcp-token-filter-user" v-model="filterUser" type="search" />
-    </label>
-    <button type="submit">Lọc token</button>
-  </form>
+  <div v-if="scope === 'workspace' || (data?.items.length ?? 0) > 0" class="mcp-filter-card">
+    <form v-if="scope === 'workspace'" class="mcp-filters" @submit.prevent="apply({ userId: filterUser })">
+      <label for="mcp-token-filter-user">
+        ID người dùng
+        <input id="mcp-token-filter-user" v-model="filterUser" type="search" placeholder="Nhập ID người dùng..." />
+      </label>
+      <div class="mcp-filter-actions">
+        <button type="submit" class="mcp-primary"><Search :size="14" aria-hidden="true" />Lọc token</button>
+        <button
+          v-if="filterUser"
+          type="button"
+          class="mcp-btn-ghost mcp-btn-sm"
+          @click="filterUser = ''; apply({ userId: '' })"
+        >
+          <X :size="13" aria-hidden="true" />Xóa lọc
+        </button>
+      </div>
+    </form>
+    <div class="mcp-pills-bar" role="group" aria-label="Lọc trạng thái token">
+      <button
+        v-for="[key, label] in [
+          ['all', 'Tất cả'],
+          ['active', 'Đang hoạt động'],
+          ['expired', 'Đã hết hạn'],
+          ['revoked', 'Đã thu hồi'],
+        ]"
+        :key="key"
+        type="button"
+        class="mcp-pill"
+        :class="{ 'is-active': tokenStatusFilter === key }"
+        @click="tokenStatusFilter = key"
+      >
+        {{ label }}
+      </button>
+    </div>
+  </div>
   <p v-if="loading" class="mcp-message" role="status">Đang tải token…</p>
   <div v-else-if="error" class="mcp-message mcp-inline">
     <p role="alert">Không thể tải token MCP.</p>
     <button type="button" @click="reload">Thử lại</button>
   </div>
-  <ul v-else-if="data?.items.length" class="mcp-list" aria-label="Danh sách token MCP">
-    <li v-for="token in data.items" :key="token.id" :id="'mcp-token-' + token.id" class="mcp-row">
+  <ul v-else-if="filteredTokens.length" class="mcp-list" aria-label="Danh sách token MCP">
+    <li v-for="token in filteredTokens" :key="token.id" :id="'mcp-token-' + token.id" class="mcp-row">
       <div class="mcp-inline mcp-spread">
         <div>
           <h3>{{ token.label }}</h3>
@@ -86,20 +125,23 @@
         <ul class="mcp-item-results"><li v-for="tool in token.tools" :key="tool"><code>{{ tool }}</code></li></ul>
       </details>
       <div v-if="mayReplace(token) || mayRotate(token) || mayRevoke(token)" class="mcp-inline">
-        <button v-if="mayReplace(token)" type="button" :disabled="!!pending || !!secret || creating"
+        <button v-if="mayReplace(token)" type="button" class="mcp-btn-sm" :disabled="!!pending || !!secret || creating"
           :aria-label="`Tạo token thay thế ${token.label}`" @click="startReplacement(token)">Tạo token thay thế</button>
-        <button v-if="mayRotate(token)" type="button" :disabled="!!pending || !!secret" :aria-label="`Xoay token ${token.label}`" @click="manage(token, 'rotate')">Xoay token</button>
-        <button v-if="mayRevoke(token)" type="button" class="mcp-danger" data-mcp-token-revoke :disabled="!!pending || !!secret" :aria-label="`Thu hồi token ${token.label}`" @click="manage(token, 'revoke')">Thu hồi token</button>
+        <button v-if="mayRotate(token)" type="button" class="mcp-btn-sm" :disabled="!!pending || !!secret" :aria-label="`Xoay token ${token.label}`" @click="manage(token, 'rotate')">Xoay token</button>
+        <button v-if="mayRevoke(token)" type="button" class="mcp-danger mcp-btn-sm" data-mcp-token-revoke :disabled="!!pending || !!secret" :aria-label="`Thu hồi token ${token.label}`" @click="manage(token, 'revoke')">Thu hồi token</button>
       </div>
     </li>
   </ul>
-  <p v-else class="mcp-message" role="status">Chưa có token MCP trong phạm vi này.</p>
+  <p v-else class="mcp-message" role="status">
+    {{ data?.items.length ? 'Không có token phù hợp bộ lọc.' : 'Chưa có token MCP trong phạm vi này.' }}
+  </p>
   <McpPagination :page="page" :has-next="Boolean(data?.nextCursor)" :loading="loading" @previous="previous" @next="next" />
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef } from 'vue';
 import { isAxiosError } from 'axios';
+import { Copy, Plus, Search, X } from 'lucide-vue-next';
 import { mcpSettingsApi, type McpAccessToken, type McpCapabilities, type McpCombinedTokenCreate as CombinedTokenInput,
   type McpScope, type McpTokenCreate as TokenInput, type McpTokenTemplateDraft } from '@/api/mcp-settings';
 import { useConfirm } from '@/composables/use-confirm';
@@ -116,6 +158,22 @@ const auth = useAuthStore();
 const { confirm } = useConfirm();
 const { data, error, loading, reload, page, apply, next, previous } = useMcpPage(props.scope, mcpSettingsApi.tokens);
 const filterUser = ref('');
+const tokenStatusFilter = ref('all');
+const filteredTokens = computed(() => {
+  const list = data.value?.items ?? [];
+  if (tokenStatusFilter.value === 'all') return list;
+  return list.filter((t) => t.status === tokenStatusFilter.value);
+});
+const configCopied = ref(false);
+async function copyConfig() {
+  try {
+    await navigator.clipboard.writeText(config.value);
+    configCopied.value = true;
+    setTimeout(() => { configCopied.value = false; }, 1800);
+  } catch {
+    configCopied.value = false;
+  }
+}
 const creating = ref(false);
 const catalogRevision = ref(0);
 const createButton = ref<HTMLButtonElement>();
@@ -207,6 +265,7 @@ function startReplacement(token: McpAccessToken) {
 function jumpToSource() {
   const token = revealedSource.value;
   if (!token) return;
+  if (data.value?.items.some(item => item.id === token.id)) tokenStatusFilter.value = 'all';
   clearReveal();
   void nextTick(() => {
     const button = document.getElementById('mcp-token-' + token.id)?.querySelector<HTMLButtonElement>('[data-mcp-token-revoke]');

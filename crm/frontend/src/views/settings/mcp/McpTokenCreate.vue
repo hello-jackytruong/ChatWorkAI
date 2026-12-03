@@ -71,13 +71,13 @@
             <code>{{ tool }}</code>
           </li>
         </ul>
-        <button type="button" :disabled="busy" @click="confirmIssue">Cấp token</button>
+        <button type="button" class="mcp-primary" :disabled="busy" @click="confirmIssue">Cấp token</button>
       </section>
       <div class="mcp-inline">
-        <button v-if="catalog?.groups.length && !review" type="submit" :disabled="busy || previewing || !canPreview">
+        <button v-if="catalog?.groups.length && !review" type="submit" class="mcp-primary" :disabled="busy || previewing || !canPreview">
           {{ busy ? 'Đang tạo…' : previewing ? 'Đang xem trước…' : 'Xem trước quyền cấp' }}
         </button>
-        <button type="button" :disabled="busy" @click="$emit('close')">Hủy</button>
+        <button type="button" class="mcp-btn-ghost" :disabled="busy" @click="$emit('close')">Hủy</button>
       </div>
     </form>
   </section>

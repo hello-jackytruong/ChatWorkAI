@@ -550,7 +550,14 @@ describe('MCP settings', () => {
     await flushPromises();
     expect(view.get('#mcp-token-secret').text()).toBe(secret);
     expect(view.text()).toContain('Chạy thử một công cụ đọc');
-    expect(view.get(`a[href="#mcp-token-${accessToken.id}"]`).text()).toContain('Thu hồi token cũ');
+    const sourceLink = view.get(`a[href="#mcp-token-${accessToken.id}"]`);
+    expect(sourceLink.text()).toContain('Thu hồi token cũ');
+    await findButton(view, 'Đã hết hạn').trigger('click');
+    expect(view.find(`#mcp-token-${accessToken.id}`).exists()).toBe(false);
+    await sourceLink.trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(view.get(`#mcp-token-${accessToken.id} [data-mcp-token-revoke]`).element);
+    expect(confirmState.value.open).toBe(false);
     expect(post.mock.calls.some(([url]) => url.endsWith('/revoke'))).toBe(false);
   });
 

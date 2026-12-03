@@ -17,7 +17,7 @@
         <div v-if="policy.updatedBy"><dt>Người cập nhật</dt><dd><code>{{ policy.updatedBy }}</code></dd></div>
       </dl>
       <button
-        v-if="canManage" type="button" :class="{ 'mcp-danger': policy.enabled }"
+        v-if="canManage" type="button" :class="policy.enabled ? 'mcp-danger' : 'mcp-primary'"
         :disabled="saving" @click="changePolicy"
       >{{ saving ? 'Đang cập nhật…' : policy.enabled ? 'Tạm dừng MCP' : 'Mở lại MCP' }}</button>
     </template>
