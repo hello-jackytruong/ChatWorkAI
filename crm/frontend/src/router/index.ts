@@ -18,6 +18,9 @@ function chatbotPageProps(route: RouteLocationNormalized) {
     ...query,
     ...(id && { id }),
     canManage: resource === 'chatbot_history' ? auth.canAccess('chatbot_approval') : auth.canAccess(resource, 'edit'),
+    ...(resource === 'chatbot_history' && {
+      canTryDraft: auth.canAccess('chatbot', 'edit') && auth.canAccess('chatbot_agent') && auth.canAccess('ai'),
+    }),
     canPublish: auth.canAccess('chatbot_publish'),
     canCreate: auth.canAccess(resource, 'create'),
     canDelete: auth.canAccess(resource, 'delete'),

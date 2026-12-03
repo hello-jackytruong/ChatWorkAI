@@ -12,7 +12,7 @@ import * as agents from './service.js';
 import { consumeConnectionCheck, createConnectionSecret, revokeConnectionSecret, saveOrganizationConnection } from './connections.js';
 import * as docs from './documents.js';
 import * as lessons from './lessons.js';
-import { CatalogError, check, field, found } from './db.js';
+import { CatalogError, check, field, found, rows, sql } from './db.js';
 import { format, googleSource, maxBytes } from './ingest.js';
 import { viewer } from './scope.js';
 
@@ -98,6 +98,17 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
     preHandler: requireAnyGrant(['chatbot_agent', 'access'], ['chatbot', 'access']),
   }, (r) => agents.availableAssistants(org(r), query(r)));
   app.get(path + '/capabilities', agent(), (r) => capabilities(org(r)));
+  app.get(path + '/assistant-prompt-templates', agent(), async (_r, reply) => {
+    const [schema] = await rows<{ ready: boolean }>(sql`SELECT to_regclass('chatbot_prompt_templates') IS NOT NULL AS ready`);
+    if (!schema?.ready)
+      return reply.code(503).send({
+        code: 'CHATBOT_MIGRATION_REQUIRED',
+        error: 'Cơ sở dữ liệu chưa được nâng cấp cho thư viện mẫu chỉ dẫn.',
+      });
+    return { items: await rows<{ id: string; name: string; description: string; instructions: string }>(
+      sql`SELECT id,name,description,instructions FROM chatbot_prompt_templates ORDER BY id`,
+    ) };
+  });
   app.get(path + '/assistant-resource-options', agent(), async (r) =>
     agents.assistantResourceOptions(await viewer(r), field(query(r).assistantId, 160) || null),
   );

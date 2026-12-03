@@ -13,7 +13,7 @@ import { prisma, tenantTransaction } from '../../../shared/database/prisma-clien
 import { approveOperation } from './approval.js';
 import { readQuota } from './quota.js';
 import { authorizedRun, listHistoryConversations, listRuns, privateSessionMessage, runDetail, stats } from './history.js';
-import { runAssistant, defaultJudge } from './run.js';
+import { runAssistant } from './run.js';
 import { criteria, type Expectation } from './regression.js';
 import { compareRuns, runSummary, runTrace } from './history-projection.js';
 import { recordCaseResult, regressionCase, replay, replayWritable, type RegressionCase } from './replay.js';
@@ -136,7 +136,7 @@ async function simulate(r: FastifyRequest) {
       ...(b.now ? ['simulated_clock'] : []),
       ...(b.mentioned ? ['simulated_mention'] : []),
     ],
-    ...(decision.decision === 'judge' ? { judge: { instructions: defaultJudge } } : {}),
+    ...(decision.decision === 'judge' ? { judge: {} } : {}),
     blockedReason: decision.decision === 'silent' ? decision.reason : undefined,
   });
   return runDetail(await historyView(r), result.id);
@@ -225,13 +225,19 @@ export async function registerEngineRoutes(app: FastifyInstance) {
     await replayWritable(v, original);
     const expectation: Expectation = {};
     for (const key of criteria)
-      if (input[key]) expectation[key] = field(input[key], 1000, true);
+      if (input[key] != null && input[key] !== '') expectation[key] = field(input[key], 1000, true);
     check(Object.keys(expectation).length, 'Hãy nhập ít nhất một tiêu chí.');
     check(
       !expectation.expectedVerdict ||
         ['reply', 'silent', 'needs_staff'].includes(expectation.expectedVerdict),
       'Quyết định không hợp lệ.',
     );
+    if (expectation.expectedMessageCount)
+      check(/^(?:[0-9]|10)$/.test(expectation.expectedMessageCount), 'Số tin mong đợi phải từ 0 đến 10.');
+    if (expectation.expectedReaction)
+      check(['none','heart','like'].includes(expectation.expectedReaction), 'Cảm xúc mong đợi không hợp lệ.');
+    if (expectation.expectedReactionTarget)
+      check(/^(?:[1-9]|[1-3][0-9]|40)$/.test(expectation.expectedReactionTarget), 'Thứ tự tin đích phải từ 1 đến 40.');
     const key = randomUUID();
     await rows(sql`INSERT INTO chatbot_cases(id,org_id,run_id,principal_id,expectation)
       VALUES(${key},${v.orgId},${original.id},${v.userId},${JSON.stringify(expectation)}::jsonb) RETURNING id`);

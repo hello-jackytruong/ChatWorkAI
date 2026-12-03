@@ -39,11 +39,31 @@ for file in app.env compose.production.yml configure-nginx.sh validate-config.py
 done
 printf '%s\n' "$image" > "$release/image"
 
+# Mark releases that passed smoke tests with the ordered-delivery schema.
+action_capability=chatbot-action-schema-v1
+legacy_stopped=false
 switched=false
 committed=false
 rollback() {
   local code=$?
-  if [[ "$code" -ne 0 && "$switched" == true && "$committed" == false ]]; then
+  if [[ "$code" -ne 0 && "$committed" == false && ( "$switched" == true || "$legacy_stopped" == true ) ]]; then
+    if [[ "$legacy_stopped" == true ]]; then
+      local upgraded
+      # The migration may have committed on a previous failed deployment.
+      # shellcheck disable=SC2016
+      upgraded="$(compose "$release" exec -T db sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_deliveries')
+  AND attname='position' AND NOT attisdropped);
+SQL
+)" || upgraded=unknown
+      if [[ "$upgraded" != f ]]; then
+        if ! compose "$release" stop app; then
+          printf '%s\n' 'Could not confirm the CRM app stopped. Check the container before recovery.' >&2
+        fi
+        printf '%s\n' 'Legacy worker rollback is disabled. Deploy a compatible release and reconcile unresolved deliveries. Database backups are retained.' >&2
+        return
+      fi
+    fi
     if [[ -n "$previous" ]]; then
       if compose "$previous" up -d --no-deps --wait --wait-timeout 120 --pull never app &&
         compose "$previous" exec -T app npm run --silent deploy:smoke; then
@@ -83,6 +103,34 @@ docker --config "$incoming/docker-config" login ghcr.io --username "$actor" --pa
 compose "$release" pull app
 compose "$release" up -d --no-recreate --wait --wait-timeout 120 db redis
 
+# Check the immutable image before taking the current app offline.
+compose "$release" run --no-deps --rm -T --entrypoint sh app -c 'test -f prisma/migrations/20261203000100_chatbot_reply_actions/migration.sql'
+legacy_release=''
+if [[ -z "$previous" ]]; then
+  # A crashed first activation may have started an app before creating the current pointer.
+  existing_app="$(compose "$release" ps --all --quiet app)"
+  if [[ -n "$existing_app" ]]; then legacy_release="$release"; fi
+elif [[ ! -f "$previous/$action_capability" ]]; then
+  legacy_release="$previous"
+fi
+if [[ -n "$legacy_release" ]]; then
+  legacy_stopped=true
+  # SIGTERM requests a drain; the old app's shutdown watchdog may still interrupt an SDK call.
+  compose "$legacy_release" stop --timeout 30 app
+  inventory="$release/chatbot-unresolved-before-migration.csv"
+  # shellcheck disable=SC2016
+  compose "$release" exec -T db sh -c 'psql -Xq --csv -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$inventory.partial" <<'SQL'
+SELECT to_regclass('chatbot_deliveries') IS NOT NULL AS has_deliveries \gset
+\if :has_deliveries
+SELECT org_id,id,kind,status,attempt_id FROM chatbot_deliveries
+  WHERE status IN ('dispatching','unknown') ORDER BY org_id,id;
+\else
+SELECT NULL::text AS org_id,NULL::text AS id,NULL::text AS kind,NULL::text AS status,NULL::text AS attempt_id WHERE false;
+\endif
+SQL
+  mv "$inventory.partial" "$inventory"
+fi
+
 backup="$root/backups/$id.dump"
 # Expand PostgreSQL settings inside the database container.
 # shellcheck disable=SC2016
@@ -113,6 +161,7 @@ for attempt in 1 2 3 4 5 6; do
   sleep 5
 done
 [[ "$verified" == true ]] || die 'Public HTTPS verification failed for the expected CRM release.'
+touch "$release/$action_capability"
 ln -s "$release" "$root/current-$id"
 mv -Tf "$root/current-$id" "$root/current"
 committed=true

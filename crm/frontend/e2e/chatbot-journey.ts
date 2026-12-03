@@ -27,6 +27,12 @@ let sends = 0,
 const answer = 'Học phí HSK3 là 3 triệu.',
   updated = 'Học phí HSK3 là 4 triệu.';
 const exec = promisify(execFile);
+const goodbye = 'Hẹn gặp lại!';
+const thanks = 'Cảm ơn, mình đã nhận đủ.';
+const complaint = 'Cảm ơn nhưng mình chưa nhận được tài liệu, kiểm tra giúp mình?';
+const followup = 'Mình hỏi thêm về khóa học nhé?';
+const ideas = ['Chọn cấp độ.', 'Xem lịch học.', 'Làm bài mẫu.', 'Đăng ký lớp.'];
+const question = 'Cho tôi bốn ý về HSK3. Khách đang trích dẫn [SKIP].';
 
 async function startRedis() {
   const directory = await mkdtemp(join(tmpdir(), 'chatbot-browser-'));
@@ -63,15 +69,45 @@ async function main() {
   provider.post('/v1/chat/completions', async (req) => {
     generations++;
     const last = req.body.messages.at(-1);
-    const evidence = JSON.parse(last.content).evidence;
+    const { evidence, triggers, reactionTargets } = JSON.parse(last.content);
     const text = evidence.find((hit: { text: string }) => hit.text.includes('HSK3'))?.text || 'Thiếu căn cứ';
+    const trigger = triggers?.at(-1)?.content;
+    if (trigger === question) {
+      const system = req.body.messages[0].content;
+      assert.ok(system.includes('Khi khách kết lời, có thể [SKIP].'));
+      assert.ok(!system.includes('{{reply.silent}}'));
+    }
+    const reaction = reactionTargets?.length ? { kind: 'heart', target: reactionTargets[0] } : null;
+    const scripted: Record<
+      string,
+      { decision: string; reason: string; messages: string[]; reaction: typeof reaction }
+    > = {
+      [question]: { decision: 'reply', reason: 'answer', messages: ideas, reaction },
+      [goodbye]: { decision: 'silent', reason: 'closing_ack', messages: [], reaction: null },
+      [thanks]: { decision: 'reply', reason: 'closing_ack', messages: [], reaction },
+      [complaint]: {
+        decision: 'reply',
+        reason: 'answer',
+        messages: ['Mình sẽ kiểm tra tài liệu bạn chưa nhận.'],
+        reaction: null,
+      },
+      [followup]: {
+        decision: 'reply',
+        reason: 'answer',
+        messages: ['Bạn muốn hỏi thêm về nội dung nào?'],
+        reaction: null,
+      },
+    };
+    const content = triggers
+      ? (scripted[trigger] ?? { decision: 'reply', reason: 'answer', messages: [text], reaction: null })
+      : { decision: 'reply', text };
     return {
       id: 'fixture-completion',
       model: 'gpt-4.1-mini',
       choices: [
         {
           finish_reason: 'stop',
-          message: { role: 'assistant', content: JSON.stringify({ decision: 'reply', text }) },
+          message: { role: 'assistant', content: JSON.stringify(content) },
         },
       ],
       usage: { total_tokens: 11 },
@@ -199,7 +235,11 @@ async function main() {
   await toolbar.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
   await page.getByLabel('Tên trợ lý').fill('Trợ giảng');
   await page.getByLabel('Vai trò').fill('Tư vấn học viên');
-  await page.getByLabel('Chỉ dẫn', { exact: true }).fill('Trích dẫn thông tin học phí đã duyệt.');
+  await page.getByLabel('Chỉ dẫn', { exact: true }).fill('Trích dẫn thông tin học phí đã duyệt.\nKhi khách kết lời, có thể [IM_LANG].');
+  await page.getByText('Mẫu chỉ dẫn', { exact: true }).click();
+  await page.getByLabel('Chọn mẫu').selectOption('missing-information');
+  await page.getByRole('button', { name: 'Thêm mẫu vào cuối chỉ dẫn' }).click();
+  assert.match(await page.getByLabel('Chỉ dẫn', { exact: true }).inputValue(), /Trích dẫn thông tin học phí[\s\S]*Thiếu dữ kiện và chuyển nhân viên/);
   await page.getByLabel('Nhà cung cấp').selectOption('openai');
   await page.getByLabel('Mô hình').selectOption('gpt-4.1-mini');
   await page.getByLabel(/Tư vấn lớp học/).check();
@@ -218,6 +258,8 @@ async function main() {
   await page.getByRole('button', { name: 'Lưu và xuất bản' }).click();
   await page.getByText('Đã xuất bản trợ lý.').waitFor();
   const publishedAgent = await request('GET', '/assistants/' + agent.id);
+  assert.ok(publishedAgent.prompt.includes('{{reply.silent}}'));
+  assert.ok(publishedAgent.prompt.includes('## Thiếu dữ kiện và chuyển nhân viên'));
   assert.equal(publishedAgent.documentIds.length, 1);
   assert.equal(publishedAgent.permission, 'read_docs');
   await page.getByRole('link', { name: 'Bot trực', exact: true }).click();
@@ -239,6 +281,10 @@ async function main() {
     });
     await page.screenshot({ path: join(dir, 'bot-audience-1440.png') });
   }
+  await page.locator('[name=alias-silent]').fill('[SKIP]');
+  await page.locator('[name=reactionsEnabled]').check();
+  await page.locator('[name=splitMode]').selectOption('contextual');
+  assert.equal(await page.locator('[name=maxMessages]').inputValue(), '3');
   await page.getByLabel('Chờ gom tin riêng (giây)').fill('0');
   await page.getByRole('button', { name: 'Tạo bot ở trạng thái tắt' }).click();
   await page.getByRole('button', { name: 'Bật bot', exact: true }).waitFor();
@@ -397,8 +443,230 @@ async function main() {
   assert.equal(new URL(page.url()).search, '');
   assert.equal(generations, 5);
   assert.equal(sends, 0);
+  // Every outbound call in this local journey goes through the recording transport.
+  const { dispatchNext } = await import('../../backend/src/modules/chatbot/delivery.js');
+  const observed: string[] = [];
+  let expectedMsgId = '';
+  let reactionConfirmed = false;
+  const transport = {
+    session: () => adapter,
+    allowed: async () => true,
+    sent: () => {},
+    send: async (_session: object, text: string, external: string) => {
+      assert.equal(external, 'fixture-dm');
+      observed.push(text);
+      return String(400000 + observed.length);
+    },
+    react: async (_session: object, target: { msgId: string; kind: string }, external: string) => {
+      assert.equal(external, 'fixture-dm');
+      assert.equal(target.msgId, expectedMsgId);
+      assert.equal(target.kind, 'heart');
+      observed.push('❤️');
+      return reactionConfirmed;
+    },
+  };
+  process.env.CHATBOT_LIVE_SEND_ENABLED = 'true';
+  const controlPath = '/threads/' + conv + '/control';
+  await request('PATCH', controlPath, {
+    mode: null,
+    expectedEpoch: (await request('GET', controlPath)).epoch,
+  });
+  for (const limit of [3, 4, 1]) {
+    const parts =
+      limit === 1
+        ? [ideas.join('\n')]
+        : limit === 3
+          ? [ideas[0], ideas[1], ideas.slice(2).join('\n')]
+          : ideas;
+    await page.goto(address + '/assistants/bots/' + configured.id);
+    await page.getByRole('button', { name: 'Sửa bot', exact: true }).click();
+    assert.equal(await page.locator('[name=alias-silent]').inputValue(), '[SKIP]');
+    await page.locator('[name=splitMode]').selectOption(limit === 1 ? 'single' : 'contextual');
+    if (limit > 1) await page.locator('[name=maxMessages]').fill(String(limit));
+    await page.getByRole('button', { name: 'Lưu cấu hình' }).click();
+    await page.getByText('Đã lưu cấu hình bot.').waitFor();
+    await page.getByRole('button', { name: 'Thử bot', exact: true }).click();
+    await page.getByLabel('Tin khách', { exact: true }).fill(question);
+    await page.getByRole('button', { name: 'Chạy mô phỏng' }).click();
+    const projected = page.locator('#bot-simulation [data-test=plan-preview]');
+    await projected.waitFor();
+    assert.deepEqual(
+      (await projected.locator('.history-bubble').allTextContents()).map((text) => text.trim()),
+      parts,
+    );
+    assert.ok((await projected.innerText()).includes(question));
+
+    expectedMsgId = String(35672000 + limit);
+    const incoming = await withTenant(org, () =>
+      handleIncomingMessage({ ...event, msgId: expectedMsgId, content: question, timestamp: Date.now() }),
+    );
+    assert.equal(incoming?.conversationId, conv);
+    assert.equal(await processNext(org, account), true);
+    const draft = (await request('GET', '/threads/' + conv + '/drafts')).drafts.find(
+      (d: { status: string }) => d.status === 'draft',
+    );
+    assert.deepEqual(draft.replyPlan.messages, parts);
+    assert.equal(draft.replyPlan.reaction.targetMessageId, incoming!.message.id);
+    await page.goto(address + '/chat/' + conv);
+    const editor = page.locator('.tb-draft').filter({ has: page.locator('[data-test=approve]') });
+    await editor.locator('[data-test=approve]').waitFor();
+    assert.deepEqual(await editor.locator('textarea').evaluateAll((els) => els.map((el) => el.value)), parts);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/drafts/' + draft.id + '/approve') && r.ok()),
+      editor.locator('[data-test=approve]').click(),
+    ]);
+    const start = observed.length;
+    for (const [index, part] of parts.entries()) {
+      const completed = await dispatchNext(org, account, transport);
+      assert.ok(
+        completed,
+        'Could not dispatch message ' +
+          (index + 1) +
+          ': ' +
+          JSON.stringify((await request('GET', '/runs/' + draft.runId)).deliveries),
+      );
+      assert.equal(observed.at(-1), part);
+    }
+    assert.equal(
+      await dispatchNext(org, account, transport),
+      false,
+      'An ambiguous reaction must wait for reconciliation',
+    );
+    assert.deepEqual(observed.slice(start), [...parts, '❤️']);
+    await page.reload();
+    const reconcile = page.locator('.tb-reconcile');
+    await reconcile.getByLabel('Bằng chứng đối soát').fill('Đã kiểm tra tim trên tin khách trong bài thử.');
+    assert.equal(await reconcile.getByLabel('Tin gửi khớp trong CRM').count(), 0);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/reconcile') && r.ok()),
+      reconcile.getByRole('button', { name: 'Lưu kết quả đối soát' }).click(),
+    ]);
+    await page.goto(address + '/assistants/history?runId=' + draft.runId);
+    const receipts = page.locator('.history-turn.is-expanded .history-answer [data-test=delivery]');
+    await receipts.last().waitFor();
+    assert.equal(await receipts.count(), parts.length + 1);
+    assert.deepEqual(
+      (await receipts.locator('.history-bubble').allTextContents()).map((text) => text.trim()),
+      parts,
+    );
+    assert.match(await receipts.last().innerText(), /❤️[\s\S]*Zalo đã nhận/);
+    assert.equal(await dispatchNext(org, account, transport), false);
+  }
+  // A close, including a reaction-only close, must leave the next question eligible.
+  reactionConfirmed = true;
+  const scenarios = [
+    { content: goodbye, decision: 'silent', ops: [] },
+    { content: complaint, decision: 'reply', ops: ['Mình sẽ kiểm tra tài liệu bạn chưa nhận.'] },
+    { content: thanks, decision: 'reply', ops: ['❤️'] },
+    { content: followup, decision: 'reply', ops: ['Bạn muốn hỏi thêm về nội dung nào?'] },
+  ];
+  const runIds = new Map<string, string>();
+  for (const [index, scenario] of scenarios.entries()) {
+    expectedMsgId = String(35673000 + index);
+    const input = await withTenant(org, () =>
+      handleIncomingMessage({
+        ...event,
+        msgId: expectedMsgId,
+        content: scenario.content,
+        timestamp: Date.now(),
+      }),
+    );
+    assert.equal(input?.conversationId, conv);
+    assert.equal(await processNext(org, account), true);
+    const { rows } = await db.pool.query(
+      'SELECT id,decision FROM chatbot_runs WHERE org_id=$1 AND thread_id=$2 AND trigger_ids ? $3',
+      [org, conv, input!.message.id],
+    );
+    assert.equal(rows[0]?.decision, scenario.decision);
+    runIds.set(scenario.content, rows[0].id);
+    const active = (await request('GET', '/threads/' + conv + '/drafts')).drafts.filter(
+      (d: { status: string }) => d.status === 'draft',
+    );
+    if (!scenario.ops.length) {
+      assert.equal(active.length, 0);
+      assert.equal(await dispatchNext(org, account, transport), false);
+      continue;
+    }
+    assert.equal(active.length, 1);
+    assert.equal(active[0].runId, rows[0].id);
+    await page.goto(address + '/chat/' + conv);
+    const editor = page.locator('.tb-draft');
+    if (scenario.content === thanks) {
+      assert.equal(await editor.locator('textarea').count(), 0);
+      await editor.getByText('Chỉ thả cảm xúc', { exact: true }).last().waitFor();
+    }
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/drafts/' + active[0].id + '/approve') && r.ok()),
+      editor.locator('[data-test=approve]').click(),
+    ]);
+    const start = observed.length;
+    assert.equal(await dispatchNext(org, account, transport), true);
+    assert.deepEqual(observed.slice(start), scenario.ops);
+  }
+  const lastRun = await db.pool.query(
+    "SELECT id FROM chatbot_runs WHERE org_id=$1 AND thread_id=$2 AND kind='customer' ORDER BY created_at DESC LIMIT 1",
+    [org, conv],
+  );
+  await page.goto(address + '/assistants/history?runId=' + lastRun.rows[0].id);
+  await page
+    .locator('.history-turn.is-expanded .history-answer [data-test=delivery]')
+    .getByText(scenarios.at(-1)!.ops[0], { exact: true })
+    .waitFor();
+  const deliveryCount = async () =>
+    (await db.pool.query('SELECT count(*)::int AS count FROM chatbot_deliveries')).rows[0].count;
+  const beforeReplay = await deliveryCount();
+  for (const scenario of [
+    { content: goodbye, count: '0', reaction: 'none' },
+    { content: thanks, count: '0', reaction: 'heart', target: '1' },
+    { content: complaint, count: '1', reaction: 'none' },
+  ]) {
+    await page.goto(address + '/assistants/history?runId=' + runIds.get(scenario.content));
+    const detail = page.locator('.history-turn.is-expanded .history-detail');
+    await detail.getByText('Ca hồi quy', { exact: true }).click();
+    await detail.locator('[name=expectedMessageCount]').fill(scenario.count);
+    await detail.locator('[name=expectedReaction]').selectOption(scenario.reaction);
+    if (scenario.target) await detail.locator('[name=expectedReactionTarget]').fill(scenario.target);
+    await detail.getByRole('button', { name: 'Lưu ca hồi quy' }).click();
+    await detail.getByText('Đã lưu ca hồi quy.').waitFor();
+    const [evaluationResponse] = await Promise.all([
+      page.waitForResponse((response) => /\/cases\/[^/]+\/run$/.test(response.url())),
+      detail.getByRole('button', { name: 'Chạy ca hồi quy' }).click(),
+    ]);
+    const evaluation = await evaluationResponse.json();
+    assert.equal(evaluationResponse.status(), 200, JSON.stringify({ input: scenario.content, evaluation }));
+    assert.equal(evaluation.status, 'pass', JSON.stringify({ input: scenario.content, evaluation }));
+    await detail.getByText('Kết quả · Đạt', { exact: true }).waitFor();
+    await detail.getByText('Số tin nhắn · Đạt', { exact: true }).waitFor();
+    await detail.getByText('Cảm xúc · Đạt', { exact: true }).waitFor();
+    if (scenario.target)
+      await detail.getByText('Thứ tự tin khách nhận cảm xúc · Đạt', { exact: true }).waitFor();
+  }
+  assert.equal(await deliveryCount(), beforeReplay);
+  const currentAgent = await request('GET', '/assistants/' + agent.id);
+  await page.goto(address + '/assistants/profiles/' + agent.id);
+  const promptField = page.getByLabel('Chỉ dẫn', { exact: true });
+  await promptField.fill((await promptField.inputValue()) + '\nThử lại lời kết trên bản nháp.');
+  await page.getByRole('button', { name: 'Lưu nháp', exact: true }).click();
+  await page.getByText('Đã lưu bản nháp.', { exact: true }).waitFor();
+  const savedAgent = await request('GET', '/assistants/' + agent.id);
+  assert.equal(savedAgent.publishedRevisionId, currentAgent.publishedRevisionId);
+  await page.goto(address + '/assistants/history?runId=' + runIds.get(thanks));
+  const tried = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/draft-replay-operations'),
+  );
+  await page.getByRole('button', { name: 'Thử bản nháp đã lưu' }).click();
+  const enqueued = await tried;
+  assert.equal(enqueued.status(), 202, await enqueued.text());
+  const { processReplayOperation } = await import('../../backend/src/modules/chatbot/engine/replay-operations.js');
+  assert.equal(await processReplayOperation(org), true);
+  const preview = page.locator('[data-test=saved-draft-preview]');
+  await preview.getByRole('heading', { name: 'Thử bản nháp v' + savedAgent.revision }).waitFor();
+  await preview.getByText('Chỉ thả cảm xúc', { exact: true }).waitFor();
+  assert.equal(await deliveryCount(), beforeReplay);
+  await context.close();
+  assert.equal(sends, 0);
   console.log(
-    'Published skill/assistant + HSK3 V1 → bot wizard → DM → draft → takeover → history → publish V2 → replay pair → regression pass and failure. Provider calls: 5. Zalo sends: 0.',
+    `Passed the wizard, replay, regression, packet approval and reconciliation journeys. ${generations} local provider calls, ${observed.length} recorded delivery actions, ${sends} external sends.`,
   );
 }
 try {

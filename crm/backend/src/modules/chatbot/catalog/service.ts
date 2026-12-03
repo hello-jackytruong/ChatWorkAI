@@ -1,3 +1,4 @@
+import { renderReplyInstructions, type ReplyBehavior } from '../reply-behavior.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { tenantTransaction } from '../../../shared/database/prisma-client.js';
@@ -230,7 +231,7 @@ export async function getAssistantRevision(org: string, id: string, rid: string)
   );
   return { ...row.payload, id: row.id, revision: row.revision, createdAt: row.createdAt };
 }
-export async function compileAssistant(org: string, id: string, revisionId?: string) {
+export async function compileAssistant(org: string, id: string, revisionId?: string, behavior?: ReplyBehavior) {
   const current = await assistant(org, id);
   check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
   const rid = revisionId ?? current.publishedRevisionId;
@@ -244,7 +245,7 @@ export async function compileAssistant(org: string, id: string, revisionId?: str
     ...rev,
     id,
     revisionId: rid,
-    instructions: [rev.role, rev.prompt, ...skills.map((s) => s.name + '\n' + s.instructions)]
+    instructions: [rev.role, renderReplyInstructions(rev.prompt, behavior), ...skills.map((s) => s.name + '\n' + s.instructions)]
       .filter(Boolean)
       .join('\n\n'),
   };
@@ -259,14 +260,14 @@ export async function savedAssistantDraft(v: Viewer, id: string, expected: unkno
   return { draft, draftRevision: current.revision };
 }
 
-export async function compileAssistantDraft(org: string, id: string, draft: AssistantFields) {
+export async function compileAssistantDraft(org: string, id: string, draft: AssistantFields, behavior?: ReplyBehavior) {
   const [skills] = await Promise.all([
     resolveSkills(org, draft.skillRevisionIds),
     validateCapability(org, draft, true),
   ]);
   return {
     ...draft, id, revisionId: null,
-    instructions: [draft.role, draft.prompt, ...skills.map(skill => skill.name + '\n' + skill.instructions)]
+    instructions: [draft.role, renderReplyInstructions(draft.prompt, behavior), ...skills.map(skill => skill.name + '\n' + skill.instructions)]
       .filter(Boolean).join('\n\n'),
   };
 }

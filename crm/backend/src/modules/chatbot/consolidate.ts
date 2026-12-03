@@ -73,6 +73,13 @@ export async function consolidateBotReferences(tx: Db, from: string, to: string)
       source_hash=CASE WHEN source_hash=${hash} THEN source_hash ELSE NULL END WHERE org_id=${org} AND account_id=${account} AND message_id=${d.id}`;
     await tx.$executeRaw`INSERT INTO chatbot_message_aliases(org_id,account_id,original_id,message_id,source_hash)
       VALUES(${org},${account},${d.id},${d.target},${hash})`;
+    // Duplicate message deletion cascades its reactions. Keep the observed state under the canonical message.
+    await tx.$executeRaw`INSERT INTO message_reactions(id,message_id,reactor_id,reactor_source,reactor_name,emoji,created_at)
+      SELECT gen_random_uuid()::text,${d.target},reactor_id,reactor_source,reactor_name,emoji,created_at
+      FROM message_reactions WHERE message_id=${d.id}
+      ON CONFLICT(message_id,reactor_id,emoji) DO NOTHING`;
+    await tx.$executeRaw`UPDATE chatbot_deliveries SET target_message_id=${d.target},
+      trigger_ids=array_replace(trigger_ids,${d.id},${d.target}) WHERE org_id=${org} AND account_id=${account} AND target_message_id=${d.id}`;
     await tx.$executeRaw`UPDATE chatbot_deliveries SET message_id=${d.target} WHERE org_id=${org} AND account_id=${account} AND message_id=${d.id}`;
   }
   await tx.$executeRaw`UPDATE chatbot_runs SET original_thread_id=coalesce(original_thread_id,thread_id),thread_id=${to}

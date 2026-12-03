@@ -15,6 +15,7 @@ import {
   type Peer,
 } from '@/api/chatbot';
 import OperationStatus from './OperationStatus.vue';
+import { aliasErrors, defaultReplyBehavior, replyActionLabels } from '@/composables/chatbot-reply-behavior';
 import PeerPicker from './PeerPicker.vue';
 
 const props = defineProps<{
@@ -36,6 +37,7 @@ const config = ref<Policy>(
   old
     ? structuredClone(toRaw(old.config))
     : {
+        replyBehavior: defaultReplyBehavior(),
         audience: 'nhom',
         automateGroups: false,
         replyWhen: 'mention',
@@ -57,6 +59,18 @@ const config = ref<Policy>(
       },
 );
 
+const errors = computed(() => config.value.replyBehavior ? aliasErrors(config.value.replyBehavior.aliases) : {});
+const badLimit = computed(() => {
+  const n = config.value.replyBehavior?.maxMessages;
+  return !!config.value.replyBehavior && (!Number.isInteger(n) || n! < 1 || n! > 10);
+});
+let lastValidLimit = config.value.replyBehavior?.maxMessages ?? 3;
+watch(() => config.value.replyBehavior?.maxMessages, limit => {
+  if (limit !== undefined && !badLimit.value) lastValidLimit = limit;
+});
+watch(() => config.value.replyBehavior?.splitMode, mode => {
+  if (mode === 'single' && badLimit.value) config.value.replyBehavior!.maxMessages = lastValidLimit;
+});
 type AudienceChoice = 'automate' | Policy['audience'];
 const audiences: { value: AudienceChoice; label: string; hint: string }[] = [
   {
@@ -190,6 +204,7 @@ function removeUnboundPeers() {
 }
 function save() {
   if (
+    badLimit.value || Object.keys(errors.value).length > 0 ||
     !selected.value.length ||
     !name.value.trim() ||
     !agent.value ||
@@ -220,6 +235,9 @@ function save() {
     mode: mode.value,
     config: {
       ...channelConfig,
+      ...(c.replyBehavior && { replyBehavior: { ...c.replyBehavior, aliases: Object.fromEntries(
+        Object.entries(c.replyBehavior.aliases).map(([action, label]) => [action, label.trim().normalize('NFC')]),
+      ) } }),
       exceptions: c.exceptions.map(({ permission: _, ...exception }) => exception),
       startTime: c.startTime || null,
       endTime: c.endTime || null,
@@ -341,6 +359,32 @@ function save() {
         </div>
       </section>
 
+      <section class="bot-settings-section cb-stack">
+        <h3>Phản hồi theo ngữ cảnh</h3>
+        <button v-if="!config.replyBehavior" type="button" name="enableReplyBehavior"
+          @click="config.replyBehavior = defaultReplyBehavior()">Thiết lập phản hồi theo ngữ cảnh</button>
+        <template v-else>
+          <label class="cb-check"><input name="allowClosingSilence" type="checkbox" v-model="config.replyBehavior.allowClosingSilence" /> Cho phép im lặng khi khách kết lời</label>
+          <label class="cb-check"><input name="reactionsEnabled" type="checkbox" v-model="config.replyBehavior.reactionsEnabled" /> Cho phép thả tim hoặc thích vào tin khách</label>
+          <label>Cách chia tin
+            <select name="splitMode" v-model="config.replyBehavior.splitMode">
+              <option value="single">Một tin</option><option value="contextual">Tách theo ngữ cảnh</option>
+            </select>
+          </label>
+          <label v-if="config.replyBehavior.splitMode === 'contextual'">Số tin tối đa mỗi lượt
+            <input type="number" name="maxMessages" min="1" max="10" step="1" required v-model.number="config.replyBehavior.maxMessages" />
+            <small>Mặc định tối đa 3 tin. Bot có thể chỉ gửi 1 tin khi đủ ý.</small>
+            <small class="cb-error" v-if="badLimit">Chọn số nguyên từ 1 đến 10.</small>
+          </label>
+          <fieldset class="cb-grid">
+            <legend>Ký hiệu trong chỉ dẫn của trợ lý</legend>
+            <label v-for="(label, key) in replyActionLabels" :key="key">{{ label }}
+              <input :name="'alias-' + key" v-model="config.replyBehavior.aliases[key]" :aria-invalid="!!errors[key]" required />
+              <small class="cb-error" v-if="errors[key]">{{ errors[key] }}</small>
+            </label>
+          </fieldset>
+        </template>
+      </section>
       <section class="bot-settings-section cb-stack">
         <fieldset class="bot-radio-field">
           <legend>Bot trả lời ai</legend>

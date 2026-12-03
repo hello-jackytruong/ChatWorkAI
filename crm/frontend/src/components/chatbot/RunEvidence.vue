@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { api } from '@/api/index';
+import DeliveryReceipts from './DeliveryReceipts.vue';
+import ReplyPlanPreview from './ReplyPlanPreview.vue';
 import OperationStatus from './OperationStatus.vue';
 import {
   chatbot,
   useOperation,
+  runTargets,
   pathId,
   dateLabel,
   details,
@@ -70,6 +73,9 @@ const stepNames: Record<string, string> = {
 };
 const reasons: Record<string, string> = {
   generated: 'Đã soạn câu trả lời',
+  answer: 'Đã soạn câu trả lời',
+  closing_ack: 'Khách xác nhận kết lời',
+  invalid_reply_plan: 'Đề xuất không hợp lệ, cần nhân viên xử lý',
   staff_requested: 'Cần nhân viên xác nhận thêm',
   missing_evidence: 'Thiếu nguồn để trả lời',
   outside_shift: 'Ngoài giờ trực',
@@ -132,7 +138,11 @@ const kindNames: Record<string, string> = {
       <strong>Tin đầu vào</strong>
       <p class="cb-body">{{ run.input }}</p>
     </div>
-    <div v-if="run.text && !embedded">
+    <div v-if="run.replyPlan && run.evidenceAvailable !== false && !embedded">
+      <strong>Đề xuất của trợ lý</strong>
+      <ReplyPlanPreview :plan="run.replyPlan" :targets="runTargets(run)" />
+    </div>
+    <div v-else-if="run.text && run.evidenceAvailable !== false && !embedded">
       <strong>Nội dung đã tạo</strong>
       <p class="cb-body">{{ run.text }}</p>
     </div>
@@ -143,24 +153,17 @@ const kindNames: Record<string, string> = {
     </details>
     <details v-if="run.draft">
       <summary>Bản nháp · {{ stateNames[run.draft.status] || run.draft.status }}</summary>
-      <p class="cb-body">Nội dung ban đầu · {{ run.draft.originalText ?? 'Không còn khả dụng' }}</p>
-      <p class="cb-body">Nội dung sau chỉnh sửa · {{ run.draft.text ?? 'Không còn khả dụng' }}</p>
+      <template v-if="run.draft.originalPlan && run.evidenceAvailable !== false">
+        <strong>Đề xuất ban đầu</strong><ReplyPlanPreview :plan="run.draft.originalPlan" :targets="runTargets(run)" />
+      </template>
+      <p v-else class="cb-body">Nội dung ban đầu · {{ run.evidenceAvailable !== false ? (run.draft.originalText ?? 'Không còn khả dụng') : 'Không còn khả dụng' }}</p>
+      <template v-if="run.draft.replyPlan && run.evidenceAvailable !== false">
+        <strong>Sau chỉnh sửa</strong><ReplyPlanPreview :plan="run.draft.replyPlan" :targets="runTargets(run)" />
+      </template>
+      <p v-else class="cb-body">Nội dung sau chỉnh sửa · {{ run.evidenceAvailable !== false ? (run.draft.text ?? 'Không còn khả dụng') : 'Không còn khả dụng' }}</p>
       <p v-if="run.draft.approvedBy" class="cb-muted">Người duyệt · {{ run.draft.approvedBy }}</p>
     </details>
-    <section v-if="run.deliveries?.length">
-      <h3>Giao nhận</h3>
-      <article v-for="(d, i) in run.deliveries" :key="i">
-        <strong>{{ stateNames[d.status] || d.status }}</strong>
-        <p class="cb-body">{{ d.text ?? 'Nội dung không còn khả dụng' }}</p>
-        <p class="cb-muted">
-          ID Zalo · {{ d.remoteId || 'Chưa có' }} · ID tin CRM · {{ d.messageId || 'Chưa có' }}
-        </p>
-        <p v-if="d.deliveredAt || d.readAt" class="cb-muted">
-          Giao · {{ dateLabel(d.deliveredAt) || 'Chưa có xác nhận' }} · Đọc ·
-          {{ dateLabel(d.readAt) || 'Chưa có xác nhận' }}
-        </p>
-      </article>
-    </section>
+    <DeliveryReceipts v-if="run.deliveries?.length" :run />
     <section v-if="run.operations?.length">
       <h3>Thao tác nghiệp vụ</h3>
       <OperationStatus :busy :error :notice />

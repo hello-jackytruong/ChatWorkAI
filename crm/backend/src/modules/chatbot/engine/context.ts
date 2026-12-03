@@ -1,3 +1,5 @@
+import type { ReplyPlan } from '../reply-behavior.js';
+import { groundedContextualReply } from './grounding.js';
 import { Prisma } from '@prisma/client';
 import { rows, sql } from '../catalog/db.js';
 import { contextScope, type KnowledgeScope } from '../catalog/scope.js';
@@ -13,7 +15,7 @@ import { checkAssistantEvidence, draftSkillsAvailable } from '../catalog/service
 import { loadBot, scopedSql } from '../store.js';
 import { draftScope, draftTrialSourcePolicy, recordedDraftTrial } from './draft-trial-snapshot.js';
 import { createHash } from 'node:crypto';
-import { maxRunInputs, pinMessages, resolvePinned, type Pin } from './inputs.js';
+import { maxRunInputs, pinMessages, replyTurnData, resolvePinned, type Pin } from './inputs.js';
 import { columns, getRun, references, steps, type RunRow, type RunInput, type SourceRef } from './store.js';
 
 export const scopeFor = (
@@ -65,7 +67,7 @@ export const runSourcePolicy = (row: RunRow) =>
 
 export const asRefs = (hits: SourceRef[]) =>
   hits.map(({ documentId, versionId, chunkId }) => ({ documentId, versionId, chunkId }));
-const select = { id: true, content: true, isDeleted: true, senderType: true, sentAt: true, createdAt: true };
+const select = { id: true, content: true, isDeleted: true, senderType: true, senderUid: true, zaloMsgId: true, zaloCliMsgId: true, quote: true, sentAt: true, createdAt: true };
 export async function messages(i: RunInput) {
   if (!i.threadId) return { pins: [] as Pin[], lines: [] as ReturnType<typeof resolvePinned> };
   const where = {
@@ -103,16 +105,24 @@ export async function messages(i: RunInput) {
   )
     throw new Error('input_unavailable');
   const cutoff = triggers.length
-    ? new Date(Math.max(...triggers.map((r) => r.sentAt.getTime())))
+    ? new Date((i.botConfig?.replyBehavior ? Math.min : Math.max)(...triggers.map((r) => r.sentAt.getTime())))
     : new Date();
   const history = await prisma.message.findMany({
     where: { ...where, isDeleted: false, sentAt: { lte: cutoff }, id: { notIn: triggerIds } },
     select,
     orderBy: [{ sentAt: 'desc' }, { id: 'desc' }],
-    take: Math.max(0, 24 - triggers.length),
+    take: Math.max(i.botConfig?.replyBehavior ? 4 : 0, 24 - triggers.length),
   });
   const ordered = [...history.reverse(), ...triggerIds.map((id) => triggers.find((t) => t.id === id)!)];
-  const pins = pinMessages(ordered);
+  const metadata = i.policyContext?.group && ordered.length
+    ? await rows<{ id:string; sender:string | null; owner:string | null }>(sql`SELECT message_id id,
+        metadata->>'senderId' sender, metadata->>'quoteOwner' owner FROM chatbot_ingress
+        WHERE org_id=${i.orgId} AND message_id IN (${Prisma.join(ordered.map(row => row.id))})`)
+    : [];
+  const speakers = new Map(metadata.map(row => [row.id, row]));
+  const pins = pinMessages(ordered.map(row => ({ ...row,
+    senderUid: row.senderUid || speakers.get(row.id)?.sender, quoteOwner: speakers.get(row.id)?.owner,
+  })));
   return { pins, lines: resolvePinned(pins, ordered) };
 }
 export async function sourcesFor(row: RunRow, historical: boolean, scope: KnowledgeScope = scopeFor(row), events?: Awaited<ReturnType<typeof steps>>) {
@@ -123,6 +133,31 @@ export async function sourcesFor(row: RunRow, historical: boolean, scope: Knowle
     ),
   );
 }
+/** Recheck edited AI text against the originating turn's evidence, without running a new retrieval. */
+export async function approvedReplyGrounded(orgId: string, runId: string, plan: ReplyPlan, group: boolean): Promise<boolean> {
+  const row = await getRun(orgId, runId);
+  if (!row || row.kind !== 'customer' || row.decision !== 'reply' || !row.threadId || !row.accountId) return false;
+  const policy = await liveSourcePolicy(row);
+  if (!policy || policy.revisionId !== row.revisionId || !(await evidenceAvailable(row, false, policy.scope))) return false;
+  const location = { conversationId: row.threadId, conversation: { orgId, zaloAccountId: row.accountId, deletedAt: null } };
+  const pinned = row.pins.length ? (await messages({
+    orgId, kind: row.kind, principalId: row.principalId, assistantId: row.assistantId,
+    accountId: row.accountId, threadId: row.threadId, pins: row.pins,
+  })).lines : undefined;
+  const lines = pinned ?? await prisma.message.findMany({
+    where: { ...location, id: { in: row.triggerIds }, senderType: 'contact', isDeleted: false },
+    select: { id: true, content: true },
+  });
+  const byId = new Map(lines.map(line => [line.id, line.content]));
+  const inputs = row.triggerIds.map(id => byId.get(id));
+  if (!inputs.length || inputs.some(text => text == null)) return false;
+  const question = inputs.join('\n');
+  const answer = plan.messages.join('\n');
+  const hits = await sourcesFor(row, false, policy.scope);
+  const offer = pinned && row.reason === 'accepted_offer' ? replyTurnData(pinned, row.triggerIds, group).precedingOffer : undefined;
+  return hits.every(hit => hit !== null) && groundedContextualReply(question, answer, hits, row.reason, offer);
+}
+
 export async function evidenceAvailable(row: RunRow, historical: boolean, scope: KnowledgeScope = scopeFor(row)) {
   if (!row.revisionId && row.kind !== 'draft_trial') return !row.text;
   try {

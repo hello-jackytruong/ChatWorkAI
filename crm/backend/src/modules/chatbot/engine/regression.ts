@@ -1,6 +1,8 @@
 import type { RunRow, Step } from './store.js';
 
-export const criteria = ['expectedVerdict', 'expectedSource', 'expectedTool', 'requiredText', 'forbiddenText'] as const;
+import { storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
+
+export const criteria = ['expectedVerdict', 'expectedSource', 'expectedTool', 'requiredText', 'forbiddenText', 'expectedMessageCount', 'expectedReaction', 'expectedReactionTarget'] as const;
 export type Expectation = Partial<Record<(typeof criteria)[number], string>>;
 type VisibleSource = { documentId?: string; versionId?: string; chunkId?: string; title?: string; unavailable?: boolean };
 
@@ -8,8 +10,13 @@ const clean = (text: string) => text.normalize('NFC').toLocaleLowerCase('vi').re
 
 export function evaluateRegression(
   expectation: Expectation,
-  result: { decision: RunRow['decision']; reason: string | null; text: string | null; evidenceAvailable: boolean; steps: Step[] },
+  result: { kind?: RunRow['kind']; input?: string | null; decision: RunRow['decision']; reason: string | null; text: string | null; evidenceAvailable: boolean; steps: Step[]; replyPlan?: ReplyPlan | null; triggerIds?: string[] },
 ) {
+  const plan = storedReplyPlan(result);
+  const synthetic = (result.kind === 'simulation' || result.kind === 'replay') &&
+    result.input?.trim() && result.triggerIds?.length === 0;
+  const targets = synthetic ? ['simulation:m1'] : result.triggerIds ?? [];
+  const targetIndex = plan.reaction ? targets.indexOf(plan.reaction.targetMessageId) : -1;
   const text = clean(result.text ?? '');
   const sources = result.steps.flatMap(event => (event.detail.sources ?? []) as VisibleSource[]);
   const tools = result.steps.filter(event => event.kind === 'tool' && ['ok', 'proposed', 'applied'].includes(event.status));
@@ -21,6 +28,9 @@ export function evaluateRegression(
     if (!expected) return [];
     const matches = (actual: string) => clean(actual) === clean(expected);
     const outcomes = {
+      expectedMessageCount: String(plan.messages.length) === expected,
+      expectedReaction: (plan.reaction?.kind ?? 'none') === expected,
+      expectedReactionTarget: targetIndex >= 0 && String(targetIndex + 1) === expected,
       expectedVerdict: matches(result.decision),
       expectedSource: sources.some(source => !source.unavailable &&
         [source.documentId, source.versionId, source.chunkId, source.title].some(value => value && matches(value))),

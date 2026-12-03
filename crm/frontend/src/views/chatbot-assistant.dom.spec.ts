@@ -87,3 +87,129 @@ it('links a persisted private chat approval to the authenticated settings previe
   expect(wrapper.find('a[href^="https://untrusted.example"]').exists()).toBe(false);
   wrapper.unmount();
 });
+
+it('inserts at the cursor and saves shared actions independently of bot-specific aliases', async () => {
+  const agent = {
+    id: 'a',
+    name: 'Chung',
+    prompt: 'A {{reply.heart}} B',
+    model: 'm',
+    provider: 'openai',
+    skillRevisionIds: [],
+    toolAllowlist: [],
+    revision: 1,
+  };
+  const aliases = { silent: '[IM_LANG]', heart: '[TIM]', like: '[LIKE]', split: '[TACH_TIN]' };
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/capabilities')
+      ? { providers: [] }
+      : url.endsWith('/bots')
+        ? {
+            bots: [
+              {
+                id: 'a1',
+                assistantId: 'a',
+                name: 'Bot A',
+                config: { replyBehavior: { aliases: { ...aliases, heart: '[YÊU]' } } },
+              },
+              {
+                id: 'b1',
+                assistantId: 'a',
+                name: 'Bot B',
+                config: { replyBehavior: { aliases: { ...aliases, heart: '[LIKE]', like: '[YÊU]' } } },
+              },
+            ],
+          }
+        : url.endsWith('/assistants')
+          ? { items: [agent] }
+          : url.endsWith('assistant-resource-options')
+            ? { documents: [], connections: [] }
+            : { items: [] },
+  }));
+  put.mockRejectedValue({ response: { status: 409 } });
+  const w = mount(Assistants, { props: { id: 'a' }, global: { stubs: { RouterLink: true } } });
+  await flushPromises();
+  const field = w.get<HTMLTextAreaElement>('[name=prompt]');
+  expect(field.element.value).toBe('A [TIM] B');
+  await w.get('[name=aliasBot]').setValue('a1');
+  expect(field.element.value).toBe('A [YÊU] B');
+  field.element.setSelectionRange(2, 2);
+  await w.get('[data-test=insert-split]').trigger('click');
+  expect(field.element.value).toBe('A [TACH_TIN][YÊU] B');
+  await field.setValue(field.element.value + ' [YÊU] [YÊUX]');
+  await w.get('[name=aliasBot]').setValue('b1');
+  expect(field.element.value).toBe('A [TACH_TIN][LIKE] B [LIKE] [YÊUX]');
+  await w.get('form').trigger('submit');
+  expect(put).toHaveBeenCalledWith(
+    '/chatbot/assistants/a',
+    expect.objectContaining({ prompt: 'A {{reply.split}}{{reply.heart}} B {{reply.heart}} [YÊUX]' }),
+  );
+});
+
+it('previews an attached legacy bot with only its applicable rules and preserves the shared draft', async () => {
+  const agent = {
+    id: 'a',
+    name: 'Trợ lý',
+    prompt: 'Chào khách. Kết lời {{reply.heart}}. Xưng em.',
+    skillRevisionIds: [],
+    toolAllowlist: [],
+    revision: 1,
+  };
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/capabilities')
+      ? { providers: [] }
+      : url.endsWith('/bots')
+        ? { bots: [{ id: 'legacy', name: 'Bot cũ', assistantId: 'a', config: {} }] }
+        : url.endsWith('/assistants')
+          ? { items: [agent] }
+          : url.endsWith('assistant-resource-options')
+            ? { documents: [], connections: [] }
+            : { items: [] },
+  }));
+  const w = mount(Assistants, { props: { id: 'a' }, global: { stubs: { RouterLink: true } } });
+  await flushPromises();
+  await w.get('[name=aliasBot]').setValue('legacy');
+  expect(w.get('[data-test=prompt-preview]').text()).toBe('Chào khách. Xưng em.');
+  expect(w.get<HTMLTextAreaElement>('[name=prompt]').element.value).toBe('Chào khách. Kết lời [TIM]. Xưng em.');
+});
+
+it('adds a selected template to editable instructions without overwriting or publishing', async () => {
+  const agent = {
+    id: 'a',
+    name: 'Trợ lý',
+    prompt: 'Chỉ trả lời về khóa học.',
+    skillRevisionIds: [],
+    toolAllowlist: [],
+    revision: 1,
+  };
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/capabilities') ? { providers: [] }
+      : url.endsWith('/assistants') ? { items: [agent] }
+      : url.endsWith('/assistant-prompt-templates') ? { items: [
+        { id: 'one', name: 'Một', description: 'Mẫu một', instructions: 'Giữ nguyên.' },
+        { id: 'two', name: 'Hai', description: 'Mẫu hai', instructions: 'Khi kết lời có thể {{reply.heart}}.' },
+      ] }
+      : url.endsWith('assistant-resource-options') ? { documents: [], connections: [] }
+      : { items: [] },
+  }));
+  put.mockClear();
+  put.mockRejectedValue({ response: { status: 409 } });
+  const w = mount(Assistants, { props: { id: 'a' }, global: { stubs: { RouterLink: true } } });
+  await flushPromises();
+  const input = w.get<HTMLTextAreaElement>('[name=prompt]');
+  expect(input.element.value).toBe(agent.prompt);
+  const details = w.get<HTMLDetailsElement>('[data-test=prompt-templates]');
+  details.element.open = true;
+  await details.trigger('toggle');
+  await flushPromises();
+  await w.get('[name=promptTemplate]').setValue('two');
+  expect(w.get('.prompt-template-preview').text()).toBe('Khi kết lời có thể [TIM].');
+  await w.get('[data-test=insert-prompt-template]').trigger('click');
+  expect(input.element.value).toBe(agent.prompt + '\n\nKhi kết lời có thể [TIM].');
+  expect(put).not.toHaveBeenCalled();
+  await input.setValue(input.element.value.replace('Khi kết lời', 'Chỉ khi phù hợp'));
+  await w.get('form').trigger('submit');
+  expect(put).toHaveBeenCalledWith('/chatbot/assistants/a', expect.objectContaining({
+    prompt: agent.prompt + '\n\nChỉ khi phù hợp có thể {{reply.heart}}.',
+  }));
+});

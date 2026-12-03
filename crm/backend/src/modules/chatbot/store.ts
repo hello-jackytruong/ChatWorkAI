@@ -122,11 +122,11 @@ export async function invalidate(db: Db, org: string, threadId: string) {
 export async function humanAction(
   db: Db,
   thread: Thread,
-  kind: 'compose' | 'manual' | 'takeover',
+  kind: 'compose' | 'manual' | 'observed_manual' | 'takeover',
   minutes: number,
   userId: string | null,
 ) {
-  if (kind !== 'takeover') {
+  if (kind === 'compose' || kind === 'manual') {
     const [open] = await db.$queryRaw<
       { id: string }[]
     >`SELECT id FROM chatbot_deliveries WHERE org_id=${thread.orgId}
@@ -135,7 +135,7 @@ export async function humanAction(
   }
   await invalidate(db, thread.orgId, thread.id);
   await db.$executeRaw`UPDATE chatbot_threads SET epoch=epoch+1, claim=NULL,lease_until=NULL,
-    hold_until=now()+make_interval(secs=>${minutes * 60}::int),hold_kind=${kind},hold_owner=${userId},
+    hold_until=now()+make_interval(secs=>${minutes * 60}::int),hold_kind=${kind === 'observed_manual' ? 'manual' : kind},hold_owner=${userId},
     ready_at=CASE WHEN ready_at IS NULL THEN NULL ELSE greatest(ready_at,now()+make_interval(secs=>${minutes * 60}::int)) END
     WHERE id=${thread.id} AND org_id=${thread.orgId}`;
   if (kind !== 'compose')

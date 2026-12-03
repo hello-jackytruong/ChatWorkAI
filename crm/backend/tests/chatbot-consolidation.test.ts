@@ -56,6 +56,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
       vi.unstubAllEnvs();
     });
     it('defers unknown delivery, then preserves aliases, pinned inputs and origin-only document scope', async () => {
+      await db.pool.query(`INSERT INTO chatbot_deliveries(id,org_id,thread_id,bot_id,run_id,account_id,chat_thread_id,epoch,bot_revision,text,trigger_ids,status,
+        position,action_type,reaction_kind,target_message_id,reaction_actor_uid,reaction_receipt)
+        VALUES('reaction','org','old','bot','earlier','account','old-t',0,1,'','{duplicate}','accepted',0,'reaction','like','duplicate','own','{"source":"sdk"}');
+        INSERT INTO message_reactions(id,message_id,reactor_id,reactor_source,emoji) VALUES('observed','duplicate','own','zalo','👍')`);
       expect((await merge(contact)).conversationsRemoved).toBe(0);
       await db.pool.query("UPDATE chatbot_deliveries SET status='queued' WHERE id='intent'");
       expect((await merge(contact)).conversationsRemoved).toBe(1);
@@ -73,6 +77,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
         (await db.pool.query("SELECT mode_override FROM chatbot_threads WHERE id='target-t'")).rows[0]
           .mode_override,
       ).toBe('human');
+      expect((await db.pool.query("SELECT target_message_id,trigger_ids,status,message_id FROM chatbot_deliveries WHERE id='reaction'")).rows)
+        .toEqual([{target_message_id:'keep',trigger_ids:['keep'],status:'accepted',message_id:null}]);
+      expect((await db.pool.query("SELECT reactor_id,emoji FROM message_reactions WHERE message_id='keep'")).rows)
+        .toEqual([{reactor_id:'own',emoji:'👍'}]);
       const data = (
         await db.pool.query(
           "SELECT thread_id,original_thread_id,pins,trigger_ids FROM chatbot_runs WHERE id='run'",

@@ -89,6 +89,10 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 | `MCP_PAT_ZALO_ENABLED` | Nhóm token cho nick, nhóm Zalo và Marketing bật mặc định. Đặt `false` để dừng các nhóm này. |
 | `ZALO_LABEL_SYNC_ENABLED`, `ZALO_PRESENCE_SYNC_ENABLED`, `ZALO_FRIEND_SYNC_ENABLED` | Mặc định bật. Đặt từng biến thành `false` để tắt tác vụ đồng bộ nền tương ứng. |
 
+### Kiểm tra pull request vào crm
+
+GitHub yêu cầu check **CRM PR checks**. Check chỉ đạt khi cả `tests` và `build_smoke` đều thành công. Môi trường production được triển khai khi nhánh `crm` nhận commit.
+
 ### Mỗi lần merge hoặc push vào crm
 
 Workflow chạy song song hai job:
@@ -99,6 +103,14 @@ Workflow chạy song song hai job:
 Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_smoke` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
 
 Trước khi migrate, pipeline tạo và kiểm tra backup PostgreSQL. Sau khi bật bản mới, nó xác minh HTTPS, UI và health của đúng release, cùng OAuth discovery và yêu cầu xác thực nếu MCP bật. Nếu activation thất bại, pipeline thử khôi phục image và env trước. Migration đã áp dụng cần tương thích với bản trước để app có thể chạy lại trên schema mới. Thay đổi domain, cổng hoặc thông tin DB yêu cầu cutover riêng. Lần đầu deploy và các lần cập nhật sau dùng cùng workflow.
+
+Riêng lần nâng cấp sang hàng đợi chatbot hỗ trợ nhiều thao tác, worker cũ và schema mới dùng hai khóa giao nhận khác nhau. Pipeline dừng app cũ, chờ tiến trình kết thúc, rồi mới tạo và kiểm tra bản sao lưu cuối trước khi chạy migration. CRM sẽ gián đoạn trong khoảng này. Những lệnh gọi Zalo còn đang thực hiện khi tiến trình dừng có thể chưa rõ kết quả. Mở `chatbot-unresolved-before-migration.csv` trong thư mục release để tra mã thao tác, trạng thái và mã lần gửi cần đối soát. Nếu kích hoạt thất bại sau khi schema đã đổi hoặc chưa xác định được trạng thái schema, worker cũ phải tiếp tục dừng. Liên kết `current` lúc đó có thể vẫn trỏ vào release cũ. Triển khai bản sửa tương thích với schema mới, kiểm tra các lượt **Chờ đối soát** trong Inbox rồi mới mở lại gửi. Các lần phát hành sau giữa hai bản cùng hỗ trợ schema mới có thể khôi phục image trước như thường lệ.
+
+Để kiểm tra chín tình huống dừng và khôi phục worker trên máy phát triển macOS, chạy từ thư mục `crm/`. Môi trường Linux dùng cùng `flock` và GNU `mv` như máy triển khai.
+
+```bash
+docker run --rm --network none -v "$PWD/scripts/deployment:/fixture:ro" python:3.11 python -B -m unittest discover -s /fixture -p test_production_cutover.py
+```
 
 ### Kiểm tra quyền trước khi phát hành
 
@@ -320,6 +332,9 @@ docker exec zalo-crm-db psql -U crmuser -d zalocrm -c \
 ```
 
 ### Rollback (nếu sự cố nặng)
+
+Kiểm tra phiên bản đích hỗ trợ schema giao nhận hiện tại trước khi dùng lệnh dưới đây. Khi cần quay về worker có khóa giao nhận cũ sau migration nhiều thao tác, giữ app dừng và chuẩn bị khôi phục dữ liệu trên bản sao riêng, có đối chiếu cả tin đã phát sau thời điểm backup.
+
 ```bash
 git checkout <branch-hoặc-commit-cũ> && docker compose up -d --build app
 # Migration additive (không drop dữ liệu) → thường KHÔNG cần rollback DB. Nếu cần:

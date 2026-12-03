@@ -1,3 +1,4 @@
+import { enqueueReplyPlan } from './reply-queue.js';
 import { chatbotSchemaReady } from './schema-readiness.js';
 import { startWakeQueue, stopWakeQueue } from './wakeup.js';
 import { randomUUID } from 'node:crypto';
@@ -206,14 +207,7 @@ export async function processNext(org: string, account: string, generate = runAs
     mode,
     policyContext: job.policyContext,
     blockedReason: !available ? 'scope_revoked' : policy.decision === 'silent' ? policy.reason : undefined,
-    judge:
-      policy.decision === 'judge'
-        ? {
-            instructions:
-              'Chỉ trả lời khi khách cần trợ giúp của trợ lý hoặc đang tiếp nối cuộc trao đổi với trợ lý.',
-            threshold: 0.6,
-          }
-        : undefined,
+    judge: policy.decision === 'judge' ? {} : undefined,
     batchId: job.batchId,
     recheck,
     onCompose: typing?.start,
@@ -230,18 +224,17 @@ export async function processNext(org: string, account: string, generate = runAs
     const stillAllowed = active?.enabled && active.revision === bot.revision &&
       active.assistantRevisionId === bot.assistantRevisionId &&
       await workerCanAct(tx, org, active.principalId, account, current.override ?? active.mode);
-    if (
-      stillAllowed &&
-      result.decision === 'reply' &&
-      result.text?.trim() &&
-      available
-    ) {
-      if (mode === 'draft')
-        await tx.$executeRaw`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,message_ids,epoch,bot_revision)
-        VALUES(${org},${thread.id},${account},${thread.conversationId},${bot.id},${result.id},${result.text},${result.text},${triggerIds}::text[],${thread.epoch},${bot.revision}) ON CONFLICT(run_id) DO NOTHING`;
+    const plan = result.replyPlan ?? { version: 1 as const, messages: result.text?.trim() ? [result.text] : [], reaction: null };
+    if (stillAllowed && available && result.decision === 'reply' && (plan.messages.length || plan.reaction)) {
+      const text = plan.messages.join('\n');
+      if (mode === 'draft') {
+        const json = JSON.stringify(plan);
+        await tx.$executeRaw`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,message_ids,epoch,bot_revision,original_plan,edited_plan)
+          VALUES(${org},${thread.id},${account},${thread.conversationId},${bot.id},${result.id},${text},${text},${triggerIds}::text[],${thread.epoch},${bot.revision},${json}::jsonb,${json}::jsonb) ON CONFLICT(run_id) DO NOTHING`;
+      }
       if (mode === 'auto' && sendsOn())
-        await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids)
-        VALUES(${org},${thread.conversationId},${thread.id},${bot.id},${result.id},${account},${thread.epoch},${bot.revision},${result.text},${triggerIds}::text[]) ON CONFLICT(org_id,run_id,kind) DO NOTHING`;
+        await enqueueReplyPlan(tx, {org, conversationId: thread.conversationId, threadId: thread.id, accountId: account,
+          botId: bot.id, runId: result.id, epoch: thread.epoch, botRevision: bot.revision, triggerIds}, plan);
     }
     if (
       stillAllowed &&

@@ -135,6 +135,24 @@ it('estimates costs from measured input, cached and output counts only when a ra
   expect(estimateUsd('openai', 'model', {}, rates)).toBeNull();
 });
 
+it('checks abbreviated follow-up claims against the course offered to the current speaker', async () => {
+  const { groundedContextualReply } = await import('../src/modules/chatbot/engine/grounding.js');
+  const { pinMessages, replyTurnData, resolvePinned } = await import('../src/modules/chatbot/engine/inputs.js');
+  const offer = 'Em gửi lịch HSK3 nhé?';
+  const rows = [
+    { id: 'offer', content: offer, senderType: 'self', isDeleted: false, quoteOwner: 'alice' },
+    { id: 'accepted', content: 'Ok', senderType: 'contact', isDeleted: false, senderUid: 'bob' },
+  ];
+  const grouped = replyTurnData(resolvePinned(pinMessages(rows), rows), ['accepted'], true);
+  expect(grouped.precedingOffer).toBeUndefined();
+  const evidence = [{ title: 'Lịch HSK3', text: 'Lịch học HSK3 thứ Hai lúc 19h.' }];
+  expect(groundedContextualReply('Ok', 'Thứ Hai lúc 19h.', evidence, 'accepted_offer', grouped.precedingOffer)).toBe(false);
+  expect(groundedContextualReply('Lịch HSK4?', 'Thứ Hai lúc 19h.', evidence, 'accepted_offer', offer)).toBe(false);
+  expect(groundedContextualReply('Ok', '3 triệu.', [
+    { title: 'Học phí HSK3', text: 'Học phí HSK3 là 3 triệu.' },
+  ], 'accepted_offer', 'Em báo học phí HSK3 nhé?')).toBe(true);
+});
+
 it('grounds unsolicited tuition and keeps prices attached to their course rows',async()=>{
   const {groundedPrice}=await import('../src/modules/chatbot/engine/grounding.js');
   const table=[{title:'Bảng học phí',text:'HSK3 | 3.000.000 đồng\nHSK4 | 4.000.000 đồng'}];

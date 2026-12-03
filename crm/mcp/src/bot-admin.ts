@@ -26,7 +26,27 @@ const lessonFields = { ...scopeFields, kind: z.enum(['fact', 'method', 'policy']
 const ref = z.strictObject({ accountId: id, chatId: id, name: label.optional() });
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable();
 const minutes = z.number().int().min(0).max(240).nullable();
+const alias = z
+  .string()
+  .min(3)
+  .max(34)
+  .regex(/^\[[\p{L}\p{N}_ -]{1,32}\]$/u);
+const behavior = z
+  .strictObject({
+    allowClosingSilence: z.boolean(),
+    reactionsEnabled: z.boolean(),
+    splitMode: z.enum(['single', 'contextual']),
+    maxMessages: z.number().int().min(1).max(10),
+    aliases: z.strictObject({ silent: alias, heart: alias, like: alias, split: alias }).partial(),
+  })
+  .partial();
+const replyPlan = z.strictObject({
+  version: z.literal(1),
+  messages: z.array(z.string().min(1).max(10000)).max(10),
+  reaction: z.strictObject({ kind: z.enum(['heart', 'like']), targetMessageId: id }).nullable(),
+});
 const policy = z.strictObject({
+  replyBehavior: behavior.optional(),
   audience: z.enum(['all', 'nhom', 'chon']).optional(), automateGroups: z.boolean().optional(),
   replyWhen: z.enum(['mention', 'auto', 'always']).optional(), typing: z.boolean().optional(),
   people: z.array(ref).max(2000).optional(), groups: z.array(ref).max(2000).optional(),
@@ -234,8 +254,8 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
   }, ({ conversationId, ...body }) => request(thread(conversationId) + '/control', { method: 'PATCH', body }), write, true);
   expose('list_chatbot_thread_drafts', 'List available reply drafts for a conversation.', { conversationId: id },
     ({ conversationId }) => request(thread(conversationId) + '/drafts'), read);
-  expose('approve_chatbot_reply_draft', 'Approve a saved reply and queue one Zalo send after explicit operator confirmation.', {
-    draftId: id, ...expected, ...epoch, text: z.string().min(1).max(10000).optional(), confirmSend: confirm,
+  expose('approve_chatbot_reply_draft', 'Approve the exact preview of a draft and queue its ordered Zalo messages and optional reaction after operator confirmation.', {
+    draftId: id, ...expected, ...epoch, replyPlan: replyPlan.optional(), text: z.string().min(1).max(10000).optional(), confirmSend: confirm,
   }, ({ draftId, ...body }) => request(draft(draftId) + '/approve', { method: 'POST', body }), write, true, true);
   expose('dismiss_chatbot_reply_draft', 'Dismiss a saved reply draft at its current revision and epoch.', { draftId: id, ...expected, ...epoch },
     ({ draftId, ...body }) => request(draft(draftId) + '/dismiss', { method: 'POST', body }), write, true);
@@ -253,7 +273,7 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
     expected: z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,59}$/), z.string().max(10000)),
   }, ({ runId, operationId, ...body }) =>
     request('/runs/' + segment(runId) + '/operations/' + segment(operationId) + '/approve', { method: 'POST', body }), write, true, true);
-  expose('reconcile_chatbot_delivery', 'Resolve an uncertain delivery with a matching receipt or a reviewed not-sent outcome.', {
+  expose('reconcile_chatbot_delivery', 'Resolve one uncertain action. Confirm text with a matching message receipt. Verify a reaction directly on the target and record what was checked in the note. Choose not_sent if the action did not occur.', {
     deliveryId: id, outcome: z.enum(['confirmed', 'not_sent']), messageId: id.optional(),
     note: z.string().min(1).max(1000), confirmReconcile: confirm,
   }, ({ deliveryId, ...body }) => request('/deliveries/' + segment(deliveryId) + '/reconcile', { method: 'POST', body }), write, true, true);

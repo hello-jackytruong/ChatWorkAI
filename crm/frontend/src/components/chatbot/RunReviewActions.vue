@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '@/api/index';
-import { chatbot, pathId, stateNames, useOperation, type Run } from '@/api/chatbot';
+import { chatbot, pathId, stateNames, useOperation, type Assistant, type ReplyPlan, type ReplyTarget, type Run } from '@/api/chatbot';
 import { stageChatbotText } from '@/composables/chatbot-draft-transfer';
 import OperationStatus from './OperationStatus.vue';
 import RunEvidence from './RunEvidence.vue';
+import ReplyPlanPreview from './ReplyPlanPreview.vue';
 
-const props = defineProps<{ entry: Run; canManage?: boolean }>();
+const props = defineProps<{ entry: Run; canManage?: boolean; canTryDraft?: boolean }>();
 const oldRun = ref<Run | null>(null);
 const newRun = ref<Run | null>(null);
 const caseForm = ref({
-  expectedVerdict: 'reply',
+  expectedVerdict: '',
+  expectedMessageCount: '',
+  expectedReaction: '',
+  expectedReactionTarget: '',
   requiredText: '',
   forbiddenText: '',
   expectedTool: '',
@@ -22,6 +26,9 @@ type SavedCase = { id: string; expectation: Partial<typeof caseForm.value>; resu
 const cases = ref<SavedCase[]>([]);
 const criterionNames: Record<string, string> = {
   expectedVerdict: 'Quyết định',
+  expectedMessageCount: 'Số tin nhắn',
+  expectedReaction: 'Cảm xúc',
+  expectedReactionTarget: 'Thứ tự tin khách nhận cảm xúc',
   expectedSource: 'Nguồn',
   expectedTool: 'Công cụ',
   requiredText: 'Ý bắt buộc',
@@ -32,6 +39,48 @@ const casesPath = () => chatbot + '/runs/' + pathId(props.entry.id) + '/cases';
 const judge = ref('missed');
 const correction = ref('');
 const { run, busy, error, notice } = useOperation();
+type DraftJob = { operationId: string; status: 'accepted' | 'running' | 'completed' | 'failed'; runId?: string | null; errorCode?: string };
+type DraftPreview = { decision: string; draftRevision: number; answer: { replyPlan?: ReplyPlan; text?: string }; input: { messages?: ReplyTarget[] } };
+const draftJob = ref<DraftJob>();
+const draftPreview = ref<DraftPreview>();
+const requestLifetime = new AbortController();
+onBeforeUnmount(() => requestLifetime.abort());
+const options = { signal: requestLifetime.signal };
+async function refreshDraftTrial() {
+  const operationId = draftJob.value?.operationId;
+  if (!operationId) return;
+  for (let attempt = 0; attempt < 60 && !requestLifetime.signal.aborted; attempt++) {
+    const { data } = await api.get<DraftJob>(chatbot + '/draft-replay-operations/' + pathId(operationId), options);
+    draftJob.value = data;
+    if (data.status === 'failed') {
+      error.value = 'Thử bản nháp thất bại' + (data.errorCode ? ' (' + data.errorCode + ')' : '') + '.';
+      return;
+    }
+    if (data.status === 'completed' && data.runId) {
+      draftPreview.value = (await api.get<DraftPreview>(
+        chatbot + '/draft-replay-runs/' + pathId(data.runId) + '/trace',
+        { ...options, params: { includeContent: 'true' } },
+      )).data;
+      return;
+    }
+    if (attempt < 59) await new Promise<void>(resolve => setTimeout(resolve, 2000));
+  }
+  if (!requestLifetime.signal.aborted) notice.value = 'Lượt thử vẫn đang chạy. Có thể kiểm tra lại kết quả.';
+}
+function trySavedDraft() {
+  const { id, botId, assistantId } = props.entry;
+  if (!botId || !assistantId) return;
+  void run(async () => {
+    draftPreview.value = undefined;
+    const { data: assistant } = await api.get<Assistant>(chatbot + '/assistants/' + pathId(assistantId), options);
+    draftJob.value = (await api.post<DraftJob>(chatbot + '/bots/' + pathId(botId) + '/draft-replay-operations', {
+      originRunId: id,
+      expectedRevision: assistant.revision,
+      idempotencyKey: crypto.randomUUID(),
+    }, options)).data;
+    await refreshDraftTrial();
+  });
+}
 function resetComparison() {
   oldRun.value = newRun.value = null;
   correction.value = '';
@@ -57,13 +106,14 @@ async function loadCases() {
 onMounted(() => void run(loadCases));
 function saveCase() {
   void run(async () => {
-    const body = Object.fromEntries(Object.entries(caseForm.value).filter(([, value]) => value.trim()));
+    const body = Object.fromEntries(Object.entries(caseForm.value).filter(([, value]) => String(value).trim()));
     const { data } = await api.post<SavedCase>(casesPath(), body);
     cases.value = [data, ...cases.value];
     notice.value = 'Đã lưu ca hồi quy.';
   });
 }
 function expectedVerdictLabel(criterion: string, value: string | undefined) {
+  if (criterion === 'expectedReaction' && value) return ({ heart: '❤️ Tim', like: '👍 Thích', none: 'Không có' } as Record<string,string>)[value] || value;
   return criterion === 'expectedVerdict' && value ? stateNames[value] || value : value;
 }
 function checkCase(saved: SavedCase) {
@@ -93,6 +143,23 @@ function feedback() {
       <button data-test="compare" class="primary" :disabled="busy" @click="compare">
         So sánh bản gốc và hiện tại
       </button>
+      <button
+        v-if="canTryDraft && entry.kind === 'customer' && entry.botId && entry.assistantId && entry.threadId"
+        type="button"
+        :disabled="busy || draftJob?.status === 'accepted' || draftJob?.status === 'running'"
+        data-test="try-saved-draft"
+        @click="trySavedDraft"
+      >
+        Thử bản nháp đã lưu
+      </button>
+      <button
+        v-if="draftJob && !draftPreview && draftJob.status !== 'failed'"
+        type="button"
+        :disabled="busy"
+        @click="run(refreshDraftTrial)"
+      >
+        Kiểm tra kết quả thử
+      </button>
       <RouterLink
         v-if="canManage && entry.assistantId"
         class="cb-btn"
@@ -121,6 +188,16 @@ function feedback() {
         Soạn bài học
       </RouterLink>
     </div>
+    <section v-if="draftPreview" class="cb-card cb-stack" data-test="saved-draft-preview">
+      <h3>Thử bản nháp v{{ draftPreview.draftRevision }}</h3>
+      <p>{{ stateNames[draftPreview.decision] ?? draftPreview.decision }} · Mô phỏng</p>
+      <ReplyPlanPreview
+        v-if="draftPreview.answer.replyPlan"
+        :plan="draftPreview.answer.replyPlan"
+        :targets="draftPreview.input.messages"
+      />
+      <p v-else class="cb-body">{{ draftPreview.answer.text || 'Không có nội dung hiển thị.' }}</p>
+    </section>
     <div v-if="oldRun && newRun" class="cb-grid">
       <section class="cb-card">
         <h3>Mô phỏng · phiên bản gốc</h3>
@@ -162,10 +239,25 @@ function feedback() {
         <label>
           Quyết định mong đợi
           <select v-model="caseForm.expectedVerdict">
+            <option value="">Không kiểm tra</option>
             <option v-for="k in ['reply', 'silent', 'needs_staff']" :value="k">
               {{ stateNames[k] }}
             </option>
           </select>
+        </label>
+        <label>Số tin nhắn mong đợi
+          <input type="number" min="0" max="10" step="1" name="expectedMessageCount" :value="caseForm.expectedMessageCount"
+            @input="caseForm.expectedMessageCount = ($event.target as HTMLInputElement).value" />
+        </label>
+        <label>Cảm xúc mong đợi
+          <select name="expectedReaction" v-model="caseForm.expectedReaction" @change="caseForm.expectedReactionTarget = ''">
+            <option value="">Không kiểm tra</option><option value="none">Không có</option>
+            <option value="heart">❤️ Tim</option><option value="like">👍 Thích</option>
+          </select>
+        </label>
+        <label v-if="caseForm.expectedReaction !== 'none'">Thứ tự tin khách nhận cảm xúc (từ 1)
+          <input type="number" min="1" step="1" name="expectedReactionTarget" :value="caseForm.expectedReactionTarget"
+            @input="caseForm.expectedReactionTarget = ($event.target as HTMLInputElement).value" />
         </label>
         <label>
           Nguồn mong đợi

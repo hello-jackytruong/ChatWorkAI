@@ -7,7 +7,7 @@ import { assistantPolicy, evaluatePolicy, type PolicyContext } from '../policy.j
 import { loadBot, readThread, scopedSql } from '../store.js';
 import { draftScope, type DraftTrialSnapshot } from './draft-trial-snapshot.js';
 import { authorizedRun } from './history.js';
-import { defaultJudge, runAssistant } from './run.js';
+import { runAssistant } from './run.js';
 import { steps, type RunRow } from './store.js';
 
 export async function authorizeDraftTrial(v: Viewer, origin: RunRow, botId: string, tx?: Tx) {
@@ -79,6 +79,6 @@ export async function executeDraftTrial(resolveViewer: () => Promise<Viewer>, or
     originalThreadId: origin.originalThreadId ?? undefined, triggerIds: origin.triggerIds, pins: origin.pins,
     permission: decision.permission, mode: 'draft', recheck, policyContext: context, originId: origin.id,
     blockedReason: decision.decision === 'silent' ? decision.reason : undefined,
-    ...(decision.decision === 'judge' ? { judge: { instructions: defaultJudge } } : {}),
+    ...(decision.decision === 'judge' ? { judge: {} } : {}),
   });
 }

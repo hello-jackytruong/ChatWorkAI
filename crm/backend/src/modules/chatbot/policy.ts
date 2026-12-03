@@ -1,8 +1,10 @@
+import { parseReplyBehavior, type ReplyBehavior } from './reply-behavior.js';
 export type Mode = 'human' | 'draft' | 'auto';
 export type Permission = 'suggest' | 'read_docs' | 'write' | 'full';
 export type ChatRef = { accountId: string; chatId: string; name?: string };
 type Exception = ChatRef & { permission?: Permission; waitSeconds: number | null };
 export type BotConfig = {
+  replyBehavior?: ReplyBehavior;
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
   documentIds?: string[] | null;
@@ -120,6 +122,7 @@ export function parseConfig(value: unknown): BotConfig {
   if (exceptions.some((e, i) => exceptions.slice(0, i).some((other) => equalRef(e, other))))
     throw new BotError('Ngoại lệ bị trùng.');
   const result: BotConfig = {
+    ...(Object.hasOwn(raw, 'replyBehavior') ? {replyBehavior: parseReplyBehavior(raw.replyBehavior)} : {}),
     audience: oneOf(raw.audience, ['all', 'nhom', 'chon'] as const, 'nhom'),
     automateGroups: bool(raw.automateGroups, false),
     documentIds: raw.documentIds == null ? null : [...new Set(list(raw.documentIds, 300, v => word(v)))],
@@ -143,7 +146,7 @@ export function parseConfig(value: unknown): BotConfig {
   };
   if (result.automateGroups && (result.audience !== 'all' || result.replyWhen !== 'auto'))
     throw new BotError('Tự động hóa tất cả cần cho phép mọi hội thoại và tự đánh giá trong nhóm.');
-  if (Object.keys(raw).some((k) => !(k in result))) throw new BotError('Trường cấu hình không được hỗ trợ.');
+  if (Object.keys(raw).some((k) => !Object.hasOwn(result, k))) throw new BotError('Trường cấu hình không được hỗ trợ.');
   return result;
 }
 export function validateChange(

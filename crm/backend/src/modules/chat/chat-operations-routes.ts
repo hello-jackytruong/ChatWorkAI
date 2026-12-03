@@ -1,3 +1,4 @@
+import { mapReaction, reactionDisplay, reactionDestination } from './reaction-target.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
@@ -77,35 +78,7 @@ async function resolveMessageRefs(conversationId: string, messageId: string, use
   };
 }
 
-// Frontend reaction key → Zalo zca-js Reactions enum string code.
-// Reactions enum (zca-js): HEART="/-heart", LIKE="/-strong", HAHA=":>",
-// WOW=":o", CRY=":-((", ANGRY=":-h", ...
-const REACTION_MAP: Record<string, string> = {
-  heart: '/-heart',
-  like: '/-strong',
-  haha: ':>',
-  wow: ':o',
-  sad: ':-((',
-  angry: ':-h',
-};
-// Reverse map cho Socket.io broadcast (display emoji) + DB lưu emoji thân thiện
-const CLEAR_ZALO_REACTION = ''; // zca-js Reactions.NONE
-
-const REACTION_DISPLAY: Record<string, string> = {
-  heart: '❤️',
-  like: '👍',
-  haha: '😆',
-  wow: '😮',
-  sad: '😭',
-  angry: '😡',
-};
-
-function mapReaction(r: string): string {
-  return REACTION_MAP[r.toLowerCase()] ?? r;
-}
-function reactionDisplay(r: string): string {
-  return REACTION_DISPLAY[r.toLowerCase()] ?? r;
-}
+const CLEAR_ZALO_REACTION = '';
 
 // Shared conversation lookup — returns 404 reply when missing
 async function getConversation(id: string, orgId: string, reply: FastifyReply) {
@@ -243,11 +216,7 @@ export async function chatOperationsRoutes(app: FastifyInstance) {
       const result = await zaloOps.addReaction(
         conv.zaloAccountId,
         mapReaction(reaction),
-        {
-          data: { msgId: refs.zaloMsgId, cliMsgId: refs.cliMsgId ?? refs.zaloMsgId },
-          threadId: conv.externalThreadId || '',
-          type: threadType,
-        },
+        reactionDestination(refs.zaloMsgId, refs.cliMsgId, conv.externalThreadId || '', threadType),
       );
       // Phase A reaction fix (2026-05-21): bỏ eventBuffer.recordReaction để tránh
       // double-emit. Giữ duy nhất direct emit phía dưới.

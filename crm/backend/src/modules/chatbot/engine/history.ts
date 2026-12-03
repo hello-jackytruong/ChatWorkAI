@@ -1,3 +1,4 @@
+import { storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
 import { Prisma } from '@prisma/client';
 import { access, type Viewer } from '../catalog/scope.js';
 import { check, field, found, rows, sql } from '../catalog/db.js';
@@ -211,23 +212,43 @@ export async function listHistoryConversations(v: Viewer, p: Record<string, unkn
   };
 }
 
-export const receiptJoin = sql`LEFT JOIN messages m ON m.id=d.message_id AND m.conversation_id=d.thread_id AND m.sender_type='self'
+export const receiptJoin = sql`LEFT JOIN messages m ON d.action_type='text' AND m.id=d.message_id AND m.conversation_id=d.thread_id AND m.sender_type='self'
   AND m.zalo_msg_id=d.remote_id AND d.status IN ('accepted','delivered','read')`;
 export const receiptStatus = sql`CASE WHEN m.seen_at IS NOT NULL THEN 'read' WHEN m.delivered_at IS NOT NULL THEN 'delivered' ELSE d.status END`;
+export const actionColumns = sql`d.position,d.action_type "actionType",d.reaction_kind "reactionKind",d.target_message_id "targetMessageId"`;
+export type ActionReceipt = {
+  position: number;
+  actionType: 'text' | 'reaction';
+  reactionKind: string | null;
+  targetMessageId: string | null;
+  status: string;
+};
+export function deliveryOutcome(receipts: { status: string }[]) {
+  if (!receipts.length) return null;
+  if (receipts.some((row) => row.status === 'unknown')) return 'unknown';
+  const completed = receipts.filter((row) => ['accepted', 'delivered', 'read'].includes(row.status));
+  if (completed.length && completed.length < receipts.length) return 'partial';
+  if (completed.length === receipts.length) {
+    if (completed.every((row) => row.status === 'read')) return 'read';
+    if (completed.every((row) => row.status !== 'accepted')) return 'delivered';
+    return 'accepted';
+  }
+  return receipts.find((row) => row.status === 'dispatching')?.status ?? receipts[0].status;
+}
 async function transcript(v: Viewer, list: RunRow[]) {
   if (!list.length) return [];
-  const receipts = await rows<{ runId: string; status: string }>(sql`
-    SELECT DISTINCT ON (d.run_id) d.run_id "runId",${receiptStatus} status
+  const receipts = await rows<ActionReceipt & { runId: string; id:string; kind:string; text:string; approvedBy:string|null }>(sql`
+    SELECT d.id,d.kind,d.text,d.approved_by "approvedBy",d.run_id "runId",${receiptStatus} status,${actionColumns}
     FROM chatbot_deliveries d ${receiptJoin}
-    WHERE d.org_id=${v.orgId} AND d.kind='reply' AND d.run_id IN (${Prisma.join(list.map((r) => r.id))})
-    ORDER BY d.run_id,d.created_at DESC,d.id DESC
+    WHERE d.org_id=${v.orgId} AND d.run_id IN (${Prisma.join(list.map((r) => r.id))})
+    ORDER BY d.run_id,d.kind,d.position
   `);
   // Resolve only trigger messages and the visible reply. References and trace are loaded on demand.
   const entries = [];
   for (const r of list) {
     const pins = r.pins.filter((p) => r.triggerIds.includes(p.id));
     const [available, pinned] = await Promise.all([
-      r.text ? runSourcePolicy(r).then(policy => policy ? evidenceAvailable(r, true, policy.scope) : false) : true,
+      r.text || r.replyPlan ? runSourcePolicy(r).then(policy => policy ? evidenceAvailable(r, true, policy.scope) : false) : true,
       pins.length
         ? messages({
             kind: r.kind,
@@ -240,6 +261,21 @@ async function transcript(v: Viewer, list: RunRow[]) {
           })
         : null,
     ]);
+    const deliveries = await Promise.all(
+      receipts
+        .filter((d) => d.runId === r.id)
+        .map(async (d) => {
+          const readable =
+            available &&
+            (d.kind !== 'staff_reply' || (await staffReplyAvailable(v.orgId, r.id, d.text, !!d.approvedBy, d.id)));
+          return {
+            ...d,
+            text: readable ? d.text : null,
+            reactionKind: readable ? d.reactionKind : null,
+            targetMessageId: readable ? d.targetMessageId : null,
+          };
+        }),
+    );
     entries.push({
       ...summary(r),
       input: r.input,
@@ -247,7 +283,8 @@ async function transcript(v: Viewer, list: RunRow[]) {
       inputs: pinned?.lines ?? [],
       triggerIds: r.triggerIds,
       evidenceAvailable: available,
-      deliveryStatus: receipts.find((d) => d.runId === r.id)?.status ?? null,
+      replyPlan: available ? storedReplyPlan(r) : null,
+      deliveries, deliveryStatus: deliveryOutcome(deliveries),
     });
   }
   return entries;
@@ -280,14 +317,16 @@ export async function runDetail(v: Viewer, id: string) {
     await rows<{
       id: string;
       originalText: string;
+      originalPlan: ReplyPlan|null; replyPlan: ReplyPlan|null;
       text: string;
       status: string;
       revision: number;
       approvedBy: string | null;
     }>(sql`
-    SELECT id,original_text "originalText",text,status,revision,approved_by "approvedBy" FROM chatbot_drafts WHERE org_id=${v.orgId} AND run_id=${id}`)
+    SELECT id,original_text "originalText",original_plan "originalPlan",edited_plan "replyPlan",text,status,revision,approved_by "approvedBy" FROM chatbot_drafts WHERE org_id=${v.orgId} AND run_id=${id}`)
   )[0];
-  const delivery = await rows<{
+  const delivery = await rows<ActionReceipt & {
+    id:string;
     kind: string;
     status: string;
     text: string;
@@ -295,8 +334,8 @@ export async function runDetail(v: Viewer, id: string) {
     messageId: string | null;
     approvedBy: string | null;
   }>(sql`
-    SELECT d.kind,${receiptStatus} status,d.text,d.remote_id "remoteId",d.message_id "messageId",d.approved_by "approvedBy",
-     m.delivered_at "deliveredAt",m.seen_at "readAt" FROM chatbot_deliveries d ${receiptJoin} WHERE d.org_id=${v.orgId} AND d.run_id=${id} ORDER BY d.created_at,d.id`);
+    SELECT d.id,d.kind,${actionColumns},${receiptStatus} status,d.text,d.remote_id "remoteId",d.message_id "messageId",d.approved_by "approvedBy",
+     m.delivered_at "deliveredAt",m.seen_at "readAt" FROM chatbot_deliveries d ${receiptJoin} WHERE d.org_id=${v.orgId} AND d.run_id=${id} ORDER BY d.kind,d.position,d.id`);
   const actions = await rows<{
     id: string;
     tool: string;
@@ -317,19 +356,18 @@ export async function runDetail(v: Viewer, id: string) {
     available &&
     (!draft || r.decision !== 'needs_staff' || (await staffReplyAvailable(v.orgId, id, draft.originalText)));
   const deliveries = await Promise.all(
-    delivery.map(async (d) => ({
-      ...d,
-      text:
-        available &&
-        (d.kind !== 'staff_reply' || (await staffReplyAvailable(v.orgId, id, d.text, !!d.approvedBy)))
-          ? d.text
-          : null,
-    })),
+    delivery.map(async d => {
+      const readable = available && (d.kind !== 'staff_reply' ||
+        await staffReplyAvailable(v.orgId, id, d.text, !!d.approvedBy, d.id));
+      return { ...d, text:readable ? d.text : null, reactionKind:readable ? d.reactionKind : null,
+        targetMessageId:readable ? d.targetMessageId : null };
+    }),
   );
   return {
     ...summary(r),
     triggerIds: r.triggerIds,
     inputs: pinned.lines,
+    replyPlan: available ? storedReplyPlan(r) : null,
     input: r.input,
     text: available ? r.text : null,
     evidenceAvailable: available,
@@ -342,6 +380,7 @@ export async function runDetail(v: Viewer, id: string) {
     draft: draft
       ? {
           ...draft,
+          originalPlan:canReadDraft ? draft.originalPlan : null, replyPlan:canReadDraft ? draft.replyPlan : null,
           text: canReadDraft ? draft.text : null,
           originalText: canReadDraft ? draft.originalText : null,
         }
@@ -366,12 +405,13 @@ export async function privateSessionMessage(v: Viewer, id: string) {
 export async function stats(v: Viewer, p: Record<string, unknown>) {
   const [result] = await rows<Record<string, number | null>>(sql`WITH scoped AS (
     SELECT r.* FROM chatbot_runs r WHERE ${filters(v, p)} AND r.kind='customer'
-  ), sends AS (SELECT ${receiptStatus} status FROM chatbot_deliveries d JOIN scoped r ON r.org_id=d.org_id AND r.id=d.run_id ${receiptJoin})
+  ), sends AS (SELECT d.action_type,${receiptStatus} status FROM chatbot_deliveries d JOIN scoped r ON r.org_id=d.org_id AND r.id=d.run_id ${receiptJoin})
   SELECT count(*)::int total,count(*) FILTER(WHERE decision='reply')::int generated,count(*) FILTER(WHERE decision='silent')::int silent,
     count(*) FILTER(WHERE decision='error')::int failed,count(*) FILTER(WHERE decision='needs_staff')::int handoff,
     count(*) FILTER(WHERE reason='missing_evidence')::int gaps,
     (SELECT count(*)::int FROM chatbot_drafts d JOIN scoped r ON r.org_id=d.org_id AND r.id=d.run_id) draft,
-    (SELECT count(*)::int FROM sends WHERE status IN ('accepted','delivered','read')) accepted,
+    (SELECT count(*)::int FROM sends WHERE action_type='text' AND status IN ('accepted','delivered','read')) accepted,
+    (SELECT count(*)::int FROM sends WHERE action_type='reaction' AND status='accepted') "reactionsAccepted",
     (SELECT count(*)::int FROM sends WHERE status IN ('delivered','read')) delivered,(SELECT count(*)::int FROM sends WHERE status='read') read,(SELECT count(*)::int FROM sends WHERE status='unknown') unknown,
     (SELECT count(*)::int FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') "modelCalls",
     (SELECT sum(CASE WHEN jsonb_typeof(s.detail->'estimatedUsd')='number' THEN (s.detail->>'estimatedUsd')::numeric END)::float FROM chatbot_steps s JOIN scoped r ON r.org_id=s.org_id AND r.id=s.run_id WHERE s.kind='model') "estimatedUsd",

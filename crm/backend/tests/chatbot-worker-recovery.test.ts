@@ -132,7 +132,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('worker batch size and expir
     const session = vi.spyOn(zaloPool, 'getApi').mockReturnValue(sdk as unknown as ReturnType<typeof zaloPool.getApi>);
     const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
-      const judge = request.messages[0].content.includes('Decide whether the group');
+      const judge = request.messages[0].content.includes('JSON with verdict');
       calls.push(judge ? 'judge' : 'answer');
       const response = judge
         ? { verdict, confidence: 0.9 }

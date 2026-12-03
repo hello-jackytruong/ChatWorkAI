@@ -57,6 +57,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('assistant resource selectio
       const turn = await readJson<ModelRequest>(req);
       turns.push(turn);
       const calls = scriptedTurns.shift()?.(turn) ?? [];
+      const customerProtocol = Array.isArray(JSON.parse(turn.messages[1].content!).triggers);
+      const text = 'Bạn có thể đăng ký ngay.';
+      const answer = customerProtocol
+        ? { decision: 'reply', reason: 'answer', messages: [text], reaction: null }
+        : { decision: 'reply', text };
       sendJson(res, {
         model: 'gpt-4.1-mini',
         choices: [
@@ -64,7 +69,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('assistant resource selectio
             finish_reason: calls.length ? 'tool_calls' : 'stop',
             message: calls.length
               ? { content: null, tool_calls: calls }
-              : { content: '{"decision":"reply","text":"Bạn có thể đăng ký ngay."}' },
+              : { content: JSON.stringify(answer) },
           },
         ],
       });

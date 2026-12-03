@@ -58,6 +58,9 @@ export function registerChatbotHistoryTools(server: McpServer, crm: CrmClient) {
     {
       runId: id,
       expectedVerdict: z.enum(['reply', 'silent', 'needs_staff']).optional(),
+      expectedMessageCount: z.string().regex(/^(?:10|[0-9])$/).optional(),
+      expectedReaction: z.enum(['none','heart','like']).optional(),
+      expectedReactionTarget: z.string().regex(/^(?:[1-9]|[1-3][0-9]|40)$/).optional(),
       expectedSource: z.string().min(1).max(1000).optional(),
       expectedTool: z.string().min(1).max(1000).optional(),
       requiredText: z.string().min(1).max(1000).optional(),

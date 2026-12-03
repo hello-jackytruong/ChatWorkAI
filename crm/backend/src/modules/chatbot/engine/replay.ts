@@ -6,7 +6,7 @@ import { assistantPolicy, evaluatePolicy, parseConfig, type BotConfig, type Poli
 import { loadBot, scopedSql } from '../store.js';
 import { authorizedRun, runDetail } from './history.js';
 import { intersectDocumentSelections, liveSourcePolicy } from './context.js';
-import { defaultJudge, runAssistant } from './run.js';
+import { runAssistant } from './run.js';
 import { steps, type RunInput, type RunRow } from './store.js';
 import { evaluateRegression, type Expectation } from './regression.js';
 import { tenantTransaction } from '../../../shared/database/prisma-client.js';
@@ -109,7 +109,7 @@ export async function replay(resolveViewer: () => Promise<Viewer>, original: Run
           ? String(gate.detail.reason)
           : undefined,
     ...(decision?.decision === 'judge' || (!decision && events.some((e) => e.name === 'group_judge'))
-      ? { judge: { instructions: defaultJudge } }
+      ? { judge: {} }
       : {}),
     ...(context ? { policyContext: { ...context, now: new Date(context.now) } } : {}),
     ...(gate?.detail.channel ? { channel: gate.detail.channel as NonNullable<RunInput['channel']> } : {}),

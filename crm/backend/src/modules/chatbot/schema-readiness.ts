@@ -9,6 +9,14 @@ export async function chatbotSchemaReady(db: Pick<Db, '$queryRaw'> = prisma): Pr
       WHERE attrelid=to_regclass('chatbot_deliveries') AND attname='approval_session_id' AND NOT attisdropped)
       AND EXISTS (SELECT 1 FROM pg_attribute
       WHERE attrelid=to_regclass('chatbot_assistance') AND attname='assistant_revision_id' AND NOT attisdropped)
+      AND (SELECT count(*)=7 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_deliveries')
+        AND attname IN ('position','action_type','reaction_kind','target_message_id','reaction_actor_uid','reaction_receipt','attempt_started_at') AND NOT attisdropped)
+      AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('chatbot_deliveries')
+        AND contype='u' AND (SELECT array_agg(a.attname::text ORDER BY cols.ord) FROM unnest(conkey) WITH ORDINALITY cols(attnum,ord)
+          JOIN pg_attribute a ON a.attrelid=conrelid AND a.attnum=cols.attnum)=ARRAY['org_id','run_id','kind','position'])
+      AND (SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_drafts')
+        AND attname IN ('original_plan','edited_plan') AND NOT attisdropped)
+      AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_runs') AND attname='reply_plan' AND NOT attisdropped)
       AND to_regclass('chatbot_quota_limits') IS NOT NULL AND to_regclass('chatbot_quota') IS NOT NULL
       AND to_regclass('chatbot_conversation_aliases') IS NOT NULL AND EXISTS (
         SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_document_versions')

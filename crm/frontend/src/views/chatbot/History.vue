@@ -6,12 +6,15 @@ import {
   pathId,
   stateNames,
   dateLabel,
+  runTargets,
   useOperation,
   errorText,
   type HistoryConversation,
   type Run,
 } from '@/api/chatbot';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
+import DeliveryReceipts from '@/components/chatbot/DeliveryReceipts.vue';
+import ReplyPlanPreview from '@/components/chatbot/ReplyPlanPreview.vue';
 import RunEvidence from '@/components/chatbot/RunEvidence.vue';
 import RunReviewActions from '@/components/chatbot/RunReviewActions.vue';
 import { useOptionalRouter } from '@/composables/use-optional-router';
@@ -24,6 +27,7 @@ const props = defineProps<{
   runId?: string;
   conversation?: string;
   canManage?: boolean;
+  canTryDraft?: boolean;
 }>();
 const { route, replaceQuery } = useOptionalRouter();
 const historyKeys = ['assistantId', 'botId', 'accountId', 'threadId', 'conversation', 'runId'];
@@ -56,7 +60,8 @@ const stats = ref<Record<string, number | null>>();
 const statLabels: Record<string, string> = {
   total: 'Tổng lượt',
   generated: 'Đã tạo',
-  accepted: 'Zalo đã nhận',
+  accepted: 'Tin nhắn Zalo đã nhận',
+  reactionsAccepted: 'Cảm xúc Zalo đã nhận',
   delivered: 'Đã giao',
   read: 'Đã đọc',
   unknown: 'Chưa rõ',
@@ -403,16 +408,18 @@ onMounted(() =>
               </div>
               <div class="history-answer">
                 <div class="history-answer-meta">
-                  <strong>{{ turn.deliveryStatus ? 'Bản AI tạo' : 'Trợ lý' }}</strong>
+                  <strong>{{ turn.deliveries?.length ? 'Giao nhận của lượt' : turn.deliveryStatus ? 'Bản AI tạo' : 'Trợ lý' }}</strong>
                   <span>{{ dateLabel(turn.createdAt) }}</span>
-                  <span class="history-status">{{
+                  <span v-if="!turn.deliveries?.length" class="history-status">{{
                     stateNames[
                       turn.deliveryStatus ||
                         (turn.mode === 'draft' && turn.decision === 'reply' ? 'draft' : turn.decision)
                     ] || turn.decision
                   }}</span>
                 </div>
-                <p v-if="turn.text" class="history-bubble cb-body">{{ turn.text }}</p>
+                <DeliveryReceipts v-if="turn.deliveries?.length" :run="turn" compact />
+                <ReplyPlanPreview v-else-if="turn.replyPlan && turn.evidenceAvailable !== false" :plan="turn.replyPlan" :targets="runTargets(turn)" />
+                <p v-else-if="turn.text && turn.evidenceAvailable !== false" class="history-bubble cb-body">{{ turn.text }}</p>
                 <p v-else-if="turn.evidenceAvailable === false" class="history-no-text">
                   Nội dung không còn khả dụng.
                 </p>
@@ -431,7 +438,7 @@ onMounted(() =>
                 <OperationStatus :busy :error :notice />
                 <template v-if="detail?.id === turn.id">
                   <RunEvidence :run="detail" embedded allow-approval @updated="openEvidence" />
-                  <RunReviewActions :key="detail.id" :entry="detail" :can-manage="canManage" />
+                  <RunReviewActions :key="detail.id" :entry="detail" :can-manage="canManage" :can-try-draft="canTryDraft" />
                 </template>
               </div>
             </article>
