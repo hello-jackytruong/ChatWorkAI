@@ -16,13 +16,15 @@ import { mockUser, mockPrisma, mockIO } from './test-helpers.js';
 
 const prismaMock = mockPrisma();
 const sendMessageMock = vi.fn().mockResolvedValue({ message: { msgId: 'zmsg-1' } });
+const beforeManualSend = vi.fn().mockResolvedValue(false);
 const getInstanceMock = vi.fn(() => ({ api: { sendMessage: sendMessageMock } }));
 
 vi.mock('../src/shared/database/prisma-client.js', () => ({
   prisma: prismaMock,
   tenantTransaction: vi.fn(),
 }));
-vi.mock('@prisma/client', () => ({ Prisma: { JsonNull: 'JSON_NULL', DbNull: 'DB_NULL' } }));
+
+vi.mock('../src/modules/chatbot/store.js', () => ({ beforeManualSend, beforeExternalSend: vi.fn() }));
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
@@ -41,22 +43,16 @@ vi.mock('../src/modules/zalo/zalo-rate-limiter.js', () => ({
 }));
 vi.mock('../src/shared/realtime/emit-chat.js', () => ({ emitChatMessage: vi.fn() }));
 vi.mock('../src/modules/contacts/contact-aggregate.js', () => ({
-  applyContactAggregateFromMessage: vi.fn(), applyFriendAggregate: vi.fn(),
+  applyContactAggregateFromMessage: vi.fn(), applyContactInteraction: vi.fn(), applyFriendAggregate: vi.fn(),
 }));
 vi.mock('../src/modules/ai/ai-virtual-chat-service.js', () => ({ triggerVirtualChatAiReply: vi.fn() }));
-vi.mock('../src/modules/contacts/contact-scope.js', () => ({ attachContactCollaboratorByUser: vi.fn() }));
 vi.mock('../src/modules/chat/chat-helpers.js', () => ({ getUserFullName: vi.fn().mockResolvedValue('Sale A') }));
 vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: {} }));
 vi.mock('../src/shared/video-processor.js', () => ({ sendNativeVideo: vi.fn() }));
 vi.mock('../src/modules/chat/chat-media-helpers.js', () => ({ downloadMediaToTemp: vi.fn(), extractZaloMsgId: vi.fn() }));
-vi.mock('../src/modules/automation/blocks/resolve-block-content.js', () => ({ resolveBlockContent: vi.fn() }));
-vi.mock('../src/modules/automation/blocks/render-template.js', () => ({
-  renderTemplate: vi.fn(), renderTemplateDetailed: vi.fn(), shiftStylesForRender: vi.fn(),
-}));
 vi.mock('../src/modules/media/media-routes.js', () => ({ buildSendFileName: vi.fn() }));
 vi.mock('../src/modules/media/media-service.js', () => ({ bumpUsage: vi.fn() }));
 vi.mock('../src/modules/rbac/owner-scope.js', () => ({ getOwnerScope: vi.fn() }));
-vi.mock('../src/modules/automation/blocks/block-visibility.js', () => ({ blockVisibilityWhere: vi.fn(() => ({})) }));
 
 const { chatRoutes } = await import('../src/modules/chat/chat-routes.js');
 
@@ -105,6 +101,7 @@ describe('POST /:id/messages — CHẶN GỬI nick đã xóa', () => {
     expect(prismaMock.message.create).not.toHaveBeenCalled();
     expect(prismaMock.conversation.update).not.toHaveBeenCalled();
     expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(beforeManualSend).not.toHaveBeenCalled();
   });
 
   it('nick còn SỐNG → 200, message.create ĐƯỢC gọi', async () => {
@@ -115,6 +112,6 @@ describe('POST /:id/messages — CHẶN GỬI nick đã xóa', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(prismaMock.message.create).toHaveBeenCalled();
-    expect(sendMessageMock).toHaveBeenCalled();
+    expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ msg: 'hi' }, 'ext-2', 0);
   });
 });
