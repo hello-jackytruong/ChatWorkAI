@@ -132,7 +132,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { id: 'system-notifications', label: 'Thông báo hệ thống', icon: 'mdi-bell-cog-outline', route: '/settings/org/system-notifications', permission: 'admin', resource: 'settings', aliases: ['system notify', 'thông báo', 'zalo notify', 'uid', 'check live'] },
       { id: 'ai-assistant', label: 'Trợ lý AI', icon: 'mdi-robot-outline', route: '/settings/crm/ai-assistant', permission: 'admin', resource: 'settings', aliases: ['ai', 'tro ly', 'virtual chat', 'gemini', 'prompt'] },
       { id: 'api', label: 'API & Webhook', icon: 'mdi-api', route: '/settings/dev/api', permission: 'owner', anyGrant: [['webhook'], ['public_api'], ['public_api', 'create']], aliases: ['webhook', 'api key', 'dev'] },
-      { id: 'mcp', label: 'MCP', icon: 'mdi-connection', route: '/settings/dev/mcp', permission: 'everyone', aliases: ['kết nối mcp', 'nhật ký mcp', 'oauth', 'token mcp', 'phê duyệt mcp'] },
+      { id: 'mcp', label: 'MCP', icon: 'mdi-connection', route: '/settings/dev/mcp', permission: 'everyone', aliases: ['kết nối mcp', 'nhật ký mcp', 'oauth', 'token mcp'] },
     ],
   },
 ];
@@ -154,7 +154,7 @@ export function useSettingsNav() {
     const capabilities = mcpCapabilities.value;
     return auth.isAuthenticated && (auth.canAccess('mcp') || Boolean(
       capabilities?.hasOwnConnections || capabilities?.canViewWorkspace || capabilities?.canManage || capabilities?.canViewAudit ||
-      capabilities?.hasOwnTokens || capabilities?.canCreateToken || capabilities?.canRotateToken || capabilities?.canApproveMcp,
+      capabilities?.hasOwnTokens || capabilities?.canCreateToken || capabilities?.canRotateToken,
     ));
   });
 

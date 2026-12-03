@@ -5,6 +5,7 @@ import {
   isChatbotMcpWritesEnabled,
   isEnabledByDefault,
   isMcpOAuthEnabled,
+  isMcpPatCombinedEnabled,
 } from '../src/config/features.js';
 
 describe('MCP OAuth enablement', () => {
@@ -22,6 +23,16 @@ describe('MCP OAuth enablement', () => {
     expect(isMcpOAuthEnabled({ MCP_OAUTH_ENABLED: 'true' })).toBe(true);
     expect(() => isMcpOAuthEnabled({ MCP_OAUTH_ENABLED: 'typo' })).toThrow('MCP_OAUTH_ENABLED');
   });
+});
+
+it('enables combined PAT issuance and execution by default and honors an opt-out', () => {
+  expect(isMcpPatCombinedEnabled({})).toBe(true);
+  for (const flag of ['0', ' FALSE ', 'typo']) {
+    expect(isMcpPatCombinedEnabled({ MCP_PAT_COMBINED_ENABLED: flag })).toBe(false);
+  }
+  for (const flag of ['', ' ', '1', ' TRUE ']) {
+    expect(isMcpPatCombinedEnabled({ MCP_PAT_COMBINED_ENABLED: flag })).toBe(true);
+  }
 });
 
 it('keeps background synchronization on unless explicitly disabled', () => {

@@ -16,7 +16,7 @@ declare module 'fastify' {
     mcpPatNickScope?: readonly string[];
   }
   interface FastifyInstance {
-    workspaceMcpApprovalGuard?: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    workspaceMcpWriteGuard?: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
 
@@ -91,7 +91,7 @@ async function verifyRequest(
       orgId: principal.orgId, actorId: principal.id, source, tv: principal.tv, sid: claim.sid,
       connectionId: bridge?.connectionId, generation: bridge?.generation,
       traceId: bridge?.traceId, clientId: bridge?.clientId,
-      scope: operation.scope, tool: bridge?.tool, approvalId: bridge?.approvalId,
+      scope: operation.scope, tool: bridge?.tool,
       operation: operation.method + ' ' + operation.path,
       ...(source === 'pat' && { url: request.url.split('?', 1)[0], serviceToken: bridge?.serviceToken === true }),
     };
@@ -115,10 +115,7 @@ async function verifyRequest(
   request.user = { ...claim, ...principal };
   request.authCtx = { userId: principal.id, orgId: principal.orgId, role: principal.role };
   enterTenantContext(request.authCtx);
-  if (bridge?.approvalId && !request.server.workspaceMcpApprovalGuard) {
-    return reply.status(503).send({ code: 'MCP_SERVICE_UNAVAILABLE' });
-  }
-  if (request.mcpProvenance) await request.server.workspaceMcpApprovalGuard?.(request, reply);
+  if (request.mcpProvenance) await request.server.workspaceMcpWriteGuard?.(request, reply);
 }
 
 export async function requireActiveUser(

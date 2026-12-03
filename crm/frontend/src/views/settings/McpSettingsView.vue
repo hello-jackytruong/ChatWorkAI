@@ -51,7 +51,6 @@
             :trace-id="!workspaceDenied ? queryValue('traceId') : undefined" @select="selectDetail('traceId', $event)"
           />
           <McpTokens v-else-if="tab.id === 'tokens'" :key="scope" :scope="scope" :capabilities="capabilities" />
-          <McpApproval v-else-if="tab.id === 'approvals'" :key="approvalId" :approval-id="approvalId" />
           <McpPolicy
             v-else :can-manage="capabilities.canManage" :refresh-key="tokenPolicyUpdates"
             @changed="setWorkspaceEnabled" @updated="workspacePolicyUpdates++"
@@ -76,9 +75,8 @@ import McpConnections from './mcp/McpConnections.vue';
 import McpPolicy from './mcp/McpPolicy.vue';
 import McpTokens from './mcp/McpTokens.vue';
 import McpTokenPolicy from './mcp/McpTokenPolicy.vue';
-import McpApproval from './mcp/McpApproval.vue';
 
-type Tab = 'connections' | 'tokens' | 'audit' | 'approvals' | 'policy';
+type Tab = 'connections' | 'tokens' | 'audit' | 'policy';
 
 const route = useRoute();
 const router = useRouter();
@@ -92,25 +90,22 @@ const tokensVisible = computed(() => {
   const current = capabilities.value;
   return Boolean(canViewPolicy.value || current?.patEnabled || current?.hasOwnTokens || current?.canCreateToken || current?.canRotateToken);
 });
-const approvalId = computed(() => queryValue('approvalId'));
 const tabs = computed<{ id: Tab; label: string }[]>(() => {
   const allowed: { id: Tab; label: string }[] = [{ id: 'connections', label: 'Kết nối' }];
   if (tokensVisible.value) allowed.push({ id: 'tokens', label: 'Token' });
   if (capabilities.value?.canViewAudit) allowed.push({ id: 'audit', label: 'Nhật ký' });
-  if (approvalId.value || capabilities.value?.canApproveMcp) allowed.push({ id: 'approvals', label: 'Phê duyệt' });
   if (canViewPolicy.value) allowed.push({ id: 'policy', label: 'Quyền & chính sách' });
   return allowed;
 });
 
 const requestedTab = computed(() => queryValue('tab'));
 const activeTab = computed(() => tabs.value.find(tab => tab.id === requestedTab.value)?.id ?? 'connections');
-const tabDenied = computed(() => ['tokens', 'audit', 'approvals', 'policy'].includes(requestedTab.value ?? '') && requestedTab.value !== activeTab.value);
+const tabDenied = computed(() => ['tokens', 'audit', 'policy'].includes(requestedTab.value ?? '') && requestedTab.value !== activeTab.value);
 const canUseWorkspace = computed(() => {
   if (activeTab.value === 'audit') return Boolean(capabilities.value?.canViewAllAudit);
-  if (activeTab.value === 'approvals') return false;
   return canViewPolicy.value;
 });
-const isScopedTab = computed(() => activeTab.value !== 'policy' && activeTab.value !== 'approvals');
+const isScopedTab = computed(() => activeTab.value !== 'policy');
 const workspaceRequested = computed(() => queryValue('scope') === 'workspace');
 const workspaceDenied = computed(() => isScopedTab.value && workspaceRequested.value && !canUseWorkspace.value && !tabDenied.value);
 const scope = computed<McpScope>(() => workspaceRequested.value && canUseWorkspace.value && !tabDenied.value ? 'workspace' : 'mine');
@@ -118,7 +113,6 @@ const panelHeading = computed(() => {
   const workspace = scope.value === 'workspace';
   if (activeTab.value === 'audit') return workspace ? 'Nhật ký workspace' : 'Nhật ký của tôi';
   if (activeTab.value === 'tokens') return workspace ? 'Token MCP trong workspace' : 'Token MCP của tôi';
-  if (activeTab.value === 'approvals') return 'Yêu cầu phê duyệt';
   return workspace ? 'Kết nối đến ZaloCRM trong workspace' : 'Kết nối của tôi đến ZaloCRM';
 });
 
@@ -129,7 +123,7 @@ function queryValue(key: string) {
 
 function chooseTab(tab: Tab) {
   if (tab === activeTab.value && !tabDenied.value && !workspaceDenied.value) return;
-  return router.push({ query: { tab: tab === 'connections' ? undefined : tab, ...(tab === 'approvals' && { approvalId: approvalId.value }) } });
+  return router.push({ query: { tab: tab === 'connections' ? undefined : tab } });
 }
 
 function chooseScope(event: Event) {

@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 export const id = z.string().regex(/^[\w:-]+$/).max(160);
+export const optionalIdempotencyKey = id.optional().describe('Use a unique key for each intended action. Reuse the same key and inputs when retrying.');
 export const page = {
   page: z.number().int().min(1).default(1),
   limit: z.number().int().min(1).max(100).default(20),
@@ -32,13 +33,6 @@ export type McpToolAttempt = {
   result?: Result;
 };
 export class CrmAuthorizationDenied extends Error {}
-export class CrmApprovalResult extends Error {
-  readonly result: Record<string, unknown>;
-  constructor(result: Record<string, unknown>) {
-    super('CRM approval status');
-    this.result = result;
-  }
-}
 export const mcpToolAttempt = new AsyncLocalStorage<McpToolAttempt>();
 
 export function createToolAttempt(tool?: string): McpToolAttempt {
@@ -50,7 +44,7 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
   ? value as Record<string, unknown> : {};
 const domainStates: Record<string, Outcome> = {
   accepted: 'accepted', pending: 'accepted', queued: 'accepted', running: 'accepted', dispatching: 'accepted',
-  proposed: 'accepted', in_progress: 'accepted', approval_required: 'accepted', unknown: 'unknown', unconfirmed: 'unknown', busy: 'unknown',
+  proposed: 'accepted', in_progress: 'accepted', unknown: 'unknown', unconfirmed: 'unknown', busy: 'unknown',
   interrupted: 'unknown', denied: 'denied', blocked: 'denied', not_found: 'denied', partial: 'partial', failed: 'failed',
   error: 'failed', rejected: 'failed', conflict: 'failed', requires_web: 'failed', unconfigured: 'failed',
   success: 'success', ok: 'success', complete: 'success', completed: 'success', delivered: 'success',
@@ -65,10 +59,6 @@ function domainItem(value: unknown): AuditItem | undefined {
   const requestState = payload.requestStatus === 'existing' ? operation.status ?? 'unknown' : payload.requestStatus;
   const status = object(payload.metadata).sendStatus ?? object(object(payload.message).metadata).sendStatus ??
     requestState ?? operation.status ?? scan.state ?? payload.status;
-  if (operationId && payload.approvalId === operationId && (status === 'expired' || status === 'rejected')) {
-    return { outcome: 'denied', operationId };
-  }
-  if (status === 'approved' && operationId) return { outcome: 'accepted', operationId };
   if (typeof status === 'string' && Object.hasOwn(domainStates, status)) return { outcome: domainStates[status], operationId };
   if (payload.ok === false) return { outcome: 'failed', operationId };
   if (payload.ok === true) return { outcome: 'success', operationId };
@@ -125,10 +115,6 @@ export async function executeMcpTool<T>(name: string, execute: () => Promise<T>,
       if (current && mutating) attempt.result = domainOutcome(result);
       return result;
     } catch (error) {
-      if (error instanceof CrmApprovalResult) {
-        if (current) attempt.result = domainOutcome(error.result);
-        throw error;
-      }
       if (current) {
         const observations = attempt.rest;
         if (observations.length === 0) {
@@ -195,16 +181,25 @@ export function createClient(
       throw new Error(method ? 'CRM request failed. Check its outcome before retrying.' : 'CRM is unreachable or the request timed out.');
     });
     observation.httpStatus = response.status;
+    const receiptId = response.headers.get('x-mcp-operation-id');
     if (!response.ok) {
       const denied = [401, 403, 404].includes(response.status);
       Object.assign(observation, { outcome: denied ? 'denied' : method && response.status >= 500 ? 'unknown' : 'failed',
         reason: denied ? 'resource_denied' : 'rest_failed' });
       const payload = await response.json().catch(() => null);
       const code = typeof payload?.code === 'string' && /^[\w-]+$/.test(payload.code) ? ' (' + payload.code + ')' : '';
+      const outcomeUnknown = payload?.code === 'MCP_WRITE_OUTCOME_UNKNOWN';
+      const writeConflict = outcomeUnknown || payload?.code === 'MCP_WRITE_IN_PROGRESS';
+      if (response.status === 409 && writeConflict) {
+        observation.outcome = outcomeUnknown ? 'unknown' : 'accepted';
+        observation.reason = outcomeUnknown ? 'completion_unconfirmed' : undefined;
+        if (typeof payload.operationId === 'string' && uuid.test(payload.operationId)) observation.operationId = payload.operationId;
+      }
       const hint = response.status === 401 ? (typeof authorization === 'string'
         ? ' Renew the CRM access token and restart the MCP server.' : ' Reconnect your ZaloCRM account.') :
-        method && response.status >= 500 ? ' Check its outcome before retrying.' : '';
-      throw new Error('CRM returned HTTP ' + response.status + code + '.' + hint);
+        method && (response.status >= 500 || outcomeUnknown) ? ' Check its outcome before retrying.' : '';
+      const operation = observation.operationId ? ' Operation ID ' + observation.operationId + '.' : '';
+      throw new Error('CRM returned HTTP ' + response.status + code + '.' + operation + hint);
     }
     if (response.status === 204) {
       observation.outcome = 'success';
@@ -216,9 +211,7 @@ export function createClient(
     });
     const effect = (method && domainOutcome(result)) || { outcome: 'success' as const };
     Object.assign(observation, effect, response.status === 202 && effect.outcome === 'success' ? { outcome: 'accepted' } : undefined);
-    const approval = object(result);
-    if (method && typeof approval.approvalId === 'string' && uuid.test(approval.approvalId) &&
-        approval.approvalId === approval.operationId) throw new CrmApprovalResult(approval);
+    if (method && receiptId && uuid.test(receiptId)) observation.operationId ??= receiptId;
     return result;
   };
   return Object.assign(call, preflight ? {
@@ -290,9 +283,6 @@ export function tool<S extends z.ZodRawShape>(
       const result = output && typeof output === 'object' && !Array.isArray(output) ? output : { data: output };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result as Record<string, unknown> };
     } catch (error) {
-      if (error instanceof CrmApprovalResult) return {
-        content: [{ type: 'text', text: JSON.stringify(error.result) }], structuredContent: error.result,
-      };
       const message = error instanceof Error ? error.message : 'CRM request failed.';
       return { isError: true, content: [{ type: 'text', text: message }] };
     }

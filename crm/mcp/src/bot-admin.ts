@@ -8,7 +8,7 @@ const label = z.string().trim().min(1).max(160);
 const revision = z.number().int().positive();
 const expected = { expectedRevision: revision };
 const epoch = { expectedEpoch: z.number().int().nonnegative() };
-const confirm = z.literal(true).describe('Set only after the operator explicitly confirms this effect.');
+const confirm = z.literal(true).describe('Confirm the described effect.');
 const mode = z.enum(['human', 'draft', 'auto']);
 const permission = z.enum(['suggest', 'read_docs', 'write', 'full']);
 const remoteToolId = z.string().regex(/^mcp:[\w-]{1,48}\/[\w.-]{1,128}$/);
@@ -113,7 +113,7 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
   expose('update_chatbot_assistant', 'Save assistant draft settings including selected skills, documents and tools. Supply the current draft revision.', {
     assistantId: id, ...expected, name: label.optional(), ...assistantFields,
   }, ({ assistantId, ...body }) => request(assistant(assistantId), { method: 'PUT', body }), admin, true);
-  expose('publish_chatbot_assistant', 'Publish the selected saved assistant revision for live use after the operator explicitly approves publication.', {
+  expose('publish_chatbot_assistant', 'Publish the selected saved assistant revision for live use with confirmPublish set to true.', {
     assistantId: id, ...expected, confirmPublish: confirm,
   }, ({ assistantId, ...body }) => request(assistant(assistantId) + '/publish', { method: 'POST', body }), admin, true, true);
   expose('archive_chatbot_assistant', 'Archive an organization assistant at the current revision.', {
@@ -215,10 +215,10 @@ export function registerBotAdminTools(server: McpServer, crm: CrmClient) {
     ({ accountIds }) => request('/bot-options', { query: { accounts: accountIds.join(',') } }));
   expose('create_chatbot_bot', 'Create a disabled duty bot and assign it to unbound nick accounts.', { ...botFields, confirmRisk: confirm.optional() },
     body => request('/bots', { method: 'POST', body }), admin, true);
-  expose('update_chatbot_bot', 'Update duty bot settings at the current revision. A workspace token can edit a paused bot in human or draft mode. Use CRM to change active duty, automatic replies or friend acceptance.', {
+  expose('update_chatbot_bot', 'Update duty bot settings at the current revision. A workspace token can edit a paused bot in human or draft mode. Change automatic reply or friend acceptance settings in CRM. Use enable_chatbot_bot or disable_chatbot_bot to change duty state.', {
     botId: id, ...expected, ...optionalFields(botFields), confirmRisk: confirm.optional(),
   }, ({ botId, ...body }) => request(bot(botId), { method: 'PATCH', body }), admin, true);
-  expose('enable_chatbot_bot', 'Start duty on the configured nick accounts. This may send replies and accept configured friend invitations.', {
+  expose('enable_chatbot_bot', 'Start duty on the configured nick accounts with confirmRisk set to true. The bot may send replies and accept configured friend invitations.', {
     botId: id, ...expected, confirmRisk: confirm,
   }, ({ botId, ...body }) => request(bot(botId) + '/enable', { method: 'POST', body }), admin, true, true);
   expose('disable_chatbot_bot', 'Pause duty for a bot at the specified revision.', { botId: id, ...expected },

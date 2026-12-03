@@ -3,7 +3,7 @@ import {requireChatbotSchema} from '../schema-readiness.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authMiddleware } from '../../auth/auth-middleware.js';
 import { requireAnyGrant, requireGrant } from '../../rbac/rbac-middleware.js';
-import { approvalEffectFailure } from '../../mcp-auth/workspace-approvals.js';
+import { writeEffectFailure } from '../../mcp-auth/workspace-writes.js';
 import type { Resource, Action } from '../../rbac/permission-types.js';
 import { checkConnectedTools, connectedCatalog } from '../engine/connected-tools.js';
 import { capabilities } from './capabilities.js';
@@ -167,16 +167,16 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
     const v = await viewer(r, ['chatbot_publish', 'access']);
     const id = params(r).id;
     if (pat(r)) {
-      if (!r.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+      if (!r.mcpWriteBeforeEffect) return reply.code(403).send({ code: 'MCP_WRITE_OPERATION_BLOCKED' });
       try {
         await agents.validateAssistantPublication(v.orgId, id, input.expectedRevision);
         let result: Awaited<ReturnType<typeof agents.publishValidatedAssistant>> | undefined;
-        await r.mcpApprovalBeforeEffect(undefined, async tx => {
+        await r.mcpWriteBeforeEffect(undefined, async tx => {
           result = await agents.publishValidatedAssistant(v, id, input.expectedRevision, tx);
         });
         return result;
       } catch (err) {
-        return approvalEffectFailure(reply, err);
+        return writeEffectFailure(reply, err);
       }
     }
     return agents.publishAssistant(v, id, input.expectedRevision);

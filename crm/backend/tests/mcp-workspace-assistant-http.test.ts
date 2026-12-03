@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChatbotDb } from './chatbot-db-fixture.js';
 import { signFixtureAccess } from './auth-session-fixture.js';
 
-describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_TEST === '1')('assistant PAT routes and approvals', () => {
+describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_TEST === '1')('assistant PAT routes and direct writes', () => {
   const app = Fastify();
   const org = randomUUID(), owner = randomUUID(), colleague = randomUUID();
   const nick = randomUUID(), otherNick = randomUUID();
@@ -44,7 +44,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     });
     for (const [key, value] of Object.entries({
       DATABASE_URL: db.url, REDIS_URL: socket, MCP_PAT_ENABLED: 'true', MCP_PAT_ISSUE_ENABLED: 'true',
-      MCP_PAT_ASSISTANT_ENABLED: 'true', MCP_APPROVALS_ENABLED: 'true', CHATBOT_ENABLED: 'true',
+      MCP_PAT_ASSISTANT_ENABLED: 'true', CHATBOT_ENABLED: 'true',
       CHATBOT_LIVE_SEND_ENABLED: 'false', MCP_CHATBOT_REPLAY_ENABLED: 'true',
       MCP_CHATBOT_ADMIN_ENABLED: 'true', MCP_CHATBOT_HISTORY_ENABLED: 'true', MCP_INTERNAL_AI_ENABLED: 'true',
     })) vi.stubEnv(key, value);
@@ -124,17 +124,14 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     const { zaloPool } = await import('../src/modules/zalo/zalo-pool.js');
     poolGetApi = vi.spyOn(zaloPool, 'getApi').mockImplementation(() => ({}) as never);
     await app.register(jwt, { secret: randomUUID() });
-    (await import('../src/modules/mcp-auth/approval-runtime.js')).mountWorkspaceApprovalRuntime(app);
+    (await import('../src/modules/mcp-auth/write-runtime.js')).mountWorkspaceWriteRuntime(app);
     await app.register((await import('../src/modules/chatbot/engine/routes.js')).registerEngineRoutes);
     await app.register((await import('../src/modules/chatbot/catalog/routes.js')).registerCatalogRoutes);
     await app.register((await import('../src/modules/chatbot/routes.js')).registerBotRoutes);
     await app.register((await import('../src/modules/ai/ai-routes.js')).aiRoutes);
     await app.ready();
     const tokenValue = await signFixtureAccess(app, db.pool, owner, org);
-    const actor = app.jwt.decode<{ id: string; orgId: string; tv: number; sid: string }>(tokenValue)!;
-    const { signMcpWebProof, mcpWebProofCookie } = await import('../src/modules/mcp-auth/mcp-web-proof.js');
-    webClaim = { authorization: 'Bearer ' + tokenValue,
-      cookie: mcpWebProofCookie + '=' + signMcpWebProof(actor, new Date(Date.now() + 60_000)) };
+    webClaim = { authorization: 'Bearer ' + tokenValue };
   }, 240_000);
 
   afterAll(async () => {
@@ -296,37 +293,18 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     }
   });
 
-  it('checks the publication approver’s MCP access before exposing or executing a saved draft with CRM tools', async () => {
-    const approver = randomUUID(), group = randomUUID();
-    const approveGrants = { chatbot_publish: { access: true }, mcp_approval: { access: true } };
-    await db.pool.query('INSERT INTO permission_groups(id,org_id,name,grants,updated_at) VALUES($1,$2,$1,$3,now())', [group, org, approveGrants]);
-    await db.pool.query(`INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,password_changed_at,updated_at)
-      VALUES($1,$2,'fixture','Publication reviewer','member',$3,now(),now())`, [approver, org, group]);
-    const authorized = await signFixtureAccess(app, db.pool, approver, org);
-    const claim = app.jwt.decode<{ id: string; orgId: string; tv: number; sid: string }>(authorized)!;
-    const { signMcpWebProof, mcpWebProofCookie } = await import('../src/modules/mcp-auth/mcp-web-proof.js');
-    const headers = { authorization: 'Bearer ' + authorized,
-      cookie: mcpWebProofCookie + '=' + signMcpWebProof(claim, new Date(Date.now() + 60_000)) };
+  it('publishes directly for a permitted principal and rejects an outdated revision', async () => {
     const service = await token(['chatbot_assistants_manage'], 'crm:admin', [], owner, 'service');
     const created = await call(service, 'create_chatbot_assistant', 'POST', '/chatbot/assistants', {
       name: 'Assistant requiring MCP access', provider: 'openai', model: 'gpt-4.1', toolAllowlist: ['search_contacts'],
     });
     expect(created.statusCode, created.body).toBe(201);
-    const id = created.json().id;
-    const proposal = await call(service, 'publish_chatbot_assistant', 'POST', '/chatbot/assistants/' + id + '/publish', {
-      expectedRevision: 1, confirmPublish: true,
-    });
-    expect(proposal.statusCode, proposal.body).toBe(202);
-    const url = '/api/v1/settings/mcp/approvals/' + proposal.json().operationId;
-    expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(404);
-    await db.pool.query('UPDATE permission_groups SET grants=$1 WHERE id=$2', [{ ...approveGrants, mcp: { access: true } }, group]);
-    const available = await app.inject({ method: 'GET', url, headers });
-    expect(available.statusCode, available.body).toBe(200);
-    expect(available.json().preview.details.tools).toEqual(['search_contacts']);
-    const approved = await app.inject({ method: 'POST', url: url + '/approve', headers, payload: {
-      expectedVersion: available.json().expectedVersion,
-    } });
-    expect(approved.json()).toMatchObject({ status: 'success' });
+    const url = '/chatbot/assistants/' + created.json().id + '/publish';
+    const outdated = await call(service, 'publish_chatbot_assistant', 'POST', url, { expectedRevision: 2, confirmPublish: true });
+    expect(outdated.statusCode, outdated.body).toBe(403);
+    const published = await call(service, 'publish_chatbot_assistant', 'POST', url, { expectedRevision: 1, confirmPublish: true });
+    expect(published.statusCode, published.body).toBe(200);
+    expect(published.json()).toMatchObject({ revision: 2, publishedRevisionId: expect.any(String) });
   });
 
   it('updates safe saved configuration and keeps credentials in CRM', async () => {
@@ -404,7 +382,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     }
   });
 
-  it('requires an exact browser approval before enabling a bot and blocks publication while live', async () => {
+  it('enables an authorized bot directly and blocks publication while live', async () => {
     const scoped = await token(['chatbot_bots_manage'], 'crm:admin', [nick]);
     const unscoped = await token(['chatbot_bots_manage'], 'crm:admin', [otherNick]);
     const publishToken = await token(['chatbot_assistants_manage'], 'crm:admin');
@@ -412,16 +390,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     const out = await call(unscoped, 'enable_chatbot_bot', 'POST', enableRoute, { expectedRevision: 1, confirmRisk: true });
     expect(out.statusCode).toBe(403);
     const enable = await call(scoped, 'enable_chatbot_bot', 'POST', enableRoute, { expectedRevision: 1, confirmRisk: true });
-    expect(enable.statusCode, enable.body).toBe(202);
-    const operationUrl = '/api/v1/settings/mcp/approvals/' + enable.json().operationId;
-    const before = await db.pool.query('SELECT revision,enabled FROM chatbot_bots WHERE id=$1', [bot]);
-    expect(before.rows).toEqual([{ revision: 1, enabled: false }]);
-    const snapshot = await app.inject({ method: 'GET', url: operationUrl, headers: webClaim });
-    expect(snapshot.statusCode, snapshot.body).toBe(200);
-    expect(snapshot.json().preview.details).toMatchObject({ accountIds: [nick], revision: 1, mode: 'draft' });
-    const approve = await app.inject({ method: 'POST', url: operationUrl + '/approve', headers: webClaim,
-      payload: { expectedVersion: snapshot.json().expectedVersion } });
-    expect(approve.json()).toMatchObject({ status: 'success' });
+    expect(enable.statusCode, enable.body).toBe(200);
+    expect(enable.json()).toMatchObject({ bot: { enabled: true, revision: 2 } });
     expect((await db.pool.query('SELECT revision,enabled FROM chatbot_bots WHERE id=$1', [bot])).rows)
       .toEqual([{ revision: 2, enabled: true }]);
     const updateActive = await call(scoped, 'update_chatbot_bot', 'PATCH', '/chatbot/bots/' + bot, {
@@ -433,13 +403,10 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1' && process.env.CHATBOT_REDIS_
     expect(live.statusCode).toBe(403);
     const isolated = await call(publishToken, 'publish_chatbot_assistant', 'POST', '/chatbot/assistants/' + otherAssistant + '/publish',
       { expectedRevision: 1, confirmPublish: true });
-    expect(isolated.statusCode, isolated.body).toBe(202);
-    const isolatedUrl = '/api/v1/settings/mcp/approvals/' + isolated.json().operationId;
-    const draft = await app.inject({ method: 'GET', url: isolatedUrl, headers: webClaim });
-    expect(draft.json().preview.details).toMatchObject({ revision: 1, nextRevision: 2, changedFields: expect.any(Array) });
-    const publish = await app.inject({ method: 'POST', url: isolatedUrl + '/approve', headers: webClaim,
-      payload: { expectedVersion: draft.json().expectedVersion } });
-    expect(publish.json()).toMatchObject({ status: 'success' });
+    expect(isolated.statusCode, isolated.body).toBe(200);
+    const disable = await call(scoped, 'disable_chatbot_bot', 'POST', '/chatbot/bots/' + bot + '/disable', { expectedRevision: 2 });
+    expect(disable.statusCode, disable.body).toBe(200);
+    expect(disable.json()).toMatchObject({ bot: { enabled: false, revision: 3 } });
     expect((await db.pool.query('SELECT count(*)::int count FROM chatbot_deliveries WHERE org_id=$1', [org])).rows)
       .toEqual([{ count: 0 }]);
   });

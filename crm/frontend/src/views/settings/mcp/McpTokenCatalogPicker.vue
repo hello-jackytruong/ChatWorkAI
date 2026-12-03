@@ -57,7 +57,6 @@
             <small v-if="tool.personalOnly && tool.reason !== 'personal_only'" class="mcp-muted">Chỉ tự cấp token</small>
             <small v-if="tool.requiredGrants?.length" class="mcp-muted">Quyền CRM · {{ tool.requiredGrants.join(', ') }}</small>
             <small v-if="tool.anyGrants?.length" class="mcp-muted">Cần một trong các quyền · {{ tool.anyGrants.join(', ') }}</small>
-            <small v-if="tool.requiresApproval" class="mcp-badge" data-state="approval_required">Cần duyệt trên CRM</small>
             <small v-if="toolBlockReason(tool)" class="mcp-muted">{{ toolBlockReason(tool) }}</small>
             <RouterLink v-if="tool.reason === 'web_only' && tool.webPath && isKnownCrmPath(tool.webPath)" :to="tool.webPath">Mở trong CRM</RouterLink>
           </div>

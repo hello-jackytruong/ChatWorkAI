@@ -69,8 +69,6 @@
         <ul class="mcp-item-results" :aria-label="reviewedTools.length + ' công cụ sẽ cấp'">
           <li v-for="tool in reviewedTools" :key="tool">
             <code>{{ tool }}</code>
-            <small v-if="review.result.automaticTools?.includes(tool)" class="mcp-muted"> · Tự động cấp</small>
-            <small v-else-if="approvalTools.has(tool)" class="mcp-muted"> · Cần duyệt trên CRM</small>
           </li>
         </ul>
         <button type="button" :disabled="busy" @click="confirmIssue">Cấp token</button>
@@ -124,14 +122,13 @@ const catalogError = computed(() => [403, 404].includes(errorStatus.value ?? 0)
 const groups = computed(() => catalog.value?.groups.filter(group => Boolean(group.requiresAccountRestriction) === (scope.value === 'nick')) ?? []);
 const selected = computed(() => groups.value.flatMap(group => (group.tools ?? [])
   .filter(tool => tool.available && toolNames.value.includes(tool.name)).map(tool => ({ group, tool }))));
-const approvalTools = computed(() => new Set(selected.value.filter(({ tool }) => tool.requiresApproval).map(({ tool }) => tool.name)));
 const canPreview = computed(() => Boolean(catalog.value && principal.value && label.value.trim() && selected.value.length
   && (scope.value === 'workspace' || accountIds.value.length)));
 const reviewedAccounts = computed(() => review.value?.result.zaloAccountIds.map(id =>
   catalog.value?.accounts?.find(account => account.id === id)?.label || id) ?? []);
 const reviewedGroups = computed(() => review.value?.result.toolGroups.map(id =>
   tokenGroupNames[id] || catalog.value?.groups.find(group => group.id === id)?.label || id) ?? []);
-const reviewedTools = computed(() => [...new Set([...(review.value?.result.tools ?? []), ...(review.value?.result.automaticTools ?? [])])]);
+const reviewedTools = computed(() => review.value?.result.tools ?? []);
 
 watch(labelInput, input => input?.focus(), { flush: 'post' });
 watch(() => props.catalogRevision, reload);

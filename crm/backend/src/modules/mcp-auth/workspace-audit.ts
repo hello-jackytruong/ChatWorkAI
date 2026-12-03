@@ -84,7 +84,8 @@ function safeDetails(value: unknown, source: string): AuditDetails {
   }
   // CRM resource visibility can change. Only expose settings identifiers and field names controlled here.
   if (source === 'settings') {
-    if (input.resourceType === 'connection' || input.resourceType === 'workspace_policy') {
+    if (input.resourceType === 'connection' || input.resourceType === 'workspace_policy' ||
+        input.resourceType === 'token_template' || input.resourceType === 'mcp_token') {
       details.resourceType = input.resourceType;
       if (isUuid(input.resourceId)) details.resourceId = input.resourceId;
     }
@@ -294,7 +295,7 @@ export function mountWorkspaceMcpAuditRetention(app: FastifyInstance) {
 
 const domainStates: Record<string, FinalOutcome> = {
   accepted: 'accepted', pending: 'accepted', queued: 'accepted', running: 'accepted', dispatching: 'accepted',
-  proposed: 'accepted', in_progress: 'accepted', approval_required: 'accepted', unknown: 'unknown', unconfirmed: 'unknown', busy: 'unknown',
+  proposed: 'accepted', in_progress: 'accepted', unknown: 'unknown', unconfirmed: 'unknown', busy: 'unknown',
   interrupted: 'unknown', denied: 'denied', blocked: 'denied', not_found: 'denied', partial: 'partial', failed: 'failed',
   error: 'failed', rejected: 'failed', conflict: 'failed', requires_web: 'failed', unconfigured: 'failed',
   success: 'success', ok: 'success', complete: 'success', completed: 'success', delivered: 'success',
@@ -304,17 +305,18 @@ function responseItem(value: unknown, fallback: FinalOutcome = 'success'): Audit
   const payload = object(value);
   const operation = object(payload.operation);
   const scan = object(payload.scan);
-  const candidate = payload.operationId ?? operation.operationId ?? scan.id;
+  const message = object(payload.message);
+  const metadata = object(payload.metadata ?? message.metadata);
+  const candidate = payload.operationId ?? metadata.mcpOperationId ?? operation.operationId ?? scan.id;
   const operationId = isUuid(candidate) ? candidate : undefined;
   const requestState = payload.requestStatus === 'existing' ? operation.status ?? 'unknown' : payload.requestStatus;
-  const status = object(payload.metadata).sendStatus ?? object(object(payload.message).metadata).sendStatus ??
+  const status = metadata.sendStatus ??
     requestState ?? operation.status ?? scan.state ?? payload.status;
-  if (operationId && payload.approvalId === operationId && (status === 'expired' || status === 'rejected')) {
-    return { outcome: 'denied', operationId };
-  }
   if (status === 'approved' && operationId) return { outcome: 'accepted', operationId };
   const outcome = typeof status === 'string' && Object.hasOwn(domainStates, status) ? domainStates[status]
-    : payload.ok === false ? 'failed' : payload.ok === true ? 'success' : operationId ? 'unknown' : fallback;
+    : payload.ok === false ? 'failed'
+      : payload.ok === true || payload.success === true || payload.zaloMsgId || message.zaloMsgId ? 'success'
+        : operationId ? 'unknown' : fallback;
   return { outcome, ...(operationId && { operationId }) };
 }
 
@@ -323,9 +325,17 @@ export function classifyWorkspaceMcpOutcome(status: number, value: unknown, muta
 } {
   const details: AuditDetails = { httpStatus: status };
   if ([401, 403, 404].includes(status)) return { outcome: 'denied', reason: 'resource_denied', details };
+  const payload = object(value);
+  if (status === 409 && payload.code === 'MCP_WRITE_OUTCOME_UNKNOWN') {
+    if (isUuid(payload.operationId)) details.operationId = payload.operationId;
+    return { outcome: 'unknown', reason: 'completion_unconfirmed', details };
+  }
+  if (status === 409 && payload.code === 'MCP_WRITE_IN_PROGRESS') {
+    if (isUuid(payload.operationId)) details.operationId = payload.operationId;
+    return { outcome: 'accepted', details };
+  }
   if (status >= 400) return { outcome: mutating && status >= 500 ? 'unknown' : 'failed', reason: 'rest_failed', details };
   if (!mutating) return { outcome: status === 202 ? 'accepted' : 'success', details };
-  const payload = object(value);
   const { outcome, operationId } = responseItem(payload);
   if (operationId) details.operationId = operationId;
   if (Array.isArray(payload.results) && payload.results.length) {

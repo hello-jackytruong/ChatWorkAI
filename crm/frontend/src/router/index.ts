@@ -1,6 +1,5 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router';
 import { allowedAssistantPages } from './chatbot-access';
-import { mcpApprovalLoginLocation } from './mcp-approval-link';
 import { useAuthStore } from '@/stores/auth';
 import { useToast } from '@/composables/use-toast';
 // Open-core: extension route injection (empty in Community edition via @ee stub).
@@ -304,6 +303,10 @@ router.beforeEach(async (to, _from, next) => {
     if (target) return next(target);
   }
 
+  if (to.name === 'Settings.Mcp' && to.query.tab === 'approvals') {
+    return next({ name: 'Settings.Mcp', replace: true });
+  }
+
   // Skip guard for setup and login pages
   if (to.name === 'Setup' || to.name === 'Login') {
     return next();
@@ -312,13 +315,13 @@ router.beforeEach(async (to, _from, next) => {
   // Check auth for protected routes
   if (to.meta.requiresAuth) {
     if (!authStore.token) {
-      return next(mcpApprovalLoginLocation(to));
+      return next('/login');
     }
     // Fetch profile if not loaded yet
     if (!authStore.user) {
       await authStore.init();
       if (!authStore.isAuthenticated) {
-        return next(mcpApprovalLoginLocation(to));
+        return next('/login');
       }
     }
     // Phase Onboarding v1 2026-05-24 — force change password lần đầu.

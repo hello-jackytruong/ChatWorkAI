@@ -79,6 +79,12 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')('preserves a populated PAT table a
       FROM mcp_access_tokens WHERE id=$1`, [token])).rows).toEqual([{
       operations: [operation], operation_grants: [], issuer_scope_hash: null, tools: ['get_conversation'], zalo_account_ids: [nick],
     }]);
+    expect((await db.pool.query('SELECT combined_snapshot FROM mcp_access_tokens WHERE id=$1', [token])).rows)
+      .toEqual([{ combined_snapshot: null }]);
+    await expect(db.pool.query(`UPDATE mcp_access_tokens SET combined_snapshot='{"version":1}'::jsonb WHERE id=$1`, [token]))
+      .rejects.toMatchObject({ code: '23514' });
+    expect((await db.pool.query("SELECT to_regclass('mcp_token_templates')::text name")).rows)
+      .toEqual([{ name: 'mcp_token_templates' }]);
   } finally {
     await db?.close();
     await rm(temp, { force: true, recursive: true });

@@ -43,7 +43,6 @@ allow('GET', read, [
   '/contacts', '/contacts/:id', '/contacts/:id/notes', '/contacts/:id/crm-tags',
   '/conversations', conversation, conversation + '/messages', '/appointments', '/settings/statuses',
   '/friends/:id/tags', '/tags', '/zalo-sticker-list', '/zalo-accounts',
-  '/mcp/approvals/:id',
   '/zalo-accounts/:id/friends-db', '/zalo-accounts/:id/friends', groups,
   ...groupPaths(['', '/members', '/polls', '/polls/:id']),
 ]);

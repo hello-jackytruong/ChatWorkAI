@@ -49,7 +49,8 @@ model Organization {
   mcpOAuthConnections         McpOAuthConnection[]
   mcpAuditEvents              McpAuditEvent[]
   mcpAccessTokens             McpAccessToken[]
-  mcpWorkspaceApprovals       McpWorkspaceApproval[]
+  mcpTokenTemplates           McpTokenTemplate[]
+  mcpWorkspaceWrites          McpWorkspaceWrite[]
   duplicateGroups             DuplicateGroup[]
   savedReports                SavedReport[]
   integrations                Integration[]
@@ -1595,6 +1596,9 @@ model McpAccessToken {
   tools          String[]
   operations     String[]
   operationGrants String[] @default([]) @map("operation_grants")
+  combinedSnapshot Json?    @map("combined_snapshot")
+  replacementOf String?    @map("replacement_of")
+  replacementRequestId String? @map("replacement_request_id")
   issuerScopeHash String? @map("issuer_scope_hash")
   zaloAccountIds String[]  @map("zalo_account_ids")
   principalType  String    @map("principal_type")
@@ -1614,10 +1618,35 @@ model McpAccessToken {
   @@index([orgId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([orgId, userId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([orgId, revokedAt, expiresAt])
+  @@unique([orgId, replacementOf, replacementRequestId], map: "mcp_token_replacement_request_key")
   @@map("mcp_access_tokens")
 }
 
-model McpWorkspaceApproval {
+model McpTokenTemplate {
+  id             String       @id @default(uuid())
+  orgId          String       @map("org_id")
+  name           String
+  normalizedName String       @map("normalized_name")
+  description    String
+  groupIds       String[]     @map("group_ids")
+  includeTools   String[]     @map("include_tools")
+  excludeTools   String[]     @map("exclude_tools")
+  requiredTools  String[]     @map("required_tools")
+  version        Int          @default(1)
+  createdBy      String       @map("created_by")
+  updatedBy      String       @map("updated_by")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+  archivedAt     DateTime?    @map("archived_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, archivedAt, name], map: "mcp_token_templates_org_archive_name_idx")
+  @@map("mcp_token_templates")
+}
+
+// Retains the pre-upgrade table and keys so already processed requests stay idempotent.
+model McpWorkspaceWrite {
   id              String    @id @default(uuid())
   orgId           String    @map("org_id")
   actorId         String    @map("actor_id")

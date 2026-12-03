@@ -7,7 +7,6 @@ import { getAssistant } from '../catalog/service.js';
 import { readHistoricalDocument } from '../catalog/knowledge.js';
 import { evidenceAvailable, runSourcePolicy, messages } from './context.js';
 import { columns, getRun, steps, type RunRow, type SourceRef } from './store.js';
-import { mcpTraceId } from '../../mcp-auth/credential.js';
 
 export async function runEvidenceAvailable(orgId: string, runId: string) {
   const row = await getRun(orgId, runId);
@@ -373,9 +372,6 @@ export async function runDetail(v: Viewer, id: string) {
     evidenceAvailable: available,
     steps: enriched,
     ...(r.kind === 'owner' && r.principalId === v.userId && {
-      mcpApprovals: events.flatMap(event => event.kind === 'tool' && event.status === 'accepted' &&
-        event.detail.workspaceMcp === true && typeof event.detail.approvalId === 'string' && mcpTraceId.test(event.detail.approvalId)
-        ? [{ approvalId: event.detail.approvalId }] : []),
     }),
     draft: draft
       ? {

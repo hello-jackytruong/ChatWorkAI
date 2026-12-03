@@ -119,7 +119,7 @@
   font-weight: 600;
 }
 .mcp-settings .mcp-badge:is([data-state='active'], [data-state='success']) { background: var(--success-soft, #e7f7ef); }
-.mcp-settings .mcp-badge:is([data-state='paused'], [data-state='denied'], [data-state='failed'], [data-state='approval_required'], [data-state='unknown']) { background: var(--warning-soft, #fdf3e2); }
+.mcp-settings .mcp-badge:is([data-state='paused'], [data-state='denied'], [data-state='failed'], [data-state='unknown']) { background: var(--warning-soft, #fdf3e2); }
 .mcp-settings .mcp-metadata { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .mcp-settings .mcp-metadata > div { min-width: 0; }
 .mcp-settings .mcp-metadata dt { font-size: 12px; color: var(--ink-3, #6b7488); }
@@ -131,4 +131,25 @@
   .mcp-settings .mcp-filters label { max-width: none; }
   .mcp-settings .mcp-panel { gap: 10px; }
   .mcp-settings :is(button, input, select) { min-height: 40px; }
+}
+
+.mcp-settings :is(h5, .mcp-review-content .mcp-metadata) { margin: 0; }
+.mcp-settings h5 { font-size: 13px; }
+.mcp-settings :is(.mcp-review-content, .mcp-review-section) { display: grid; gap: 8px; min-width: 0; }
+.mcp-settings .mcp-required-tool { margin-inline-start: 25px; }
+.mcp-settings .mcp-tool-group > .mcp-check span { overflow-wrap: anywhere; }
+.mcp-settings .mcp-tool-group > details { margin-inline-start: 24px; }
+.mcp-settings .mcp-review-content .mcp-badge { margin-inline-start: 6px; }
+.mcp-settings .mcp-form textarea {
+  width: 100%;
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: var(--ui-r-ctrl, 8px);
+  padding: 6px 11px;
+  background: var(--surface, #fff);
+  color: var(--ink, #141a24);
+  font: inherit;
+}
+.mcp-settings .mcp-form textarea:focus-visible {
+  outline: 2px solid var(--brand, #1786be);
+  outline-offset: 2px;
 }

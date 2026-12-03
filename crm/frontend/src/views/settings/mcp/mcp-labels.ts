@@ -54,7 +54,6 @@ export const nickPermissionNames = {
 export const tokenToolReasons: Record<string, string> = {
   web_only: 'Chỉ thao tác trên web',
   rollout_disabled: 'Công cụ chưa được mở cho token MCP.',
-  approval_disabled: 'Tính năng duyệt đang tắt.',
   tool_unavailable: 'Công cụ hiện chưa khả dụng.',
   missing_permission: 'Danh tính đã chọn hoặc người cấp thiếu quyền.',
   personal_only: 'Chỉ người sở hữu mới có thể cấp token cho dữ liệu cá nhân này.',
@@ -70,3 +69,16 @@ export function formatMcpTime(iso?: string | null) {
   const value = iso ? Date.parse(iso) : Number.NaN;
   return Number.isFinite(value) ? vietnamTime.format(value) : 'Chưa ghi nhận';
 }
+
+export const tokenScopeModes = { workspace: 'Workspace', nick: 'Theo nick Zalo', mixed: 'Workspace và nick Zalo' };
+
+export const tokenExclusionReasons: Record<string, string> = {
+  ...tokenToolReasons,
+  missing_nick_permission: 'Nick đã chọn thiếu quyền cho công cụ này.',
+  nick_permission_missing: 'Nick đã chọn thiếu quyền cho công cụ này.',
+  nick_unavailable: 'Nick không còn khả dụng cho danh tính đã chọn.',
+  account_not_eligible: 'Nick không đủ điều kiện cho danh tính đã chọn.',
+  workspace_only: 'Chỉ chọn quyền Workspace.',
+  upload_unavailable: 'Danh tính đã chọn không có quyền tải tệp.',
+  operation_unavailable: 'Thao tác hiện chưa khả dụng.',
+};

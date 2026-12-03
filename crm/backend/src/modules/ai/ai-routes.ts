@@ -463,7 +463,7 @@ export async function aiRoutes(app: FastifyInstance) {
         if (!values) throw new AiError('AI_SOURCE_NOT_FOUND');
         const requested = validateAcceptedFields(acceptedFields, values);
         if (isPat(request) && requested.some(({ field }) => field === 'tags')) {
-          return reply.status(403).send({ error: 'Áp dụng nhãn từ gợi ý AI trong CRM.', code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+          return reply.status(403).send({ error: 'Áp dụng nhãn từ gợi ý AI trong CRM.', code: 'MCP_WRITE_OPERATION_BLOCKED' });
         }
 
         // M55.3 2026-05-30: Mở rộng whitelist — thêm tags + propertyNeed (lưu vào

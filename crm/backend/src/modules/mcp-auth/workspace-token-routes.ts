@@ -4,9 +4,12 @@ import { AdministrationError } from '../rbac/administration-policy.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { mcpTraceId } from './credential.js';
 import { patScopes } from './token-catalog.js';
-import { changeMcpTokenPolicy, defaultTokenAgeDays, getMcpToken, issueMcpToken, listMcpTokens, maximumTokenAgeDays,
-  previewMcpToken, readMcpTokenCatalog, readMcpTokenPolicy, revokeMcpToken, rotateMcpToken,
-  type IssueTokenInput, type TokenPolicyInput } from './workspace-tokens.js';
+import { changeMcpTokenPolicy, getMcpToken, issueCombinedMcpToken, issueMcpToken, listMcpTokens, maximumTokenAgeDays,
+  previewCombinedMcpToken, previewMcpToken, readMcpTokenCatalog, readMcpTokenPolicy, revokeMcpToken, rotateMcpToken,
+  type CombinedIssueTokenInput, type IssueTokenInput, type TokenPolicyInput } from './workspace-tokens.js';
+import { ReplacementExistsError } from './workspace-token-replacements.js';
+import { maxCombinedToolSelection } from './workspace-token-snapshot.js';
+import { mountMcpWorkspaceTokenTemplates } from './workspace-token-template-routes.js';
 
 const base = '/api/v1/settings/mcp';
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
@@ -23,7 +26,8 @@ function invalid(reply: FastifyReply, code = 'INVALID_MCP_TOKEN') {
 
 function writeError(reply: FastifyReply, error: unknown) {
   if (!(error instanceof AdministrationError)) throw error;
-  return reply.code(error.statusCode).send({ code: error.code ?? 'MCP_TOKEN_SUBJECT_NOT_FOUND' });
+  return reply.code(error.statusCode).send({ code: error.code ?? 'MCP_TOKEN_SUBJECT_NOT_FOUND',
+    ...(error instanceof ReplacementExistsError && { tokenId: error.tokenId }) });
 }
 
 function wireExpiry({ expiresAt }: Record<string, unknown>) {
@@ -41,21 +45,89 @@ function strings(value: unknown, limit: number, validate: (item: string) => bool
     value.length === new Set(value).size;
 }
 
+const toolName = (value: string) => /^[a-z_][a-z_0-9]{0,79}$/.test(value);
+const groupId = (value: string) => /^[a-z][a-z_-]{0,39}$/.test(value);
+const selectionVersionValid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function readIdentity(body: Record<string, unknown>, actorId: string) {
+  const { label, userId, principalType = 'personal', selectionVersion } = body;
+  if (typeof label !== 'string') return;
+  const trimmedLabel = label.trim();
+  if (!trimmedLabel || trimmedLabel.length > 80 || /[\p{Cc}\p{Cf}]/u.test(label) || label.includes('zcrm_mcp_') ||
+      (userId !== undefined && !validId(userId)) || (selectionVersion !== undefined && !selectionVersionValid(selectionVersion)) ||
+      (principalType !== 'personal' && principalType !== 'service') ||
+      (principalType === 'service' && (!userId || userId === actorId))) return;
+  const expiry = wireExpiry(body);
+  if (expiry) return { ...expiry, label: trimmedLabel, userId, principalType, selectionVersion } as const;
+}
+
 function readIssue(request: FastifyRequest): IssueTokenInput | undefined {
   const body = record(request.body);
-  const { label, toolGroups, scopes, userId, principalType = 'personal', zaloAccountIds = [], toolNames, selectionVersion } = body;
-  if (typeof label !== 'string' || !label.trim() || label.trim().length > 80 || /[\p{Cc}\p{Cf}]/u.test(label) || label.includes('zcrm_mcp_') ||
-      !strings(toolGroups, 128, value => /^[a-z][a-z_-]{0,39}$/.test(value)) || !toolGroups.length ||
+  const { toolGroups, scopes, zaloAccountIds = [], toolNames } = body;
+  if (!strings(toolGroups, 128, groupId) || !toolGroups.length ||
       !strings(scopes, patScopes.length, value => patScopes.some(item => item === value)) || !scopes.length ||
-      !strings(zaloAccountIds, 100, validId) || (userId !== undefined && !validId(userId)) ||
-      (toolNames !== undefined && (!strings(toolNames, 512, value => /^[a-z_][a-z_0-9]{0,79}$/.test(value)) || !toolNames.length)) ||
-      (selectionVersion !== undefined && (typeof selectionVersion !== 'string' || !/^[a-f0-9]{64}$/.test(selectionVersion))) ||
-      (principalType !== 'personal' && principalType !== 'service') ||
-      (principalType === 'service' && (!userId || userId === request.user.id))) return;
-  const expiry = wireExpiry(body);
-  if (!expiry) return;
-  return { ...expiry, label: label.trim(), toolGroups, scopes, userId, principalType, zaloAccountIds, toolNames, selectionVersion };
+      !strings(zaloAccountIds, 100, validId) || (toolNames !== undefined && (!strings(toolNames, 512, toolName) || !toolNames.length))) return;
+  const identity = readIdentity(body, request.user.id);
+  if (identity) return { ...identity, toolGroups, scopes, zaloAccountIds, toolNames };
 }
+
+const hasOnly = (body: Record<string, unknown>, keys: string[]) => Object.keys(body).every(key => keys.includes(key));
+
+function readSelection(value: unknown): CombinedIssueTokenInput['selection'] | undefined {
+  const body = record(value);
+  const { mode } = body;
+  if (mode === 'full' && hasOnly(body, ['mode'])) return { mode };
+  if (mode === 'template') {
+    const { templateId, templateVersion } = body;
+    if (hasOnly(body, ['mode', 'templateId', 'templateVersion']) && typeof templateId === 'string' &&
+        /^[a-z0-9][a-z0-9_-]{0,159}$/.test(templateId) && version(templateVersion) && templateVersion > 0) {
+      return { mode, templateId, templateVersion };
+    }
+  }
+  if (mode === 'custom') {
+    const { groupIds, includeTools, excludeTools } = body;
+    if (hasOnly(body, ['mode', 'groupIds', 'includeTools', 'excludeTools']) &&
+        strings(groupIds, 128, groupId) && strings(includeTools, maxCombinedToolSelection, toolName) &&
+        strings(excludeTools, maxCombinedToolSelection, toolName) &&
+        (groupIds.length || includeTools.length)) return { mode, groupIds, includeTools, excludeTools };
+  }
+}
+
+function readNickSelection(value: unknown): CombinedIssueTokenInput['nickSelection'] | undefined {
+  const body = record(value);
+  const { mode, accountIds } = body;
+  if ((mode === 'none' || mode === 'allEligible') && hasOnly(body, ['mode'])) return { mode };
+  if (mode === 'selected' && hasOnly(body, ['mode', 'accountIds']) && strings(accountIds, 100, validId) && accountIds.length) {
+    return { mode, accountIds };
+  }
+}
+
+function readReplacement(value: unknown): CombinedIssueTokenInput['replacement'] {
+  const body = record(value);
+  const { sourceTokenId, sourceGeneration, requestId, mode } = body;
+  if (hasOnly(body, ['sourceTokenId', 'sourceGeneration', 'requestId', 'mode']) && uuid(sourceTokenId) &&
+      version(sourceGeneration) && uuid(requestId) && (mode === 'copy' || mode === 'refresh')) {
+    return { sourceTokenId, sourceGeneration, requestId, mode };
+  }
+}
+
+function readCombinedIssue(request: FastifyRequest): CombinedIssueTokenInput | undefined {
+  const body = record(request.body);
+  if (!hasOnly(body, ['label', 'userId', 'principalType', 'expiresAt', 'selectionVersion', 'selection',
+    'nickSelection', 'replacement', 'acceptPartial'])) return;
+  const identity = readIdentity(body, request.user.id);
+  const selection = readSelection(body.selection);
+  const nickSelection = readNickSelection(body.nickSelection);
+  const replacement = readReplacement(body.replacement);
+  const { acceptPartial } = body;
+  if (identity && selection && nickSelection && (body.replacement === undefined || replacement) &&
+      (acceptPartial === undefined || typeof acceptPartial === 'boolean')) {
+    return { ...identity, selection, nickSelection, replacement, acceptPartial };
+  }
+}
+
+const combinedRequest = (body: unknown) => ['selection', 'nickSelection', 'replacement', 'acceptPartial']
+  .some(key => key in record(body));
 
 function readPolicy(body: unknown): TokenPolicyInput | undefined {
   const { expectedVersion, maxTokenAgeDays, allowNonExpiringTokens } = record(body);
@@ -75,6 +147,7 @@ function forbidden(reply: FastifyReply) {
 export function mountMcpWorkspaceTokens(app: FastifyInstance, options: {
   patEnabled: () => boolean; issuanceEnabled: () => boolean; attachmentAvailable?: (userId: string) => Promise<boolean>;
 }) {
+  mountMcpWorkspaceTokenTemplates(app);
   const canIssue = () => options.patEnabled() && options.issuanceEnabled();
   app.register(async routes => {
     routes.addHook('preHandler', authMiddleware);
@@ -137,6 +210,12 @@ export function mountMcpWorkspaceTokens(app: FastifyInstance, options: {
     });
 
     routes.post(base + '/tokens/preview', async (request, reply) => {
+      if (combinedRequest(request.body)) {
+        const input = readCombinedIssue(request);
+        if (!input) return invalid(reply);
+        try { return await previewCombinedMcpToken(request.user, input, canIssue, options.attachmentAvailable); }
+        catch (error) { return writeError(reply, error); }
+      }
       const input = readIssue(request);
       if (!input) return invalid(reply);
       try { return await previewMcpToken(request.user, input, canIssue, options.attachmentAvailable); }
@@ -144,6 +223,12 @@ export function mountMcpWorkspaceTokens(app: FastifyInstance, options: {
     });
 
     routes.post(base + '/tokens', async (request, reply) => {
+      if (combinedRequest(request.body)) {
+        const input = readCombinedIssue(request);
+        if (!input) return invalid(reply);
+        try { return reply.code(201).send(await issueCombinedMcpToken(request.user, input, canIssue, options.attachmentAvailable)); }
+        catch (error) { return writeError(reply, error); }
+      }
       const input = readIssue(request);
       if (!input) return invalid(reply);
       try { return reply.code(201).send(await issueMcpToken(request.user, input, canIssue, options.attachmentAvailable)); }

@@ -1,5 +1,5 @@
 import { confirmMcpEffect, mcpRequest } from './mcp-confirmation.js';
-import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
+import { writeEffectFailure } from '../mcp-auth/workspace-writes.js';
 import {requireChatbotSchema} from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -331,13 +331,13 @@ export async function registerBotRoutes(app: FastifyInstance) {
         return { bot: next };
       };
       if (req.mcpProvenance?.source === 'pat') {
-        if (!req.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+        if (!req.mcpWriteBeforeEffect) return reply.code(403).send({ code: 'MCP_WRITE_OPERATION_BLOCKED' });
         try {
           let result: Awaited<ReturnType<typeof mutate>> | undefined;
-          await req.mcpApprovalBeforeEffect(undefined, async tx => { result = await mutate(tx); });
+          await req.mcpWriteBeforeEffect(undefined, async tx => { result = await mutate(tx); });
           return result;
         } catch (err) {
-          return approvalEffectFailure(reply, err);
+          return writeEffectFailure(reply, err);
         }
       }
       return transaction(u.orgId, mutate);

@@ -1,7 +1,7 @@
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend,beforeExternalSend } from '../chatbot/store.js';
-import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
+import { writeEffectFailure } from '../mcp-auth/workspace-writes.js';
 import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-routes.ts — REST API for conversations and messages.
@@ -1801,20 +1801,20 @@ export async function chatRoutes(app: FastifyInstance) {
       // ném ra ngoài → outer catch → 500.
       let zaloMsgId = '';
       let sendFail: { reason: string; code: string | null } | null = null;
-      let approvalEffect: Awaited<ReturnType<NonNullable<FastifyRequest['mcpApprovalBeforeEffect']>>> | undefined;
+      let writeEffect: Awaited<ReturnType<NonNullable<FastifyRequest['mcpWriteBeforeEffect']>>> | undefined;
       try {
-        approvalEffect = await request.mcpApprovalBeforeEffect?.({
+        writeEffect = await request.mcpWriteBeforeEffect?.({
           accountId: conversation.zaloAccountId, threadId, threadType,
         });
-        await beforeManualSend(user.orgId, id, user.id, echoId, approvalEffect?.assertCurrent);
-        await approvalEffect?.assertCurrent();
+        await beforeManualSend(user.orgId, id, user.id, echoId, writeEffect?.assertCurrent);
+        await writeEffect?.assertCurrent();
         const sendResult = await instance.api.sendMessage(sendPayload, threadId, threadType);
         // zca-js trả về { message: { msgId } | null, attachment: [{ msgId }] }
         // Extract zaloMsgId từ message (text) hoặc attachment[0] (media) để dedup với selfListen
         const sr = sendResult as unknown as { message?: { msgId?: number | string } | null; attachment?: Array<{ msgId?: number | string }> };
         const rawId = sr?.message?.msgId ?? sr?.attachment?.[0]?.msgId ?? '';
         zaloMsgId = String(rawId || '');
-        if (!zaloMsgId && !approvalEffect) {
+        if (!zaloMsgId && !writeEffect) {
           logger.warn(`[chat] sendMessage không trả msgId — shape=${JSON.stringify(sendResult).slice(0, 200)}`);
         }
       } catch (sendErr) {
@@ -1830,9 +1830,9 @@ export async function chatRoutes(app: FastifyInstance) {
           raw.replace(/^sendMessage failed:\s*/i, '').replace(/\s*\[zalo:\d+\]\s*$/i, '').trim() ||
           'Zalo từ chối gửi tin này';
         sendFail = { reason, code: codeMatch ? codeMatch[1] : null };
-        if (!approvalEffect) logger.warn(`[chat] send rejected → lưu tin failed: reason="${reason}" code=${sendFail.code ?? '-'}`);
+        if (!writeEffect) logger.warn(`[chat] send rejected → lưu tin failed: reason="${reason}" code=${sendFail.code ?? '-'}`);
       }
-      await approvalEffect?.complete(sendFail ? 'denied' : zaloMsgId ? 'success' : 'unknown');
+      await writeEffect?.complete(sendFail ? 'denied' : zaloMsgId ? 'success' : 'unknown');
 
       // 2026-05-21 RTF: nếu có styles → lưu content dạng JSON rich (matches Zalo echo format)
       // + contentType='rich' để special-message-renderer render đúng bold/italic. Listener echo
@@ -1872,7 +1872,7 @@ export async function chatRoutes(app: FastifyInstance) {
             clientEchoId: echoId,
             metadata: {
               sender,
-              ...(approvalEffect && { mcpOperationId: request.mcpProvenance?.approvalId }),
+              ...(writeEffect && { mcpOperationId: request.mcpWriteId }),
               // 2026-06-24 — tin gửi THẤT BẠI (Zalo từ chối): lưu theo schema Bug B 2026-06-22
               // (message-bubble đọc metadata.sendStatus + failReason) → hiện "Gửi thất bại: <lý do>".
               ...(sendFail
@@ -1907,7 +1907,7 @@ export async function chatRoutes(app: FastifyInstance) {
           where: { id: echo.id }, data: { content: persistedContent, contentType: persistedContentType,
             mentions: persistedMentions, quote: quote ?? undefined, clientEchoId: echoId,
             sentVia: 'user', repliedByUserId: user.id, metadata: {
-              sender, ...(approvalEffect && { mcpOperationId: request.mcpProvenance?.approvalId }),
+              sender, ...(writeEffect && { mcpOperationId: request.mcpWriteId }),
             } },
           include: { repliedBy: { select: { id: true, fullName: true, email: true } } },
         });
@@ -1958,7 +1958,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
       return safeMessage;
     } catch (err) {
-      if (request.mcpApprovalBeforeEffect) return approvalEffectFailure(reply, err);
+      if (request.mcpWriteBeforeEffect) return writeEffectFailure(reply, err);
       if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
       logger.error('[chat] Send message error:', err);
       // 2026-06-09 (anh báo "Máy chủ lỗi" khi gửi tin): phân biệt lỗi ZALO nghiệp vụ
@@ -2533,7 +2533,7 @@ export async function chatRoutes(app: FastifyInstance) {
     }
 
     // Lấy danh sách nick của target sale, ưu tiên main, có zaloUid + phone
-    const handoff = request.mcpApprovalHandoff;
+    const handoff = request.mcpWriteHandoff;
     const targetNicks = handoff ? [] : await prisma.zaloAccount.findMany({
       where: { orgId: user.orgId, ownerUserId: body.targetUserId, zaloUid: { not: null } },
       orderBy: [{ privacyMode: 'asc' }, { lastConnectedAt: 'desc' }],
@@ -2599,7 +2599,7 @@ export async function chatRoutes(app: FastifyInstance) {
 
     try {
       zaloRateLimiter.recordSend(senderNick.id);
-      const effect = await request.mcpApprovalBeforeEffect?.({ accountId: senderNick.id, threadId, threadType: 0 });
+      const effect = await request.mcpWriteBeforeEffect?.({ accountId: senderNick.id, threadId, threadType: 0 });
       await beforeExternalSend(user.orgId, senderNick.id, threadId, user.id, effect?.assertCurrent);
       await effect?.assertCurrent();
       const sendResult = await instance.api.sendMessage({ msg: body.content }, threadId, 0);
@@ -2615,7 +2615,7 @@ export async function chatRoutes(app: FastifyInstance) {
         lookupVia,
       };
     } catch (err: unknown) {
-      if (request.mcpApprovalBeforeEffect) return approvalEffectFailure(reply, err);
+      if (request.mcpWriteBeforeEffect) return writeEffectFailure(reply, err);
       if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(`[chat/send-handoff] failed: ${msg}`);

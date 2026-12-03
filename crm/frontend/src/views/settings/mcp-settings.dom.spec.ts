@@ -39,13 +39,13 @@ const accessToken = {
 const tokenCatalog = {
   groups: [
     { id: 'reports_read', label: 'Chỉ đọc báo cáo', scopes: ['crm:read'], allowsAccountRestriction: false, toolCount: 2,
-      tools: ['get_report', 'list_saved_reports'].map(name => ({ name, scope: 'crm:read', available: true, requiresApproval: false })) },
+      tools: ['get_report', 'list_saved_reports'].map(name => ({ name, scope: 'crm:read', available: true })) },
     { id: 'reports_manage', label: 'Quản lý báo cáo', scopes: ['crm:write'], allowsAccountRestriction: false, toolCount: 0,
-      tools: [{ name: 'delete_saved_report', scope: 'crm:write', available: false, requiresApproval: true, reason: 'web_only' }] },
+      tools: [{ name: 'delete_saved_report', scope: 'crm:write', available: false, reason: 'web_only' }] },
     { id: 'chat_read', label: 'Đọc hội thoại', scopes: ['crm:read'], allowsAccountRestriction: true, requiresAccountRestriction: true, toolCount: 1,
-      tools: [{ name: 'list_conversations', scope: 'crm:read', available: true, requiresApproval: false, nickPermission: 'read' }] },
-    { id: 'chat_send', label: 'Đề xuất gửi tin nhắn', scopes: ['crm:write'], allowsAccountRestriction: true, requiresAccountRestriction: true, toolCount: 1,
-      tools: [{ name: 'send_message', scope: 'crm:write', available: true, requiresApproval: true, nickPermission: 'chat' }] },
+      tools: [{ name: 'list_conversations', scope: 'crm:read', available: true, nickPermission: 'read' }] },
+    { id: 'chat_send', label: 'Gửi tin nhắn', scopes: ['crm:write'], allowsAccountRestriction: true, requiresAccountRestriction: true, toolCount: 1,
+      tools: [{ name: 'send_message', scope: 'crm:write', available: true, nickPermission: 'chat' }] },
   ],
   accounts: [
     { id: 'nick-read', label: 'Nick chỉ đọc', permissions: ['read'] },
@@ -58,23 +58,33 @@ const reportPreview = {
   tools: ['get_report'], toolGroups: ['reports_read'], scopes: ['crm:read'], zaloAccountIds: [], expiresAt: accessToken.expiresAt,
   selectionVersion: 'report-selection-version',
 };
-const tokenPolicy = { maxTokenAgeDays: 90, allowNonExpiringTokens: true, version: 3, updatedAt: date, updatedBy: 'me' };
-const approval = {
-  approvalId: 'approval-1', operationId: 'operation-1', status: 'approval_required', expectedVersion: 'version-1',
-  tool: 'send_message', operation: 'POST /messages', targetId: 'target-1', createdAt: date,
-  expiresAt: '2099-12-02T00:00:00.000Z', canDecide: true,
-  preview: { effect: 'Gửi một tin nhắn', recipient: 'Khách hàng thử nghiệm', text: 'Nội dung sẽ gửi' },
+const supportTemplate = {
+  id: 'customer-support-reply', name: 'CSKH trả lời', description: 'Đọc và trả lời hội thoại.',
+  version: 1, groupIds: ['chat_read'], includeTools: ['send_message'], excludeTools: [],
+  requiredTools: ['send_message'], source: 'builtin',
 };
+const mixedPreview = {
+  scopeMode: 'mixed', expiresAt: accessToken.expiresAt, selectionVersion: 'mixed-selection-version',
+  tools: [
+    { name: 'get_report', groupId: 'reports_read', scope: 'crm:read', scopeMode: 'workspace', operations: [{ method: 'GET', path: '/reports' }] },
+    { name: 'send_message', groupId: 'chat_send', scope: 'crm:write', scopeMode: 'nick', nickPermission: 'chat', operations: [{ method: 'POST', path: '/messages' }] },
+  ],
+  nickGrants: { read: ['nick-read', 'nick-chat'], chat: ['nick-chat'], admin: [] },
+  excluded: [{ tool: 'send_message', accountId: 'nick-read', code: 'missing_nick_permission' }],
+  missingRequiredTools: [], requiresPartialConfirmation: true,
+};
+const enableCombined = (canManage = false) => Object.assign(capabilities, {
+  canManage, workspaceEnabled: true, patEnabled: true, patIssuanceEnabled: true, canCreateToken: true, patCombinedEnabled: true,
+});
+const tokenPolicy = { maxTokenAgeDays: 90, allowNonExpiringTokens: true, version: 3, updatedAt: date, updatedBy: 'me' };
 const secret = 'test-secret-one-time';
-const webApprovalId = 'a60e27d4-0f02-40a7-b761-5a808e692f16';
-const requiresWebProof = { isAxiosError: true, response: { status: 403, data: { code: 'MCP_APPROVAL_REQUIRES_WEB' } } };
 
 const wrappers: VueWrapper[] = [];
 let capabilities: {
   canManage: boolean; canViewWorkspace: boolean; canViewAudit: boolean; canViewAllAudit: boolean;
   hasOwnConnections: boolean; workspaceEnabled: boolean;
   canCreateToken?: boolean; canRotateToken?: boolean; hasOwnTokens?: boolean;
-  patEnabled?: boolean; patIssuanceEnabled?: boolean; canApproveMcp?: boolean;
+  patEnabled?: boolean; patIssuanceEnabled?: boolean; patCombinedEnabled?: boolean;
 };
 let stored: Map<string, string>;
 
@@ -99,8 +109,8 @@ beforeEach(() => {
     if (url === `${base}/policy`) return { data: { enabled: false, version: 8, updatedAt: date } };
     if (url === `${base}/tokens`) return { data: { items: [accessToken], nextCursor: null } };
     if (url === `${base}/token-catalog`) return { data: tokenCatalog };
+    if (url === `${base}/token-templates`) return { data: { items: [supportTemplate] } };
     if (url === `${base}/token-policy`) return { data: tokenPolicy };
-    if (url === `${base}/approvals/${approval.approvalId}`) return { data: approval };
     throw new Error(`Unexpected API request ${url}`);
   });
 });
@@ -337,17 +347,15 @@ describe('MCP settings', () => {
     await view.get('#mcp-token-account-nick-chat').setValue(true);
     await view.get('#mcp-token-tool-send_message').setValue(true);
     expect((view.get('#mcp-token-account-nick-read').element as HTMLInputElement).disabled).toBe(true);
-    expect(view.text()).toContain('Cần duyệt trên CRM');
     post.mockResolvedValueOnce({ data: {
       ...reportPreview, tools: ['send_message'], toolGroups: ['chat_send'], scopes: ['crm:write'],
-      zaloAccountIds: ['nick-chat'], automaticTools: ['get_mcp_approval_status'],
+      zaloAccountIds: ['nick-chat'],
     } });
     await view.get('#mcp-token-form').trigger('submit');
     await flushPromises();
     expect(post.mock.lastCall?.[1]).toEqual({ ...reportInput, toolGroups: ['chat_send'], toolNames: ['send_message'], scopes: ['crm:write'], zaloAccountIds: ['nick-chat'] });
     expect(view.get('#mcp-token-review').text()).toContain('Nick tư vấn');
-    expect(view.get('#mcp-token-review').text()).toContain('get_mcp_approval_status');
-    expect(view.get('#mcp-token-review').text()).toContain('Tự động cấp');
+    expect(view.get('#mcp-token-review').text()).toContain('send_message');
     await view.get('#mcp-token-account-nick-chat').setValue(false);
     expect(view.find('#mcp-token-review').exists()).toBe(false);
     await view.get('#mcp-token-tool-send_message').setValue(false);
@@ -394,6 +402,208 @@ describe('MCP settings', () => {
     expect(get.mock.calls.filter(call => call[0] === `${base}/token-catalog`)).toHaveLength(2);
     expect(view.get('[role=alert]').text()).toContain('Quyền cấp token vừa thay đổi');
     expect((findButton(view, 'Xem trước quyền cấp').element as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('issues full access only after reviewing the mixed grants and accepting the partial result', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await findButton(view, 'Tạo token').trigger('click');
+    await flushPromises();
+    await view.get('#mcp-token-issuance-mode').setValue('full');
+    await view.get('#mcp-token-nick-mode').setValue('allEligible');
+    post.mockResolvedValueOnce({ data: mixedPreview });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    const request = post.mock.lastCall?.[1];
+    expect(request).toEqual({ label: 'Toàn bộ quyền khả dụng', selection: { mode: 'full' }, nickSelection: { mode: 'allEligible' } });
+    const review = view.get('#mcp-token-review');
+    expect(review.text()).toContain('Nick chỉ đọc');
+    expect(review.text()).toContain('POST /messages');
+    expect((findButton(view, 'Cấp token').element as HTMLButtonElement).disabled).toBe(true);
+    await view.get('#mcp-token-accept-partial').setValue(true);
+    post.mockResolvedValueOnce({ data: { token: accessToken, secret } });
+    await findButton(view, 'Cấp token').trigger('click');
+    await flushPromises();
+    expect(post).toHaveBeenLastCalledWith(`${base}/tokens`, { ...request, selectionVersion: mixedPreview.selectionVersion, acceptPartial: true });
+    expect(view.get('#mcp-token-secret').text()).toBe(secret);
+  });
+
+  it('copies a template into custom selection and preserves explicitly selected groups and exclusions after 409', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await findButton(view, 'Tạo token').trigger('click');
+    await flushPromises();
+    await view.get('#mcp-token-issuance-mode').setValue('template');
+    await view.get('#mcp-token-template').setValue(supportTemplate.id);
+    expect(view.findAll('button').map(button => button.text())).not.toContain('Lưu thành mẫu');
+    await findButton(view, 'Sửa quyền trong Tùy chỉnh').trigger('click');
+    await view.get('#mcp-token-search').setValue('get report');
+    await view.get('#mcp-token-select-group-reports_read').setValue(true);
+    await view.get('#mcp-token-tool-get_report').setValue(false);
+    expect(view.text()).toContain('Đã chọn 3 công cụ');
+    post.mockResolvedValueOnce({ data: { ...mixedPreview, requiresPartialConfirmation: false } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    const request = post.mock.lastCall?.[1];
+    expect(request.selection).toEqual({ mode: 'custom', groupIds: ['chat_read', 'reports_read'], includeTools: ['send_message'], excludeTools: ['get_report'] });
+    post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { code: 'MCP_TOKEN_SELECTION_CHANGED' } } });
+    await findButton(view, 'Cấp token').trigger('click');
+    await flushPromises();
+    expect(view.find('#mcp-token-review').exists()).toBe(false);
+    expect((view.get('#mcp-token-select-group-reports_read').element as HTMLInputElement).checked).toBe(true);
+    expect((view.get('#mcp-token-tool-get_report').element as HTMLInputElement).checked).toBe(false);
+    expect(document.activeElement?.getAttribute('role')).toBe('alert');
+  });
+
+  it('discards an old combined preview when nick selection changes and prevents issue for empty scope', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await findButton(view, 'Tạo token').trigger('click');
+    await flushPromises();
+    let finishPreview: (response: { data: typeof mixedPreview }) => void = () => {};
+    post.mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve; }));
+    await view.get('#mcp-token-form').trigger('submit');
+    await view.get('#mcp-token-nick-mode').setValue('selected');
+    finishPreview({ data: mixedPreview });
+    await flushPromises();
+    expect(view.find('#mcp-token-review').exists()).toBe(false);
+    await view.get('#mcp-token-account-nick-read').setValue(true);
+    post.mockResolvedValueOnce({ data: { ...mixedPreview, tools: [], missingRequiredTools: ['send_message'] } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    expect(view.get('#mcp-token-review').text()).toContain('send_message');
+    expect((findButton(view, 'Cấp token').element as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('lets workspace managers copy, edit and archive templates with their displayed version', async () => {
+    enableCombined(true);
+    const { view } = await open('?tab=tokens');
+    await view.get('button[aria-label="Tạo bản sao CSKH trả lời"]').trigger('click');
+    await flushPromises();
+    await view.get('#mcp-template-name').setValue('Mẫu dùng chung');
+    expect((view.get('#mcp-template-required-send_message').element as HTMLInputElement).checked).toBe(true);
+    await view.get('#mcp-template-tool-send_message').setValue(false);
+    await view.get('#mcp-template-tool-send_message').setValue(true);
+    expect((view.get('#mcp-template-required-send_message').element as HTMLInputElement).checked).toBe(false);
+    const item = { ...supportTemplate, id: 'workspace-template', name: 'Mẫu dùng chung', source: 'workspace', requiredTools: [] };
+    const loadDefault = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => url === `${base}/token-templates` ? Promise.resolve({ data: { items: [supportTemplate, item] } }) : loadDefault(url));
+    post.mockResolvedValueOnce({ data: { item } });
+    await view.get('#mcp-template-form').trigger('submit');
+    await flushPromises();
+    expect(post).toHaveBeenLastCalledWith(`${base}/token-templates`, {
+      name: item.name, description: item.description, groupIds: item.groupIds, includeTools: item.includeTools, excludeTools: [], requiredTools: [],
+    });
+    await view.get('button[aria-label="Chỉnh sửa Mẫu dùng chung"]').trigger('click');
+    patch.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { code: 'MCP_TOKEN_TEMPLATE_CHANGED' } } });
+    await view.get('#mcp-template-form').trigger('submit');
+    await flushPromises();
+    expect(view.get('#mcp-token-templates [role=alert]').text()).toContain('Mẫu đã thay đổi');
+    expect(patch).toHaveBeenLastCalledWith(`${base}/token-templates/${item.id}`, expect.objectContaining({ expectedVersion: 1 }));
+    await view.get('button[aria-label="Lưu trữ Mẫu dùng chung"]').trigger('click');
+    patch.mockResolvedValueOnce({ data: { item: { ...item, version: 2 } } });
+    resolveConfirm(true, '');
+    await flushPromises();
+    expect(patch).toHaveBeenLastCalledWith(`${base}/token-templates/${item.id}`, { expectedVersion: 1, archived: true });
+  });
+
+  it('copies a legacy token scope, requires explicit refresh or custom and links to manual cutover', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await view.get('button[aria-label="Tạo token thay thế Codex báo cáo"]').trigger('click');
+    await flushPromises();
+    expect((view.get('#mcp-token-replacement-mode').element as HTMLSelectElement).value).toBe('copy');
+    const unchanged = { tools: ['get_report'], operations: [], nicks: [] };
+    const change = {
+      added: { tools: ['send_message'], operations: [{ tool: 'send_message', method: 'POST', path: '/messages' }], nicks: [] },
+      removed: { tools: [], operations: [], nicks: [{ accountId: 'nick-read', permission: 'read' }] },
+      unchanged, sourceRestricted: true,
+      changedTools: [{ name: 'get_report', before: { scope: 'crm:read', scopeMode: 'workspace' },
+        after: { scope: 'crm:read', scopeMode: 'nick', nickPermission: 'read' } }],
+    };
+    post.mockResolvedValueOnce({ data: { ...mixedPreview, requiresPartialConfirmation: false, replacementDiff: change } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    const review = view.get('#mcp-token-review');
+    expect(review.text()).toContain('Quyền hiện hành của token cũ đã bị giới hạn');
+    expect(review.text()).toContain('Đổi phạm vi công cụ');
+    expect(review.text()).toContain('Workspace · crm:read → Theo nick Zalo · Đọc · crm:read');
+    expect(review.text()).toContain('Nick chỉ đọc · Đọc');
+    expect(review.text()).toContain('Giữ nguyên');
+    const first = post.mock.lastCall?.[1];
+    expect(first).toMatchObject({
+      userId: 'me', principalType: 'personal',
+      selection: { mode: 'custom', includeTools: ['get_report'] },
+      nickSelection: { mode: 'selected', accountIds: ['nick-1'] },
+      replacement: { sourceTokenId: accessToken.id, sourceGeneration: 1, requestId: expect.any(String), mode: 'copy' },
+    });
+    await view.get('#mcp-token-replacement-mode').setValue('custom');
+    expect(view.find('#mcp-token-review').exists()).toBe(false);
+    await view.get('#mcp-token-nick-mode').setValue('none');
+    post.mockResolvedValueOnce({ data: { ...mixedPreview, requiresPartialConfirmation: false } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    const second = post.mock.lastCall?.[1];
+    expect(second.replacement).toEqual({ ...first.replacement, mode: 'refresh' });
+    post.mockResolvedValueOnce({ data: { token: { ...accessToken, id: 'replacement-token', replacementOf: accessToken.id }, secret } });
+    await findButton(view, 'Cấp token').trigger('click');
+    await flushPromises();
+    expect(view.get('#mcp-token-secret').text()).toBe(secret);
+    expect(view.text()).toContain('Chạy thử một công cụ đọc');
+    expect(view.get(`a[href="#mcp-token-${accessToken.id}"]`).text()).toContain('Thu hồi token cũ');
+    expect(post.mock.calls.some(([url]) => url.endsWith('/revoke'))).toBe(false);
+  });
+
+  it('reloads a changed template version and preserves an edited token name for a new review', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await findButton(view, 'Tạo token').trigger('click');
+    await flushPromises();
+    await view.get('#mcp-token-issuance-mode').setValue('template');
+    await view.get('#mcp-token-template').setValue(supportTemplate.id);
+    await view.get('#mcp-token-label').setValue('CSKH ca tối');
+    const loadDefault = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => url === `${base}/token-templates`
+      ? Promise.resolve({ data: { items: [{ ...supportTemplate, version: 2 }] } }) : loadDefault(url));
+    post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { code: 'MCP_TOKEN_SELECTION_CHANGED' } } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    expect(view.get('[role=alert]').text()).toContain('Mẫu đã thay đổi');
+    expect((view.get('#mcp-token-label').element as HTMLInputElement).value).toBe('CSKH ca tối');
+    expect((view.get('#mcp-token-template').element as HTMLSelectElement).value).toBe(supportTemplate.id);
+    post.mockResolvedValueOnce({ data: mixedPreview });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    expect(post.mock.lastCall?.[1].selection).toEqual({ mode: 'template', templateId: supportTemplate.id, templateVersion: 2 });
+  });
+
+  it('keeps revoke available to the service recipient without offering service self issuance', async () => {
+    enableCombined();
+    const loadDefault = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => url === `${base}/tokens` ? Promise.resolve({ data: {
+      items: [{ ...accessToken, principalType: 'service' }], nextCursor: null,
+    } }) : loadDefault(url));
+    const { view } = await open('?tab=tokens');
+    expect(view.find('button[aria-label="Tạo token thay thế Codex báo cáo"]').exists()).toBe(false);
+    expect(view.find('button[aria-label="Thu hồi token Codex báo cáo"]').exists()).toBe(true);
+  });
+
+  it('identifies a replacement issued after a lost response and keeps the secret hidden', async () => {
+    enableCombined();
+    const { view } = await open('?tab=tokens');
+    await view.get('button[aria-label="Tạo token thay thế Codex báo cáo"]').trigger('click');
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: { ...mixedPreview, requiresPartialConfirmation: false } });
+    await view.get('#mcp-token-form').trigger('submit');
+    await flushPromises();
+    post.mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 409, data: { code: 'MCP_TOKEN_REPLACEMENT_EXISTS', tokenId: 'existing-successor' } },
+    });
+    await findButton(view, 'Cấp token').trigger('click');
+    await flushPromises();
+    expect(view.get('[role=alert]').text()).toContain('existing-successor');
+    expect(view.find('#mcp-token-form').exists()).toBe(false);
+    expect(view.find('#mcp-token-secret').exists()).toBe(false);
   });
 
   it('lists and revokes personal tokens during pause without exposing issuance, rotation, or workspace data', async () => {
@@ -452,94 +662,11 @@ describe('MCP settings', () => {
     expect(patch).toHaveBeenLastCalledWith(`${base}/policy`, { enabled: true, expectedVersion: 4 });
   });
 
-  it('renders an authorized approval preview and submits the exact displayed version only on approve', async () => {
-    const { view } = await open(`?tab=approvals&approvalId=${approval.approvalId}`);
-    expect(view.text()).toContain(approval.preview.recipient);
-    expect(view.text()).toContain(approval.preview.text);
-    expect(view.text()).toContain('Chờ phê duyệt');
-    expect(post).not.toHaveBeenCalled();
-    post.mockResolvedValueOnce({ data: { ...approval, status: 'success', preview: null } });
-    await findButton(view, 'Phê duyệt').trigger('click');
-    await flushPromises();
-    expect(post).toHaveBeenCalledWith(`${base}/approvals/approval-1/approve`, { expectedVersion: approval.expectedVersion });
-    expect(view.text()).toContain('Đã thực hiện');
-    expect(view.findAll('button:not([role=tab])').map(button => button.text())).not.toContain('Phê duyệt');
-  });
-
-  it.each([
-    [{ ...approval, canDecide: false }, 'Bạn không có quyền quyết định'],
-    [{ ...approval, expiresAt: date }, 'Đã hết hạn'],
-  ])('prevents deciding an approval without permission or within an expired window', async (projection, notice) => {
-    const loadDefault = get.getMockImplementation()!;
-    get.mockImplementation((url: string) => url.endsWith('/approval-1') ? Promise.resolve({ data: projection }) : loadDefault(url));
-    const { view } = await open(`?tab=approvals&approvalId=${approval.approvalId}`);
-    expect(view.text()).toContain(notice);
-    expect(view.findAll('button:not([role=tab])').map(button => button.text())).not.toContain('Phê duyệt');
-    expect(post).not.toHaveBeenCalled();
-  });
-
-  it('rejects an authorized approval and does not ask MCP to rerun an outcome that is unknown', async () => {
-    const { view } = await open(`?tab=approvals&approvalId=${approval.approvalId}`);
-    post.mockResolvedValueOnce({ data: { ...approval, status: 'rejected', preview: null } });
-    await findButton(view, 'Từ chối').trigger('click');
-    await flushPromises();
-    expect(post).toHaveBeenCalledWith(`${base}/approvals/approval-1/reject`, {});
-    expect(view.text()).toContain('Đã từ chối');
-    get.mockResolvedValueOnce({ data: { ...approval, status: 'unknown', preview: null } });
-    await findButton(view, 'Làm mới trạng thái').trigger('click');
-    await flushPromises();
-    expect(view.text()).toContain('Chưa xác định kết quả');
-    expect(view.findAll('button:not([role=tab])').map(button => button.text())).not.toContain('Phê duyệt');
-    expect(post).toHaveBeenCalledTimes(1);
-  });
-
-  it('displays the saved report, owner and version in the delete approval', async () => {
-    const loadDefault = get.getMockImplementation()!;
-    const version = 'a'.repeat(64);
-    const projection = {
-      ...approval, tool: 'delete_saved_report', operation: 'DELETE /saved-reports/:id',
-      preview: { effect: 'delete_saved_report', recipient: 'Báo cáo quý', details: { owner: 'Nhân viên A', ownerId: 'report-owner', version } },
-    };
-    get.mockImplementation((url: string) => url.endsWith('/approval-1') ? Promise.resolve({ data: projection }) : loadDefault(url));
-    const { view } = await open(`?tab=approvals&approvalId=${approval.approvalId}`);
-    expect(view.get('#mcp-approval-heading').text()).toBe('Xóa báo cáo đã lưu');
-    expect(view.text()).toContain('Báo cáo quý');
-    expect(view.text()).toContain('Nhân viên A');
-    expect(view.text()).toContain(version);
-  });
-
-  it('shows the exact revision and tool list when approving an assistant publication', async () => {
-    const loadDefault = get.getMockImplementation()!;
-    const projection = {
-      ...approval, tool: 'publish_chatbot_assistant',
-      preview: { effect: 'publish_chatbot_assistant', text: 'Trợ lý tuyển sinh',
-        details: { revision: 4, nextRevision: 5, changedFields: ['toolAllowlist'], tools: ['search_contacts'] } },
-    };
-    get.mockImplementation((url: string) => url.endsWith('/approval-1') ? Promise.resolve({ data: projection }) : loadDefault(url));
-    const { view } = await open(`?tab=approvals&approvalId=${approval.approvalId}`);
-    expect(view.get('#mcp-approval-heading').text()).toBe('Xuất bản Trợ lý AI');
-    expect(view.text()).toContain('Trợ lý tuyển sinh');
-    expect(view.text()).toContain('4 → 5');
-    expect(view.get('details').text()).toContain('toolAllowlist');
-    expect(view.get('details code').text()).toBe('search_contacts');
-    expect(post).not.toHaveBeenCalled();
-  });
-
-  it.each(['preview', 'approve'])('links back to browser login when %s requires fresh session proof', async failure => {
-    const loadDefault = get.getMockImplementation()!;
-    get.mockImplementation((url: string) => url.endsWith(webApprovalId)
-      ? failure === 'preview' ? Promise.reject(requiresWebProof) : Promise.resolve({ data: { ...approval, approvalId: webApprovalId } })
-      : loadDefault(url));
-    const { view } = await open(`?tab=approvals&approvalId=${webApprovalId}`);
-    if (failure === 'approve') {
-      post.mockRejectedValueOnce(requiresWebProof);
-      await findButton(view, 'Phê duyệt').trigger('click');
-      await flushPromises();
-    }
-    expect(view.get('[role=alert]').text()).toContain('Đăng nhập lại');
-    expect(view.find(`a[href="/login?mcpApprovalId=${webApprovalId}"]`).exists()).toBe(true);
-    expect(view.text()).not.toContain(approval.preview.text);
-    expect(view.findAll('button:not([role=tab])').map(button => button.text())).not.toContain('Phê duyệt');
-    expect(post).toHaveBeenCalledTimes(failure === 'approve' ? 1 : 0);
+  it('opens connections for a retired review link without requesting approval data', async () => {
+    const { view } = await open('?tab=approvals&approvalId=retired');
+    expect(view.get('#mcp-tab-connections').attributes('aria-selected')).toBe('true');
+    expect(view.find('#mcp-tab-approvals').exists()).toBe(false);
+    expect(view.text()).toContain(connection.clientName);
+    expect(get.mock.calls.map(([url]) => url)).toEqual([`${base}/capabilities`, `${base}/connections`]);
   });
 });

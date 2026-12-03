@@ -21,7 +21,7 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
   const dir = await files.mkdtemp('/tmp/zcrm-catalog-');
   const server = createMcpServer(async () => { throw new Error('Discovery must not call a CRM tool'); }, {
     scopes: new Set(patScopes), toolScopes, resourceMetadata: '', uploadDirectory: dir,
-  }, true);
+  });
   const client = new Client({ name: 'mcp-catalog-fixture', version: '1' });
   const [clientPort, serverPort] = InMemoryTransport.createLinkedPair();
   try {
@@ -34,10 +34,10 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
       names.push(...page.tools.map((tool: { name: string }) => tool.name));
       cursor = page.nextCursor;
     } while (cursor);
-    expect(names).toHaveLength(432);
+    expect(names).toHaveLength(431);
     expect(new Set(names).size).toBe(names.length);
     expect(createHash('sha256').update(names.sort().join('\n')).digest('hex'))
-      .toBe('25d6f88234f1618546865bfdf03b811c1d5df28b1317dc310f1985bd79dc85ae');
+      .toBe('317d08eb91402b8baff894859c625efd54a9d0547a1a465e4b362bd06f39fdb8');
     const catalog = publicPatCatalog();
     const definitions = patToolGroups.flatMap(group => group.tools);
     expect(new Set(patToolGroups.map(group => group.id)).size).toBe(patToolGroups.length);
@@ -50,7 +50,7 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
       expect(patToolGroups.filter(group => group.rollout === rollout).flatMap(group => group.tools), rollout).toHaveLength(count);
     }
     expect(new Set(definitions.map(tool => tool.name)).size).toBe(definitions.length);
-    expect([...definitions.map(tool => tool.name), 'get_mcp_approval_status'].sort()).toEqual(names);
+    expect(definitions.map(tool => tool.name).sort()).toEqual(names);
     const added = patToolGroups.filter(group => group.rollout === 'inbox').flatMap(group => group.tools);
     expect(added.map(tool => tool.name).sort()).toEqual(
       'add_message_reaction assign_contact_tag assign_friend_tag create_tag delete_saved_report edit_message forward_message get_zalo_health_summary get_zalo_org_sdk_limits list_appointments list_contact_tags list_conversation_messages list_conversations list_friend_tags list_tags list_zalo_account_health mark_conversation_read open_direct_conversation pin_conversation recall_message remove_message_reaction remove_zalo_message_reaction search_contacts search_stickers send_contact_card unpin_conversation'.split(' '));

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { organizationPatGroups } from '../src/modules/mcp-auth/pat-organization-catalog.js';
 import { getMcpOperation } from '../src/modules/mcp-auth/operation-policy.js';
-import { approvalDisposition } from '../src/modules/mcp-auth/approval-operation-policy.js';
+import { writeDisposition } from '../src/modules/mcp-auth/write-operation-policy.js';
 
 const tools = organizationPatGroups.flatMap(group => group.tools);
 
@@ -29,7 +29,7 @@ describe('organization PAT catalog', () => {
         const rule = getMcpOperation({ method, url: template!.replaceAll(':id', 'fixture') }, template);
         expect(rule?.path, `${tool.name} ${operation}`).toBe(template);
         expect(rule?.scope, `${tool.name} ${operation}`).toBe(tool.scope);
-        if (!tool.webPath) expect(approvalDisposition(method!, template!, 'pat'), tool.name).not.toBe('deny');
+        if (!tool.webPath) expect(writeDisposition(method!, template!, 'pat'), tool.name).not.toBe('deny');
       }
     }
   });

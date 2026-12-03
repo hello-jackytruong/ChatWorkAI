@@ -83,6 +83,7 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 | `STORAGE_DRIVER`, `S3_*` | Với R2, đặt `STORAGE_DRIVER=r2` và dùng bucket/key riêng của CRM. |
 | `MCP_OAUTH_*` | OAuth tự bật khi có khoá và client. Đặt `MCP_OAUTH_ENABLED=false` để tắt OAuth. [Thiết lập client OAuth](../mcp/README.md#https-và-oauth-nội-bộ) |
 | `MCP_PAT_ENABLED` | Token MCP bật mặc định. Để tắt hoàn toàn HTTP MCP, đặt biến này và `MCP_OAUTH_ENABLED` thành `false`. [Thiết lập token MCP](../mcp/README.md#token-mcp-cho-codex-và-workflow) |
+| `MCP_PAT_COMBINED_ENABLED` | Mặc định bật cấp nhanh PAT kết hợp Workspace và nick, mẫu quyền và luồng thay thế. Đặt `false` để tắt, hoặc tạm tắt trong lúc nâng cấp nhiều replica. |
 | `MCP_PAT_INBOX_ENABLED` | Nhóm token MCP mở rộng cho Inbox, nhãn, báo cáo và sức khỏe nick bật mặc định. Đặt `false` để tắt riêng nhóm mở rộng. |
 | `MCP_PAT_ASSISTANT_ENABLED` | Nhóm token cho Trợ lý, AI nội bộ, chatbot, tài liệu, lịch sử và replay bật mặc định. Đặt `false` để dừng các nhóm này. |
 | `MCP_PAT_ORGANIZATION_ENABLED` | Nhóm token cho quản trị tổ chức, CRM, Inbox và kho phương tiện bật mặc định. Đặt `false` để dừng các nhóm này. |
@@ -97,7 +98,7 @@ GitHub yêu cầu check **CRM PR checks**. Check chỉ đạt khi cả `tests` v
 
 Workflow chạy song song hai job:
 
-- `tests` kiểm tra backend dành cho cấu hình và MCP, chạy toàn bộ test frontend và MCP, kiểm tra kiểu dữ liệu MCP và chạy ShellCheck. Bộ test backend tổng hiện còn các ca phụ thuộc module Enterprise hoặc mock cũ và cần được xử lý trước khi dùng làm điều kiện deploy.
+- `tests` kiểm tra backend dành cho cấu hình và MCP, chạy toàn bộ test frontend và MCP, kiểm tra kiểu dữ liệu MCP và chạy ShellCheck. Khi chạy bộ test backend toàn phần với PostgreSQL kiểm thử, Vitest thông báo các suite của gói mở rộng chưa được cài và chạy các suite khả dụng.
 - `build_smoke` build production image và thử cài mới trên PostgreSQL/Redis riêng. Khi push vào `crm`, job đẩy image đã thử sang GHCR.
 
 Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_smoke` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
@@ -114,12 +115,14 @@ docker run --rm --network none -v "$PWD/scripts/deployment:/fixture:ro" python:3
 
 ### Kiểm tra quyền trước khi phát hành
 
+Áp migration PAT kết hợp trước khi khởi động phiên bản mới. Nếu nâng cấp nhiều replica theo đợt, đặt `MCP_PAT_COMBINED_ENABLED=false` tạm thời và bỏ cấu hình này khi gateway, REST và worker đều đã nâng cấp. Kiểm token cũ, OAuth và stdio trên staging. Cấp một token kết hợp, kiểm `search_contacts`, `list_conversations` và một nick chỉ có quyền đọc. Khi cần rollback, tắt `MCP_PAT_COMBINED_ENABLED` trên toàn bộ replica và giữ migration đã áp dụng. Token kết hợp dừng thực thi và vẫn có thể thu hồi từ phiên bản mới. Token cũ tiếp tục theo chính sách hiện hành.
+
 Chạy `bash scripts/test-authorization.sh` từ thư mục `crm/` sau khi cài dependencies backend và MCP. Script tạo PostgreSQL biệt lập trên Unix socket, chạy migration và kiểm quyền. Fixture realtime có Redis riêng. CI chạy cùng bộ kiểm thử trước khi đóng gói.
 
 1. Lưu bản đối chiếu nhóm quyền đang dùng. Chủ tổ chức duyệt quyền lịch hẹn, AI, chatbot, MCP và Public API theo từng nhóm trước khi phát hành. Trưởng phòng mới mặc định có phạm vi theo cây phòng ban. Nhóm hiện hữu giữ cấu hình đã lưu để người quản trị đối chiếu.
 2. Để `CONTACT_VIEW_ALL_ENABLED=false` đến khi chủ tổ chức đã rà hết các nhóm có `contact.view_all`. Đây là cờ chung cho tiến trình CRM. Bật cờ sẽ áp dụng quyền xem toàn tổ chức cho mọi nhóm đã có grant đó. Quyền chỉnh sửa vẫn dùng phạm vi bản ghi được giao.
 3. Kiểm tra `ACCESS_TOKEN_TTL=15m` và luồng đăng nhập lại. Access token cũ thiếu mã phiên sẽ bị từ chối. Thử logout một thiết bị, khóa nhân viên và thu hồi ACL nick trong khi thiết bị khác đang kết nối.
-4. Nghiệm thu AI và chatbot bằng tài khoản chỉ có quyền sử dụng, tài khoản quản trị và người duyệt hành động. Nếu dùng endpoint AI tùy chỉnh, cấu hình danh sách HTTPS origin được phép qua `AI_CUSTOM_PROVIDER_ORIGINS` và khóa riêng của tổ chức cho endpoint đó. Kiểm MCP qua cả HTTP và stdio, kể cả lần gọi sau khi mất quyền.
+4. Nghiệm thu AI và chatbot bằng tài khoản chỉ có quyền sử dụng, tài khoản quản trị và người duyệt hành động. Nếu dùng endpoint AI tùy chỉnh, cấu hình danh sách HTTPS origin được phép qua `AI_CUSTOM_PROVIDER_ORIGINS` và khóa riêng của tổ chức cho endpoint đó. Kiểm MCP qua cả HTTP và stdio. Xác nhận thao tác ghi đủ quyền chạy trực tiếp, gọi lại cùng mã không tạo thao tác lặp và yêu cầu bị từ chối sau khi mất quyền.
 5. Chuyển từng tích hợp sang khóa Public API mới, giới hạn thao tác và người đại diện theo nghiệp vụ. Chạy migration trên bản sao dữ liệu trước khi cấp khóa. Kiểm tích hợp bằng dữ liệu thử của hai tổ chức và thử thu hồi khóa.
 6. Với quản lý MCP theo workspace, áp migration trước rồi đưa toàn bộ backend và worker lên bản hiểu trạng thái tạm dừng/thu hồi. Kiểm một luồng cấp OAuth, gọi tool, tra nhật ký, thu hồi và từ chối lần gọi kế. Kiểm Redis ngắt thì tool tạm không khả dụng và trang quản lý vẫn dùng được nếu PostgreSQL còn hoạt động. Khi buộc quay về bản chưa kiểm quyết định thu hồi của workspace, dừng các luồng MCP bị ảnh hưởng trước khi hạ bản. [Hướng dẫn Cài đặt MCP](../mcp/README.md#cài-đặt-mcp-theo-workspace).
 7. Trên staging, cấp một token chỉ đọc, kiểm tool ghi bị từ chối và thu hồi. Mở yêu cầu xác nhận trong CRM, đăng nhập lại nếu phiên chưa có cookie xác nhận và kiểm SDK chỉ nhận một thao tác. Triển khai đủ backend và worker trước khi mở quyền cấp token để cả tác vụ nhắc lịch cùng hiểu chính sách mới. [Hướng dẫn token và xác nhận](../mcp/README.md#token-mcp-cho-codex-và-workflow).

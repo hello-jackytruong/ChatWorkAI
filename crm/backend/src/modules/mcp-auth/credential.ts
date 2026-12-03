@@ -11,7 +11,6 @@ type CredentialMetadata = {
   toolAttemptId?: string;
   scope?: McpScope;
   tool?: string;
-  approvalId?: string;
   serviceToken?: boolean;
 };
 export const mcpTraceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,11 +49,11 @@ export async function verifyCredential(
     return null;
   }
   if (typeof decoded === 'string' || !decoded.jti || decoded.operation?.method !== operation.method ||
-    decoded.operation?.url !== operation.url ||
+    decoded.operation?.url !== operation.url || Object.hasOwn(decoded, 'approvalId') ||
     (transport === 'stdio' ? decoded.actor !== 'stdio' || !decoded.sid : !['human', 'worker', 'pat', 'internal'].includes(decoded.actor)) ||
     (decoded.actor === 'internal' && !decoded.sid) ||
     !(await consume(decoded.jti))) return null;
-  const { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, approvalId, serviceToken } =
+  const { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, serviceToken } =
     decoded as CredentialIdentity & CredentialMetadata & { actor: CredentialActor; clientId: string };
-  return { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, approvalId, serviceToken };
+  return { id, email, role, orgId, tv, sid, actor, clientId, connectionId, generation, traceId, toolAttemptId, scope, tool, serviceToken };
 }
