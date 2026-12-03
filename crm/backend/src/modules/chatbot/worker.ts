@@ -225,16 +225,18 @@ export async function processNext(org: string, account: string, generate = runAs
       active.assistantRevisionId === bot.assistantRevisionId &&
       await workerCanAct(tx, org, active.principalId, account, current.override ?? active.mode);
     const plan = result.replyPlan ?? { version: 1 as const, messages: result.text?.trim() ? [result.text] : [], reaction: null };
-    if (stillAllowed && available && result.decision === 'reply' && (plan.messages.length || plan.reaction)) {
+    if (stillAllowed && available && result.decision === 'reply' && (plan.messages.length || plan.reaction || plan.media?.length)) {
       const text = plan.messages.join('\n');
-      if (mode === 'draft') {
+      const jobs = mode === 'auto' && sendsOn()
+        ? await enqueueReplyPlan(tx, {org, conversationId: thread.conversationId, threadId: thread.id, accountId: account,
+          botId: bot.id, runId: result.id, epoch: thread.epoch, botRevision: bot.revision, triggerIds,
+          mediaAutoPurposes: bot.config.mediaAutoPurposes}, plan)
+        : null;
+      if (mode === 'draft' || (jobs?.length === 0 && (plan.version === 2 || plan.version === 3))) {
         const json = JSON.stringify(plan);
         await tx.$executeRaw`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,message_ids,epoch,bot_revision,original_plan,edited_plan)
           VALUES(${org},${thread.id},${account},${thread.conversationId},${bot.id},${result.id},${text},${text},${triggerIds}::text[],${thread.epoch},${bot.revision},${json}::jsonb,${json}::jsonb) ON CONFLICT(run_id) DO NOTHING`;
       }
-      if (mode === 'auto' && sendsOn())
-        await enqueueReplyPlan(tx, {org, conversationId: thread.conversationId, threadId: thread.id, accountId: account,
-          botId: bot.id, runId: result.id, epoch: thread.epoch, botRevision: bot.revision, triggerIds}, plan);
     }
     if (
       stillAllowed &&

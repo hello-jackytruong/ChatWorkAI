@@ -21,6 +21,9 @@ import { authorizeDraftTrial } from './draft-trial.js';
 import { openWorkspaceMcp } from '../../mcp-auth/workspace-internal.js';
 import { recordedDraftTrial } from './draft-trial-snapshot.js';
 import { enqueueDraftTrial, enqueueReplayOperation, readReplayOperation } from './replay-operations.js';
+import { previewIndex, sendMediaPreview } from '../catalog/media-preview.js';
+import { evidenceAvailable, runSourcePolicy, scopeFor } from './context.js';
+import { steps } from './store.js';
 
 const route = '/api/v1/chatbot';
 const id = (r: FastifyRequest) => field((r.params as { id: string }).id, 160, true);
@@ -165,6 +168,18 @@ export async function registerEngineRoutes(app: FastifyInstance) {
   for (const path of ['/runs/:id', '/runs/:id/steps'])
     app.get(route + path, history, async (r) => runDetail(await historyView(r), id(r)));
   app.get(route + '/runs/:id/summary', history, async (r) => runSummary(await historyView(r), id(r)));
+  app.get(route + '/runs/:id/media/:index', history, async (r, reply) => {
+    const v = await historyView(r);
+    const run = await authorizedRun(v, id(r));
+    const item = found(run.replyPlan?.media?.[previewIndex((r.params as { index: string }).index)]);
+    await verifyScope(v, { accountId: run.accountId, threadId: run.threadId });
+    const policy = found(await runSourcePolicy(run));
+    check(await evidenceAvailable(run, true, policy.scope), 'Nguồn của tư liệu không còn khả dụng.', 404);
+    const eligibility = run.threadId ? undefined :
+      (await steps(v.orgId, run.id)).find(step => step.kind === 'policy' && step.name === 'eligibility');
+    const context = eligibility?.detail.context as Partial<PolicyContext> | undefined;
+    return sendMediaPreview(reply, v, { ...scopeFor(run), group: context?.group }, item);
+  });
   app.get(route + '/runs/:id/trace', history, async (r) => runTrace(await historyView(r), id(r), query(r)));
   app.get(route + '/runs/:id/compare', history, async (r) =>
     compareRuns(await historyView(r), id(r), field(query(r).otherRunId, 160, true)));
@@ -190,6 +205,16 @@ export async function registerEngineRoutes(app: FastifyInstance) {
     const trial = found(await recordedDraftTrial(run));
     await authorizeDraftTrial(v, await authorizedRun(v, found(run.originId)), trial.botId);
     return { ...await runTrace(v, run.id, query(r), true), draftRevision: trial.draftRevision };
+  });
+  app.get(route + '/draft-replay-runs/:id/media/:index', simulateBot, async (r, reply) => {
+    const v = await viewer(r, ['chatbot_history', 'access'], ['chatbot', 'edit']);
+    const run = await authorizedRun(v, id(r), true);
+    const trial = found(await recordedDraftTrial(run));
+    await authorizeDraftTrial(v, await authorizedRun(v, found(run.originId)), trial.botId);
+    const item = found(run.replyPlan?.media?.[previewIndex((r.params as { index: string }).index)]);
+    const policy = found(await runSourcePolicy(run));
+    check(await evidenceAvailable(run, true, policy.scope), 'Nguồn của tư liệu không còn khả dụng.', 404);
+    return sendMediaPreview(reply, v, { ...scopeFor(run), group: trial.context.group }, item);
   });
   app.post(route + '/bots/:id/try', simulateBot, simulate);
   app.post(route + '/runs/:id/replay', { preHandler: [history.preHandler, useAi] }, async (r) => {
@@ -238,6 +263,8 @@ export async function registerEngineRoutes(app: FastifyInstance) {
       check(['none','heart','like'].includes(expectation.expectedReaction), 'Cảm xúc mong đợi không hợp lệ.');
     if (expectation.expectedReactionTarget)
       check(/^(?:[1-9]|[1-3][0-9]|40)$/.test(expectation.expectedReactionTarget), 'Thứ tự tin đích phải từ 1 đến 40.');
+    if (expectation.expectedMediaCount)
+      check(/^[0-6]$/.test(expectation.expectedMediaCount), 'Số tư liệu mong đợi phải từ 0 đến 6.');
     const key = randomUUID();
     await rows(sql`INSERT INTO chatbot_cases(id,org_id,run_id,principal_id,expectation)
       VALUES(${key},${v.orgId},${original.id},${v.userId},${JSON.stringify(expectation)}::jsonb) RETURNING id`);

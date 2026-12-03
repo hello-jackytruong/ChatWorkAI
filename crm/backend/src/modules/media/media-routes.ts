@@ -23,6 +23,11 @@ import { readableZaloPermissions, zaloContentWhere } from '../zalo/zalo-access-m
 import { zaloPool } from '../zalo/zalo-pool.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
+import { beforeManualSend } from '../chatbot/store.js';
+import { mediaEnabled } from '../chatbot/media-dedup.js';
+import { confirmedManualMedia, normalizeMediaReceipt } from '../chatbot/delivery-media.js';
+import { BotError } from '../chatbot/policy.js';
+import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { registerAsset, bumpUsage, resolveSavedVisibility, generateWatermarkVariant, disableWatermark, logMediaUsage, normalizeTags, type MediaKind } from './media-service.js';
 import { conversationOwner } from '../../shared/storage/media-owner.js';
 import { archiveVideoThumbnail, downloadChatMedia, downloadMediaToTemp } from '../chat/chat-media-helpers.js';
@@ -800,17 +805,22 @@ export async function mediaRoutes(app: FastifyInstance) {
         const file = await downloadChatMedia({ url: blob.publicUrl, filename: sendName, mimeType: blob.mimeType }, asset.kind, owner);
         tmp = file;
         const chatUrl = file.stored.url;
-        zaloRateLimiter.recordSend(conversation.zaloAccountId);
+        const managed = mediaEnabled() && asset.kind !== 'video' &&
+          await beforeManualSend(user.orgId, conversation.id, user.id);
+        if (!managed) zaloRateLimiter.recordSend(conversation.zaloAccountId);
 
         // Guard nick connected ở trên. Gửi qua zaloOps (check status + reconnect).
         let zaloMsgId = '';
         let content = '';
+        let confirmed = false;
         if (asset.kind === 'image') {
           // ẢNH: sendImage (đã fix có msg) → temp CÓ đuôi .webp → Zalo nhận ẢNH INLINE.
-          const sendResult: any = await zaloOps.sendImage(
-            conversation.zaloAccountId, threadId, threadType as 0 | 1, [tmp.path], io, caption,
-          );
-          zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
+          const sendResult: any = await withSendPolicy(managed, () => zaloOps.sendImage(
+            conversation.zaloAccountId, threadId, threadType as 0 | 1, [file.path], io, caption,
+          ));
+          const receipt = normalizeMediaReceipt('', 1, sendResult);
+          confirmed = receipt.items.length === 1;
+          zaloMsgId = receipt.items[0]?.remoteId ?? String(sendResult?.msgId || sendResult?.data?.msgId || '');
           content = JSON.stringify({ href: chatUrl, thumb: chatUrl, size: blob.sizeBytes });
         } else if (asset.kind === 'video') {
           // VIDEO: gửi NATIVE (player + thumbnail + duration) như chat thường — KHÔNG sendFile
@@ -847,10 +857,12 @@ export async function mediaRoutes(app: FastifyInstance) {
           content = JSON.stringify({ href: chatUrl, thumb: thumbUrl, thumbUrl, thumbnail: thumbUrl, size: blob.sizeBytes });
         } else {
           // FILE (pdf/excel/doc/zip): sendFile (zca-js đọc local path → đính kèm file).
-          const sendResult: any = await zaloOps.sendFile(
-            conversation.zaloAccountId, threadId, threadType as 0 | 1, [tmp.path], io, caption,
-          );
-          zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
+          const sendResult: any = await withSendPolicy(managed, () => zaloOps.sendFile(
+            conversation.zaloAccountId, threadId, threadType as 0 | 1, [file.path], io, caption,
+          ));
+          const receipt = normalizeMediaReceipt('', 1, sendResult);
+          confirmed = receipt.items.length === 1;
+          zaloMsgId = receipt.items[0]?.remoteId ?? String(sendResult?.msgId || sendResult?.data?.msgId || '');
           content = JSON.stringify({ href: chatUrl, name: asset.name, size: blob.sizeBytes, mime: blob.mimeType });
         }
 
@@ -881,7 +893,8 @@ export async function mediaRoutes(app: FastifyInstance) {
         await logMediaUsage({
           orgId: user.orgId, mediaAssetId: asset.id, eventType: 'sent_chat',
           userId, conversationId: conversation.id,
-          meta: { watermarked: blob.variantType === 'watermarked', taggedOnSend: (body.addTags?.length ?? 0) > 0 },
+          meta: { watermarked: blob.variantType === 'watermarked', taggedOnSend: (body.addTags?.length ?? 0) > 0,
+            ...(confirmed && original && { confirmedMedia: true, originalHash: original.contentHash }) },
         });
 
         await emitChatMessage({
@@ -895,6 +908,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         });
         return { message: msg };
       } catch (err: any) {
+        if (err instanceof BotError) return reply.status(err.statusCode).send({ error: err.message });
         logger.error('[media] send error:', err);
         return reply.status(500).send({ error: err?.message ?? 'send failed' });
       } finally {
@@ -1662,11 +1676,13 @@ export async function mediaRoutes(app: FastifyInstance) {
           const tmp = await downloadChatMedia({ url: blob.publicUrl, mimeType: blob.mimeType }, 'image', owner);
           tmps.push(tmp);
         }
-        zaloRateLimiter.recordSend(conversation.zaloAccountId);
+        const managed = mediaEnabled() && await beforeManualSend(user.orgId, conversation.id, user.id);
+        if (!managed) zaloRateLimiter.recordSend(conversation.zaloAccountId);
         // sendImage (KHÔNG sendFile) → album ảnh inline, không thành file.
-        const sendResult: any = await zaloOps.sendImage(
+        const sendResult: any = await withSendPolicy(managed, () => zaloOps.sendImage(
           conversation.zaloAccountId, threadId, threadType as 0 | 1, tmps.map((t) => t.path), io, body.caption ?? '',
-        );
+        ));
+        const confirmed = confirmedManualMedia(sendResult, assets.length);
         // FIX 2026-06-12 (anh chốt — bug album hiển thị 8+1 rời realtime):
         // KHÔNG tạo placeholder 1-dòng cho album. Placeholder cũ (albumKey=null) hiện RỜI
         // ngay sau gửi; echo Zalo (~1-2s) gom N-1 ảnh kia → "8 chung + 1 rời", F5 mới đủ.
@@ -1676,15 +1692,18 @@ export async function mediaRoutes(app: FastifyInstance) {
         // Vẫn đếm usage NGAY vì gửi đã thành công (sendImage không throw):
         await prisma.conversation.update({ where: { id: conversation.id }, data: { lastMessageAt: new Date(), isReplied: true, unreadCount: 0 } });
         for (const a of assets) {
+          const original = a.blobs.find(blob => blob.variantType === 'original');
           await bumpUsage(a.id);
           await logMediaUsage({
             orgId: user.orgId, mediaAssetId: a.id, eventType: 'sent_album',
-            userId, conversationId: conversation.id, meta: { albumCount: assets.length },
+            userId, conversationId: conversation.id, meta: { albumCount: assets.length,
+              ...(confirmed && original && { confirmedMedia: true, originalHash: original.contentHash }) },
           });
         }
         const zaloMsgId = String(sendResult?.msgId || sendResult?.data?.msgId || '');
         return { sent: assets.length, zaloMsgId, viaEcho: true };
       } catch (err: any) {
+        if (err instanceof BotError) return reply.status(err.statusCode).send({ error: err.message });
         logger.error('[media] album send error:', err);
         // Lỗi mạng tạm thời khi upload nhiều ảnh (đã retry 3 lần vẫn fail) → báo rõ cho sale.
         const raw = String(err?.message ?? '');

@@ -36,9 +36,23 @@ Dùng **Chèn ký hiệu** để diễn đạt quy tắc. Các ký hiệu mặc 
 
 > Sau khi đã xác nhận đủ thông tin, khách nhắn “Ok” thì dùng [IM_LANG]. Có thể dùng [TIM] trên đúng tin xác nhận nếu phù hợp. Khi em vừa đề nghị gửi lịch và khách nhắn “Ok”, hãy gửi lịch có nguồn hoặc chuyển nhân viên nếu thiếu thông tin. Nếu khách vừa cảm ơn vừa hỏi thêm, trả lời câu hỏi. Với câu hỏi nhiều ý, dùng [TACH_TIN] ở ranh giới từng ý.
 
-Một lượt có thể chỉ thả cảm xúc. Khi vừa trả lời vừa thả cảm xúc, bot gửi các tin chữ trước rồi mới thả vào tin khách đã chọn. Lượt im lặng kết thúc ngay; khách nhắn tiếp sẽ được xét theo chính sách trực hiện hành.
+Một lượt có thể chỉ thả cảm xúc. Với cấu hình soạn trước đây, bot gửi các tin chữ rồi thả cảm xúc vào tin khách đã chọn. Lượt im lặng kết thúc ngay; khách nhắn tiếp sẽ được xét theo chính sách trực hiện hành.
+
+Trong cấu hình bot, **Lập kế hoạch gửi theo thứ tự** cho phép AI chọn thứ tự lời nhắn, tư liệu và cảm xúc trong cùng lượt. Bật trước trên bot thử ở chế độ Nháp. Quan sát một lượt khách xin PDF, bot hỏi khóa và khách chỉ trả lời tên khóa. Bot có thể tiếp tục yêu cầu đang mở khi câu hỏi trước đã được gửi và người trả lời thuộc cùng ngữ cảnh.
+
+Bot thường viết một câu ngắn giải thích tư liệu. AI có thể đặt câu trước hoặc sau ảnh, album hay tệp. Lời xác nhận đã gửi chỉ đi sau biên nhận của phần cần xác nhận. Nếu khách chỉ muốn nhận lại đúng tệp, bot có thể gửi riêng tệp khi phiên bản còn hợp lệ và lượt trước đã được xác nhận.
 
 Trong **Nháp**, xem từng tin chữ, cảm xúc và tin đích trước khi duyệt. Có thể sửa nội dung, bỏ phần dư hoặc bỏ cảm xúc. Tin khách mới hay nhân viên tiếp quản sẽ làm nháp cũ hết hiệu lực. Trong **Lịch sử**, xem trạng thái từng phần theo thứ tự. Nếu Zalo chưa xác nhận một phần, các phần sau phải chờ đối soát. Khi xác nhận tin chữ, chọn đúng tin gửi đi đã đồng bộ. Với reaction, kiểm đúng nick, tin gốc và emoji trên Zalo rồi ghi kết quả cùng ghi chú. Việc xác nhận thủ công không gửi lại hành động.
+
+## Ảnh, album và tệp trong tư vấn
+
+Trong trang chi tiết trợ lý đã xuất bản, mở **Quản lý tư liệu**. Trong **Phạm vi sử dụng**, chọn nick theo tên hoặc chọn **Dùng chung cho trợ lý** với tư liệu được phép dùng chung. Tư liệu lưu từ hội thoại gắn với nick nguồn. Tìm ảnh, tệp hoặc album trong kho rồi khai báo đối tượng nhận, sản phẩm hoặc khóa học, mục đích và tình huống nên dùng. Lịch học, bảng giá và chương trình cần cơ sở, kỳ, nguồn và phiên bản. Chỉ xuất bản ảnh đánh giá đã được phép chia sẻ. Thu hồi tư liệu khi nội dung hoặc quyền chia sẻ thay đổi.
+
+Chỉnh cách dùng tư liệu bằng **Chỉ dẫn**, dùng **Tài liệu** cho dữ kiện nghiệp vụ và đính kèm file thật trong **Quản lý tư liệu**. Dùng mẫu **Tư vấn theo ngữ cảnh** để thử câu dẫn, kết lời và các lượt khách chỉ bổ sung một chi tiết. Bot chọn tư liệu theo hội thoại và tránh gửi lặp. Bản nháp hiển thị thứ tự, tên và nút xem từng mục. Trong kế hoạch gửi theo thứ tự, khi bỏ một bước tư liệu, Inbox bỏ các lời nhắn phụ thuộc vào bước đó. Có thể sửa lời nhắn còn lại trước khi duyệt.
+
+Hai cờ media mặc định bật sau khi áp dụng migration và cập nhật backend, worker và frontend. Bot chỉ tự gửi nhóm tư liệu đã được chọn tại **Tư liệu được tự gửi**, trong hội thoại mà bot được phép tự trả lời. Đặt `CHATBOT_MEDIA_AUTO_ENABLED=false` để dừng gửi media tự động và giữ luồng Nháp. Đặt `CHATBOT_MEDIA_ENABLED=false` để tắt cả đề xuất và gửi media. Hai cờ cũng nhận giá trị `0` để tắt. Kiểm trên nick thử rằng ảnh hiển thị đúng thứ tự, tệp tải đúng và lượt chưa rõ vẫn đi qua đối soát trước khi mở thêm nick.
+
+Khi Zalo phản hồi thiếu, mở **Chờ đối soát** trong Inbox của đúng nick. Chỉ gắn những tin đã kiểm tra với lần gửi. Chỉ yêu cầu gửi bù các mục xác định chưa tới. Nếu cần quay về phiên bản chỉ hiểu chữ và reaction, giữ phiên bản hỗ trợ media để dừng hàng chờ và xử lý các lượt đang đối soát trước.
 
 ## Khi AI trả lời sai
 

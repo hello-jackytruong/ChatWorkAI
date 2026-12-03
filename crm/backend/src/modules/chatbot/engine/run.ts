@@ -1,5 +1,8 @@
-import { normalizeModelReply, replyContract, storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
-import { replyTurnData } from './inputs.js';
+import { mediaActionCopyError, mediaActionOrderError, normalizeModelReply, normalizeOrderedModelReply, orderedReplyContract, replyContract, storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
+import { messageDigest, replyTurnData } from './inputs.js';
+import { mediaEnabled } from '../media-dedup.js';
+import { mediaEvidenceMatches, mediaForTurn, orderedMediaEvidenceMatches, recheckSelectedMedia } from './media-context.js';
+import { prepareMediaAnswer, requiresAttachment, validateOrderedMediaIntent } from './media-selection.js';
 import { randomUUID } from 'node:crypto';
 import { isMcpInternalEnabled } from '../../../config/features.js';
 import { internalMcpTools } from '../../mcp-auth/internal-tool-policy.js';
@@ -326,6 +329,18 @@ export async function runAssistant(i: RunInput) {
     if (i.kind === 'replay' && i.historical && origin.some(s => s.kind === 'tool' && s.detail.remoteMcp === true))
       return await done('needs_staff', 'replay_snapshot_unavailable');
     const retrieval = contextual?.retrieval ?? question.slice(-800);
+    const ordered = !!contextual && i.botConfig?.actionPlanning === 'ordered' &&
+      (!(i.kind === 'replay' && i.historical) ||
+        origin.some(step => step.name === 'assistant' && step.detail.replyPlanVersion === 3));
+    const media = mediaEnabled() && i.botConfig?.mediaSuggestions !== false && contextual
+      ? await mediaForTurn(i, contextual, origin, { ordered })
+      : undefined;
+    if (media === null) return await done('needs_staff', 'replay_snapshot_unavailable');
+    if (media) await record('retrieval', 'media_catalog', media.selection.allowed.size ? 'ok' : 'empty', {
+      snapshot: media.snapshot,
+      evidence: media.selection.evidence,
+      filtered: [...media.selection.rejected.entries()].map(([id, value]) => ({ id, reason: value.reason })),
+    });
     const hits = (await docs.search(retrieval, true)).slice(0, 5);
     await record('retrieval', 'host_search', hits.length ? 'ok' : 'empty', {
       sources: asRefs(hits),
@@ -342,7 +357,7 @@ export async function runAssistant(i: RunInput) {
       revisionId,
       skillRevisionIds: assistant.skillRevisionIds,
       documentSelection: i.documentIds ?? null,
-      ...(behavior ? {replyPlanVersion: 1} : {}),
+      ...(behavior ? {replyPlanVersion: ordered ? 3 : media ? 2 : 1} : {}),
       toolSelection: desiredTools,
       sources: session.sources,
       versions: session.versions,
@@ -364,7 +379,13 @@ export async function runAssistant(i: RunInput) {
     const chat: TurnMessage[] = [
       {
         role: 'system',
-        content: [inputBoundary, behavior ? replyContract(behavior) : legacyContract, assistant.instructions, ...methods.map((l) => l.text)]
+        content: [
+          inputBoundary,
+          behavior ? (ordered ? orderedReplyContract(behavior, !!media) : replyContract(behavior, !!media)) : legacyContract,
+          ...(media ? [media.contract] : []),
+          assistant.instructions,
+          ...methods.map((l) => l.text),
+        ]
           .join('\n\n')
           .slice(0, 24000),
       },
@@ -375,6 +396,7 @@ export async function runAssistant(i: RunInput) {
           session: session.history,
           ...(contextual ? {} : {question: question.slice(0, 8000)}),
           evidence: cleanHits(hits),
+          ...(media ? { mediaContext: media.prompt } : {}),
         }),
       },
     ];
@@ -420,9 +442,97 @@ export async function runAssistant(i: RunInput) {
         if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
           return await done('needs_staff', 'evidence_unavailable');
         if (behavior && contextual) {
-          const value = normalizeModelReply(parseObject(r.text), behavior, contextual.targets);
+          const raw = parseObject(r.text);
+          if (ordered) {
+            const validatePlan = (candidate: ReturnType<typeof parseObject>) => {
+              const attachments = Array.isArray(candidate?.actions) ? candidate.actions.slice(0, 17).flatMap(action =>
+                action && typeof action === 'object' && typeof action.type === 'string' && Array.isArray(action.items)
+                  ? [{ type: action.type as string, items: (action.items as unknown[]).slice(0, 6)
+                    .filter((item): item is { id: string; resend?: boolean } =>
+                      !!item && typeof item === 'object' && 'id' in item && typeof item.id === 'string') }] : []) : [];
+              const intent = media ? validateOrderedMediaIntent(candidate?.mediaIntent, media.selection,
+                attachments.flatMap(action => action.items), attachments) : undefined;
+              const value = normalizeOrderedModelReply(candidate, behavior, contextual.targets, intent?.permitted,
+                intent?.grounding.attachmentRequested === true,
+                intent?.state?.kind === 'discuss' && intent.contextEvidence.some(pin => pin.id !== intent.state?.sourceId));
+              return { intent, value };
+            };
+            let { intent, value } = validatePlan(raw);
+            const repairReason = intent?.ok === false ? intent.reason : 'invalidField' in value ? value.invalidField : undefined;
+            if (media && (repairReason === 'media_intent_scope_ref' || repairReason === 'media_intent_candidate' ||
+                repairReason === mediaActionOrderError || repairReason === mediaActionCopyError)) {
+              await record('policy', 'reply_plan_retry', 'notice', { reason: repairReason });
+              const corrected = await turn('answer', [...chat, r.message, { role: 'system', content:
+                'Kế hoạch vừa lập bị từ chối: ' + repairReason + '. Xuất lại toàn bộ JSON theo quy tắc trên. ' +
+                'Bỏ scopeRef nếu không dùng ref trong confirmedScope. So lại id và purpose. Mỗi tư liệu phải có một tin chữ ' +
+                'liên kết bằng relatedMedia. Nếu tin chữ đặt sau tư liệu thì thêm afterDelivery:true. ' +
+                'Nếu chưa xác định được đúng tư liệu, hỏi lại. Không gọi công cụ.' }], []);
+              await permitted();
+              if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
+                return await done('needs_staff', 'evidence_unavailable');
+              if (!corrected.calls.length) ({ intent, value } = validatePlan(parseObject(corrected.text)));
+            }
+            if (intent && !intent.ok) {
+              await record('policy', 'media_intent', 'error', { reason: intent.reason });
+              return await done('needs_staff', 'media_unavailable');
+            }
+            if ('invalidField' in value) {
+              await record('policy', 'reply_contract', 'error', { reason: value.invalidField });
+              return await done(value.decision, value.reason, value.text, value.replyPlan);
+            }
+            if (value.decision === 'reply') {
+              const selected = value.replyPlan.media ?? [];
+              const grounding = media && intent ? await recheckSelectedMedia({ ...i, group: i.policyContext?.group },
+                { ...media.snapshot, grounding: intent.grounding }, selected) : undefined;
+              if (media && intent && (!grounding || !await orderedMediaEvidenceMatches(i, intent.contextEvidence)))
+                return await done('needs_staff', 'media_unavailable');
+              if (!groundedContextualReply(intent?.question || question, value.text, factualSources, value.reason,
+                undefined, grounding ?? undefined))
+                return await done('needs_staff', 'missing_evidence');
+            }
+            if (intent) {
+              const state = intent.state;
+              const open = state?.kind === 'open' || state?.kind === 'offer';
+              const actionList = value.replyPlan.version === 3 ? value.replyPlan.actions : [];
+              const questionPosition = actionList.findIndex(action => action.type === 'text' && action.ref === state?.questionRef);
+              const outbound = actionList[questionPosition];
+              if (open && (value.decision !== 'reply' || outbound?.type !== 'text'))
+                return await done('needs_staff', 'invalid_media_clarification');
+              await record('policy', 'media_intent', 'ok', {
+                grounding: intent.grounding, contextEvidence: intent.contextEvidence,
+                ...(state && { state: {
+                  ...state, ...(open && outbound?.type === 'text' && { questionPosition, questionHash: messageDigest(outbound.text) }),
+                } }),
+              });
+              await record('policy', 'media_selection', 'ok', {
+                selected: value.replyPlan.media?.map(({ id, assetId, version, resend }) => ({ id, assetId, version, resend })) ?? [],
+              });
+            }
+            return await done(value.decision, value.reason, value.text, value.replyPlan);
+          }
+          const output = media ? prepareMediaAnswer(raw, media.selection) : { raw, dropped: [] };
+          const value = normalizeModelReply(output.raw, behavior, contextual.targets, media?.permitted);
+          if (media) await record('policy', 'media_selection', 'invalidField' in value ? 'error' : 'ok', {
+            selected: value.replyPlan.media?.map(({ id, assetId, version, resend }) => ({ id, assetId, version, resend })) ?? [],
+            dropped: output.dropped,
+            ...(Array.isArray(raw?.media) && typeof raw.reason === 'string' ? { reason: value.reason } : {}),
+          });
           if ('invalidField' in value)
             await record('policy', 'reply_contract', 'error', { reason: value.invalidField });
+          if (media && value.decision === 'reply') {
+            const selected = value.replyPlan.media ?? [];
+            if (i.threadId && Object.keys(media.snapshot.evidence).length &&
+              !mediaEvidenceMatches(media.snapshot, (await messages({ ...i, pins: ctx.pins })).lines))
+              return await done('needs_staff', 'input_unavailable');
+            const grounding = await recheckSelectedMedia({ ...i, group: i.policyContext?.group }, media.snapshot, selected);
+            if (!grounding || (output.dropped.length && requiresAttachment(value.text)))
+              return await done('needs_staff', 'media_unavailable');
+            const effectiveQuestion = media.selection.facts.question || question;
+            if (!groundedContextualReply(effectiveQuestion, value.text, factualSources, value.reason,
+              media.selection.facts.offer, grounding))
+              return await done('needs_staff', 'missing_evidence');
+            return await done(value.decision, value.reason, value.text, value.replyPlan);
+          }
           if (value.decision === 'reply' &&
               !groundedContextualReply(question, value.text, factualSources, value.reason, contextual.precedingOffer))
             return await done('needs_staff', 'missing_evidence');

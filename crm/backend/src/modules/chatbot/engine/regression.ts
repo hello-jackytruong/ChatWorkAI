@@ -2,7 +2,8 @@ import type { RunRow, Step } from './store.js';
 
 import { storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
 
-export const criteria = ['expectedVerdict', 'expectedSource', 'expectedTool', 'requiredText', 'forbiddenText', 'expectedMessageCount', 'expectedReaction', 'expectedReactionTarget'] as const;
+export const criteria = ['expectedVerdict', 'expectedSource', 'expectedTool', 'requiredText', 'forbiddenText',
+  'expectedMessageCount', 'expectedReaction', 'expectedReactionTarget', 'expectedMediaCount', 'expectedMediaPublication'] as const;
 export type Expectation = Partial<Record<(typeof criteria)[number], string>>;
 type VisibleSource = { documentId?: string; versionId?: string; chunkId?: string; title?: string; unavailable?: boolean };
 
@@ -31,6 +32,8 @@ export function evaluateRegression(
       expectedMessageCount: String(plan.messages.length) === expected,
       expectedReaction: (plan.reaction?.kind ?? 'none') === expected,
       expectedReactionTarget: targetIndex >= 0 && String(targetIndex + 1) === expected,
+      expectedMediaCount: String(plan.media?.length ?? 0) === expected,
+      expectedMediaPublication: plan.media?.some(item => item.id === expected) ?? false,
       expectedVerdict: matches(result.decision),
       expectedSource: sources.some(source => !source.unavailable &&
         [source.documentId, source.versionId, source.chunkId, source.title].some(value => value && matches(value))),

@@ -338,6 +338,8 @@ docker exec zalo-crm-db psql -U crmuser -d zalocrm -c \
 
 Kiểm tra phiên bản đích hỗ trợ schema giao nhận hiện tại trước khi dùng lệnh dưới đây. Khi cần quay về worker có khóa giao nhận cũ sau migration nhiều thao tác, giữ app dừng và chuẩn bị khôi phục dữ liệu trên bản sao riêng, có đối chiếu cả tin đã phát sau thời điểm backup.
 
+Với bot dùng **Lập kế hoạch gửi theo thứ tự**, bật khả năng đọc kế hoạch v3 trên backend, frontend và worker trước khi bật tùy chọn bot. Để quay về cách soạn cũ, tắt tùy chọn trên bot và dùng bản phát hành còn đọc được v3 để xem lại nháp, lịch sử và xử lý các lượt đang đối soát. Cutover tự động kiểm và chặn lùi về binary không đọc được khi còn bản ghi v3. Giữ bản ghi và biên nhận để đối soát, kể cả khi đã tắt media tự động.
+
 ```bash
 git checkout <branch-hoặc-commit-cũ> && docker compose up -d --build app
 # Migration additive (không drop dữ liệu) → thường KHÔNG cần rollback DB. Nếu cần:

@@ -41,6 +41,8 @@ printf '%s\n' "$image" > "$release/image"
 
 # Mark releases that passed smoke tests with the ordered-delivery schema.
 action_capability=chatbot-action-schema-v1
+media_capability=chatbot-media-actions-v2
+ordered_plan_capability=chatbot-ordered-plans-v3
 legacy_stopped=false
 switched=false
 committed=false
@@ -61,6 +63,40 @@ SQL
           printf '%s\n' 'Could not confirm the CRM app stopped. Check the container before recovery.' >&2
         fi
         printf '%s\n' 'Legacy worker rollback is disabled. Deploy a compatible release and reconcile unresolved deliveries. Database backups are retained.' >&2
+        return
+      fi
+    fi
+    if [[ "$switched" == true && -n "$previous" && ! -f "$previous/$media_capability" ]]; then
+      local pending_media
+      if ! compose "$release" stop app; then
+        printf '%s\n' 'Could not stop the media worker. Compatible rollback requires operator attention.' >&2
+        return
+      fi
+      # shellcheck disable=SC2016
+      pending_media="$(compose "$release" exec -T db sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT EXISTS(SELECT 1 FROM chatbot_deliveries WHERE action_type IN ('image_album','file')
+  AND status IN ('queued','dispatching','unknown'));
+SQL
+)" || pending_media=unknown
+      if [[ "$pending_media" != f ]]; then
+        printf '%s\n' 'Media worker rollback is blocked. Use a media-capable release to reconcile pending deliveries.' >&2
+        return
+      fi
+    fi
+    if [[ "$switched" == true && -n "$previous" && ! -f "$previous/$ordered_plan_capability" ]]; then
+      local ordered_plans
+      if ! compose "$release" stop app; then
+        printf '%s\n' 'Could not stop the ordered-reply worker. Check the container before recovery.' >&2
+        return
+      fi
+      # shellcheck disable=SC2016
+      ordered_plans="$(compose "$release" exec -T db sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT EXISTS(SELECT 1 FROM chatbot_runs WHERE reply_plan->>'version'='3')
+    OR EXISTS(SELECT 1 FROM chatbot_drafts WHERE original_plan->>'version'='3' OR edited_plan->>'version'='3');
+SQL
+)" || ordered_plans=unknown
+      if [[ "$ordered_plans" != f ]]; then
+        printf '%s\n' 'Rollback requires a release that reads ordered chatbot plans. Drafts and history have been retained.' >&2
         return
       fi
     fi
@@ -162,6 +198,8 @@ for attempt in 1 2 3 4 5 6; do
 done
 [[ "$verified" == true ]] || die 'Public HTTPS verification failed for the expected CRM release.'
 touch "$release/$action_capability"
+touch "$release/$media_capability"
+touch "$release/$ordered_plan_capability"
 ln -s "$release" "$root/current-$id"
 mv -Tf "$root/current-$id" "$root/current"
 committed=true

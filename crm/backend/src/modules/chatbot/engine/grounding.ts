@@ -1,3 +1,6 @@
+import { foldMediaText, mediaDimensions, mediaInScope, mediaMentions, sameMediaLabel,
+  type MediaScopeEntry, type MediaScopeValues } from './media-scope.js';
+
 const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/đ/g, 'd');
 const course = /\b(hskk?)\s*[- ]?(\d+)\b/g;
 const priceQuestion = /\b(hoc phi|bao gia|bao nhieu tien|tuition|price|pricing|hoc bong|gia .*bao nhieu|dat coc|tien coc)\b/;
@@ -183,7 +186,12 @@ export function groundedReply(question: string, answer: string, sources: Source[
 
 export function groundedContextualReply(
   question: string, answer: string, sources: Source[], reason: string | null, precedingOffer?: string,
+  media?: MediaGrounding,
 ) {
+  if (media) return groundedMediaReply(
+    reason === 'accepted_offer' && precedingOffer ? precedingOffer + '\n' + question : question,
+    answer, sources, media,
+  );
   if (reason !== 'accepted_offer' || !precedingOffer) return groundedReply(question, answer, sources, true);
   const offer = normalize(precedingOffer);
   if (!single(topics(offer)) || topics(normalize(question)).length)
@@ -196,4 +204,86 @@ export function groundedContextualReply(
   const scheduleContext = (scheduleQuestion.test(offer) || /\blich\b/.test(offer)) && times(proposed).length
     ? combined : question;
   return groundedPrice(priceContext, answer, sources) && groundedSchedule(scheduleContext, answer, sources, true);
+}
+
+type GroundingMedia = MediaScopeEntry & { purpose: string; kind?: 'image' | 'file' };
+export type MediaGrounding = {
+  scope: MediaScopeValues;
+  vocabulary?: MediaScopeValues;
+  entries?: MediaScopeEntry[];
+  media: GroundingMedia[];
+  ambiguous?: boolean;
+  attachmentRequested?: boolean;
+  requestedPurpose?: string;
+  requestedPurposes?: string[];
+};
+
+export function requestedMediaPurposes(question: string) {
+  const text = foldMediaText(question);
+  return [
+    ...(priceQuestion.test(text) ? ['price'] : []),
+    ...(scheduleQuestion.test(text) || /\b(lich|thoi khoa bieu|timetable)\b/.test(text) ? ['schedule'] : []),
+    ...(/\b(chuong trinh|giao trinh|curriculum|syllabus|noi dung (?:hoc|khoa|chuong trinh))\b/.test(text) ? ['program'] : []),
+    ...(/\b(danh gia|phan hoi|feedback|review|testimonial)\b/.test(text) ? ['review'] : []),
+    ...(/\b(tai lieu|tep|file|pdf|download|tai ve)\b/.test(text) ? ['file'] : []),
+    ...(/\b(san pham|mau|phien ban|product|sku|variant)\b/.test(text) ? ['product'] : []),
+  ];
+}
+
+function groundedMediaReply(question: string, answer: string, sources: Source[], options: MediaGrounding) {
+  const { scope, media, vocabulary = scope, entries = [] } = options;
+  const purposes = requestedMediaPurposes(question);
+  const q = normalize(question), output = normalize(answer);
+  const priceClaims = prices(output, purposes.includes('price'));
+  const scheduleClaims = times(output);
+  const missingScope = options.ambiguous === true;
+  if (missingScope && (media.length || priceClaims.length || scheduleClaims.length)) return false;
+  if (answer.trim().endsWith('?') && !media.length && !priceClaims.length && !scheduleClaims.length &&
+      /\b(cho em hoi|cho minh hoi|xac nhan|co so nao|chi nhanh nao|khoa nao|ky nao|dot nao|mau nao|phien ban nao|ban nao|which)\b/.test(foldMediaText(answer)))
+    return true;
+  const proposed = mediaMentions(answer, entries, vocabulary);
+  if (mediaDimensions.some(key => scope[key].length && proposed[key].some(value =>
+    scope[key].every(required => !sameMediaLabel(required, value))))) return false;
+  if (media.some(item => !mediaInScope(item, scope, vocabulary))) return false;
+
+  const matchesPurpose = (item: GroundingMedia, purpose: string) =>
+    item.purpose === purpose || (purpose === 'file' && item.kind === 'file');
+  const covers = (purpose: string) => media.some(item => matchesPurpose(item, purpose)) &&
+    mediaDimensions.every(key => scope[key].every(value =>
+      media.some(item => {
+        if (!matchesPurpose(item, purpose)) return false;
+        const mentioned = mediaMentions([item.subject, item.campus, item.term, item.variant].filter(Boolean).join(' '), entries, vocabulary);
+        return mentioned[key].some(field => sameMediaLabel(field, value));
+      }),
+    ));
+  if (!answer.trim()) return media.length > 0 &&
+    (options.attachmentRequested === true || purposes.length > 0) && purposes.every(covers);
+  if (!priceClaims.length && purposes.includes('price') && !covers('price')) return false;
+  if (!scheduleClaims.length && purposes.includes('schedule') && !covers('schedule')) return false;
+  if (!priceClaims.length && !scheduleClaims.length) return true;
+
+  // Bind each claim to the campus, term and variant named in its clause. A comparison
+  // must name the particular endpoint alongside each fact.
+  const sourceScope = sources.map(source => ({ source, fields: mediaMentions(
+    [source.title, source.locator?.heading, source.text].filter(Boolean).join(' '), entries, vocabulary,
+  ) }));
+  const chunks = answer.split(/\r?\n|[;!?]|\.(?=\s+[\p{L}])/u);
+  return chunks.every(chunk => {
+    const part = normalize(chunk);
+    const price = prices(part, purposes.includes('price'));
+    const schedule = times(part);
+    if (!price.length && !schedule.length) return true;
+    const named = mediaMentions(chunk, entries, vocabulary);
+    const required = Object.fromEntries(mediaDimensions.map(key => [key, named[key].length ? named[key] : scope[key]])) as MediaScopeValues;
+    if (mediaDimensions.some(key => required[key].length > 1)) return false;
+    const evidence = sourceScope.filter(({ fields }) => mediaDimensions.every(key =>
+      !required[key].length || (fields[key].length === 1 && sameMediaLabel(required[key][0], fields[key][0])),
+    )).map(({ source }) => source);
+    const topic = required.subjects.join(' ');
+    const priceContext = lastLabel(q, priceTypes) === 'deposit' ? 'tiền cọc' :
+      lastLabel(q, priceTypes) === 'discount' ? 'học bổng' : 'học phí';
+    const scheduleContext = lastLabel(q, scheduleTypes) === 'opening' ? 'khai giảng' : 'lịch học';
+    return (!price.length || groundedPrice(priceContext + ' ' + topic, chunk, evidence)) &&
+      (!schedule.length || groundedSchedule(scheduleContext + ' ' + topic, chunk, evidence, true));
+  });
 }

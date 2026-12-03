@@ -70,7 +70,7 @@ export const r2Driver: StorageDriver = {
     return { key, url, size: buffer.length, mimeType, contentHash, deduped: false };
   },
 
-  async getObjectStream(key: string): Promise<NodeJS.ReadableStream | null> {
+  async getObjectStream(key: string, options?: { throwOnFailure?: boolean }): Promise<NodeJS.ReadableStream | null> {
     if (!isSafeObjectKey(key)) return null;
     try {
       const res = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
@@ -78,7 +78,8 @@ export const r2Driver: StorageDriver = {
       if (!body) return null;
       // SDK v3 trả Body là Readable trong Node.
       return body as Readable;
-    } catch {
+    } catch (error) {
+      if (options?.throwOnFailure && (error as { name?: string }).name !== 'NoSuchKey') throw error;
       return null;
     }
   },

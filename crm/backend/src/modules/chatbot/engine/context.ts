@@ -1,5 +1,7 @@
 import type { ReplyPlan } from '../reply-behavior.js';
 import { groundedContextualReply } from './grounding.js';
+import { mediaEvidenceMatches, orderedMediaEvidenceMatches, recordedMedia, recordedOrderedMediaIntent, recheckSelectedMedia } from './media-context.js';
+import { mediaTurnFacts, orderedGroundingQuestion, requiresAttachment } from './media-selection.js';
 import { Prisma } from '@prisma/client';
 import { rows, sql } from '../catalog/db.js';
 import { contextScope, type KnowledgeScope } from '../catalog/scope.js';
@@ -154,7 +156,28 @@ export async function approvedReplyGrounded(orgId: string, runId: string, plan: 
   const question = inputs.join('\n');
   const answer = plan.messages.join('\n');
   const hits = await sourcesFor(row, false, policy.scope);
-  const offer = pinned && row.reason === 'accepted_offer' ? replyTurnData(pinned, row.triggerIds, group).precedingOffer : undefined;
+  const turn = pinned ? replyTurnData(pinned, row.triggerIds, group) : undefined;
+  const events = await steps(orgId, runId);
+  const originalMedia = recordedMedia(events);
+  if (originalMedia) {
+    if (!turn || !pinned || !mediaEvidenceMatches(originalMedia, pinned) || !hits.every(hit => hit !== null)) return false;
+    const selected = plan.media ?? [];
+    if (selected.length < (row.replyPlan?.media?.length ?? 0) && requiresAttachment(answer)) return false;
+    if (plan.version === 3) {
+      const approvedIntent = recordedOrderedMediaIntent(events);
+      if (!approvedIntent || !await orderedMediaEvidenceMatches({ orgId, accountId: row.accountId, threadId: row.threadId },
+        approvedIntent.contextEvidence)) return false;
+      const grounding = await recheckSelectedMedia({ ...scopeFor(row), group },
+        { ...originalMedia, grounding: approvedIntent.grounding }, selected);
+      return !!grounding && groundedContextualReply(orderedGroundingQuestion(turn, grounding), answer, hits,
+        row.reason, undefined, grounding);
+    }
+    const grounding = await recheckSelectedMedia({ ...scopeFor(row), group }, originalMedia, selected);
+    const facts = mediaTurnFacts(turn);
+    return !!grounding && groundedContextualReply(facts.question || question, answer, hits, row.reason, facts.offer, grounding);
+  }
+  if (plan.media?.length) return false;
+  const offer = row.reason === 'accepted_offer' ? turn?.precedingOffer : undefined;
   return hits.every(hit => hit !== null) && groundedContextualReply(question, answer, hits, row.reason, offer);
 }
 
@@ -167,6 +190,15 @@ export async function evidenceAvailable(row: RunRow, historical: boolean, scope:
       scope = draftScope(row, snapshot);
     } else if (!row.revisionId || !(await checkAssistantEvidence(row.orgId, row.assistantId, row.revisionId))) return false;
     const events = await steps(row.orgId, row.id);
+    const ordered = recordedOrderedMediaIntent(events);
+    if (!historical && ordered && !(await orderedMediaEvidenceMatches(scopeFor(row), ordered.contextEvidence))) return false;
+    if (row.replyPlan?.media?.length) {
+      const snapshot = recordedMedia(events);
+      const policyContext = events.find(event => event.name === 'eligibility')?.detail.context as
+        { group?: boolean } | undefined;
+      if (!snapshot || !await recheckSelectedMedia({ ...scopeFor(row), group: policyContext?.group },
+        snapshot, row.replyPlan.media)) return false;
+    }
     const sources = await sourcesFor(row, historical, scope, events);
     if (!sources.every(Boolean)) return false;
     const ids = [...new Set(events.flatMap((e) => (e.detail.versions as string[]) ?? []))];

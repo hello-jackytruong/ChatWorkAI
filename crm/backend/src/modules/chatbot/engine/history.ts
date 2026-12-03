@@ -214,14 +214,33 @@ export async function listHistoryConversations(v: Viewer, p: Record<string, unkn
 export const receiptJoin = sql`LEFT JOIN messages m ON d.action_type='text' AND m.id=d.message_id AND m.conversation_id=d.thread_id AND m.sender_type='self'
   AND m.zalo_msg_id=d.remote_id AND d.status IN ('accepted','delivered','read')`;
 export const receiptStatus = sql`CASE WHEN m.seen_at IS NOT NULL THEN 'read' WHEN m.delivered_at IS NOT NULL THEN 'delivered' ELSE d.status END`;
-export const actionColumns = sql`d.position,d.action_type "actionType",d.reaction_kind "reactionKind",d.target_message_id "targetMessageId"`;
+export const actionColumns = sql`d.position,d.action_type "actionType",d.reaction_kind "reactionKind",d.target_message_id "targetMessageId",
+  d.media_payload "mediaPayload",d.media_receipt "mediaReceipt",
+  (SELECT jsonb_agg(jsonb_build_object('remoteId', receipt->>'remoteId', 'deliveredAt', item.delivered_at, 'readAt', item.seen_at))
+    FROM jsonb_array_elements(COALESCE(d.media_receipt->'items','[]'::jsonb)) receipt
+    LEFT JOIN messages item ON item.conversation_id=d.thread_id AND item.zalo_msg_id=receipt->>'remoteId'
+      AND item.sender_type='self' AND item.sent_via='automation' AND item.metadata#>>'{chatbot,deliveryId}'=d.id) "mediaMessages"`;
 export type ActionReceipt = {
   position: number;
-  actionType: 'text' | 'reaction';
+  actionType: 'text' | 'reaction' | 'image_album' | 'file';
   reactionKind: string | null;
   targetMessageId: string | null;
   status: string;
+  mediaPayload?: { name: string }[] | null;
+  mediaReceipt?: { items?: { remoteId: string }[]; missingIndexes?: number[] } | null;
+  mediaMessages?: { remoteId: string; deliveredAt: string | null; readAt: string | null }[] | null;
 };
+export function deliveryMedia({ mediaPayload, mediaReceipt, mediaMessages }: ActionReceipt, readable: boolean) {
+  if (!mediaPayload) return undefined;
+  return {
+    expected: mediaPayload.length,
+    confirmed: Math.min(mediaPayload.length, new Set(mediaReceipt?.items?.map(item => item.remoteId) ?? []).size),
+    missing: mediaReceipt?.missingIndexes?.length ?? 0,
+    delivered: mediaMessages?.filter(item => !!(item.deliveredAt || item.readAt)).length ?? 0,
+    read: mediaMessages?.filter(item => !!item.readAt).length ?? 0,
+    ...(readable && { names: mediaPayload.map(item => item.name) }),
+  };
+}
 export function deliveryOutcome(receipts: { status: string }[]) {
   if (!receipts.length) return null;
   if (receipts.some((row) => row.status === 'unknown')) return 'unknown';
@@ -267,8 +286,10 @@ async function transcript(v: Viewer, list: RunRow[]) {
           const readable =
             available &&
             (d.kind !== 'staff_reply' || (await staffReplyAvailable(v.orgId, r.id, d.text, !!d.approvedBy, d.id)));
+          const { mediaPayload: _payload, mediaReceipt: _receipt, mediaMessages: _messages, ...view } = d;
           return {
-            ...d,
+            ...view,
+            media: deliveryMedia(d, readable),
             text: readable ? d.text : null,
             reactionKind: readable ? d.reactionKind : null,
             targetMessageId: readable ? d.targetMessageId : null,
@@ -296,6 +317,11 @@ export async function runDetail(v: Viewer, id: string) {
   const available = !!policy && await evidenceAvailable(r, true, policy.scope);
   const enriched = [];
   for (const e of events) {
+    if (e.name === 'media_catalog' || e.name === 'media_intent') {
+      enriched.push({ ...e, detail: { ...(typeof e.detail.reason === 'string' && { reason: e.detail.reason }),
+        ...(available && e.name === 'media_catalog' && Array.isArray(e.detail.filtered) && { filtered: e.detail.filtered }) } });
+      continue;
+    }
     const refs = e.detail.sources as SourceRef[] | undefined;
     const detail = refs
       ? {
@@ -358,7 +384,8 @@ export async function runDetail(v: Viewer, id: string) {
     delivery.map(async d => {
       const readable = available && (d.kind !== 'staff_reply' ||
         await staffReplyAvailable(v.orgId, id, d.text, !!d.approvedBy, d.id));
-      return { ...d, text:readable ? d.text : null, reactionKind:readable ? d.reactionKind : null,
+      const { mediaPayload: _payload, mediaReceipt: _receipt, mediaMessages: _messages, ...view } = d;
+      return { ...view, media: deliveryMedia(d, readable), text:readable ? d.text : null, reactionKind:readable ? d.reactionKind : null,
         targetMessageId:readable ? d.targetMessageId : null };
     }),
   );

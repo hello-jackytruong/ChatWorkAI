@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { Bot } from 'lucide-vue-next';
+import { Bot, ExternalLink, Search, Sparkles, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -20,6 +20,7 @@ import { useOptionalRouter } from '@/composables/use-optional-router';
 import AssistantAccessPicker, { type AssistantResourceOptions } from '@/components/chatbot/AssistantAccessPicker.vue';
 import { defaultReplyBehavior, displayPrompt, editPrompt, replyActionLabels } from '@/composables/chatbot-reply-behavior';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
+import MediaPublications from '@/components/chatbot/MediaPublications.vue';
 
 const props = defineProps<{ id?: string; assistantId?: string }>();
 const { route, push, replace, pickQuery } = useOptionalRouter();
@@ -34,6 +35,8 @@ const selected = ref<Assistant | null>(null),
   loaded = ref(false),
   listQuery = ref(''),
   statusFilter = ref<'all' | 'published' | 'draft' | 'archived'>('all'),
+  providerFilter = ref('all'),
+  permissionFilter = ref<'all' | Permission>('all'),
   skillFilter = ref('');
 const blank = () => ({
   name: '',
@@ -55,6 +58,11 @@ const aliasBot = ref('');
 const aliasError = ref('');
 const promptInput = ref<HTMLTextAreaElement>();
 type PromptTemplate = { id: string; name: string; description: string; instructions: string };
+const mediaInstructions = [
+  '- Nếu khách trả lời bằng tên khóa hoặc cơ sở, tiếp tục yêu cầu đang chờ. Nếu vẫn còn nhiều khả năng, hỏi đúng chi tiết còn thiếu.',
+  '- Khi gửi ảnh, album hoặc tệp đã được xuất bản trong Quản lý tư liệu, thêm lời dẫn ngắn để khách biết đang xem gì. Nếu khách nói chỉ cần tệp, có thể gửi riêng tệp. Khi khách hỏi thêm về tư liệu cũ, trả lời bằng chữ nếu đủ căn cứ. Gửi lại khi khách đề nghị xem lại.',
+  '- Chỉ xác nhận đã gửi sau bước gửi tư liệu tương ứng. Tra giá và lịch trong Tài liệu còn hiệu lực.',
+].join('\n');
 const promptTemplates = ref<PromptTemplate[]>([]);
 const templateId = ref('');
 const templateError = ref('');
@@ -86,7 +94,9 @@ async function loadPromptTemplates(event: Event) {
   templateError.value = '';
   try {
     const { data } = await api.get<{ items: PromptTemplate[] }>(chatbot + '/assistant-prompt-templates');
-    promptTemplates.value = data.items;
+    promptTemplates.value = data.items.map(template => template.id === 'contextual-customer-support'
+      ? { ...template, instructions: template.instructions.trimEnd() + '\n' + mediaInstructions }
+      : template);
     templateId.value = promptTemplates.value[0]?.id ?? '';
   } catch (error) {
     templateError.value = errorText(error);
@@ -223,14 +233,54 @@ function removePin(id: string) {
 const normalized = (value: string) =>
   value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
 
-const filteredAssistants = computed(() => {
+const assistantStatusOf = (a: Assistant) =>
+  a.archived ? 'archived' : a.publishedRevisionId ? 'published' : 'draft';
+
+const providerOptions = computed(() =>
+  [...new Set(assistants.value.map((a) => a.provider).filter(Boolean))],
+);
+
+const assistantFacetBase = computed(() => {
   const q = normalized(listQuery.value.trim());
   return assistants.value.filter((a) => {
-    if (statusFilter.value === 'published' && (!a.publishedRevisionId || a.archived)) return false;
-    if (statusFilter.value === 'draft' && (!!a.publishedRevisionId || a.archived)) return false;
-    if (statusFilter.value === 'archived' && !a.archived) return false;
+    if (providerFilter.value !== 'all' && a.provider !== providerFilter.value) return false;
+    if (permissionFilter.value !== 'all' && (a.permission ?? 'read_docs') !== permissionFilter.value) return false;
     if (!q) return true;
-    return normalized([a.name, a.role, a.model].filter(Boolean).join(' ')).includes(q);
+    return normalized([a.name, a.role, a.model, a.provider].filter(Boolean).join(' ')).includes(q);
+  });
+});
+
+const statusCounts = computed(() => {
+  const base = assistantFacetBase.value;
+  return {
+    all: base.length,
+    published: base.filter((a) => assistantStatusOf(a) === 'published').length,
+    draft: base.filter((a) => assistantStatusOf(a) === 'draft').length,
+    archived: base.filter((a) => assistantStatusOf(a) === 'archived').length,
+  };
+});
+
+const hasAssistantFilter = computed(
+  () =>
+    Boolean(
+      listQuery.value.trim() ||
+        statusFilter.value !== 'all' ||
+        providerFilter.value !== 'all' ||
+        permissionFilter.value !== 'all',
+    ),
+);
+
+function resetAssistantFilters() {
+  listQuery.value = '';
+  statusFilter.value = 'all';
+  providerFilter.value = 'all';
+  permissionFilter.value = 'all';
+}
+
+const filteredAssistants = computed(() => {
+  return assistantFacetBase.value.filter((a) => {
+    if (statusFilter.value === 'all') return true;
+    return assistantStatusOf(a) === statusFilter.value;
   });
 });
 
@@ -378,30 +428,68 @@ function archive() {
     </header>
 
     <div class="cb-toolbar-filters">
-      <input
-        v-model="listQuery"
-        class="cb-toolbar-search"
-        type="search"
-        aria-label="Tìm trợ lý"
-        placeholder="Tìm theo tên, vai trò hoặc mô hình..."
-      />
+      <div class="cb-search-field">
+        <Search :size="15" aria-hidden="true" />
+        <input
+          v-model="listQuery"
+          type="search"
+          aria-label="Tìm trợ lý"
+          placeholder="Tìm theo tên, vai trò hoặc mô hình..."
+        />
+        <button
+          v-if="listQuery"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa từ khóa tìm trợ lý"
+          @click="listQuery = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="cb-filter-group">
+        <select
+          v-if="providerOptions.length > 1"
+          v-model="providerFilter"
+          class="cb-filter-select"
+          aria-label="Lọc nhà cung cấp"
+        >
+          <option value="all">Mọi nhà cung cấp</option>
+          <option v-for="p in providerOptions" :key="p" :value="p">{{ p }}</option>
+        </select>
+        <select
+          v-model="permissionFilter"
+          class="cb-filter-select"
+          aria-label="Lọc mức quyền trợ lý"
+        >
+          <option value="all">Mọi mức quyền</option>
+          <option v-for="(label, key) in permissions" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </div>
       <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái trợ lý">
         <button
-          v-for="[key, label] in [
-            ['all', 'Tất cả'],
-            ['published', 'Đã xuất bản'],
-            ['draft', 'Bản nháp'],
-            ['archived', 'Đã lưu trữ'],
-          ]"
+          v-for="[key, label, count] in [
+            ['all', 'Tất cả', statusCounts.all],
+            ['published', 'Đã xuất bản', statusCounts.published],
+            ['draft', 'Bản nháp', statusCounts.draft],
+            ['archived', 'Đã lưu trữ', statusCounts.archived],
+          ] as const"
           :key="key"
           type="button"
           class="cb-filter-pill"
           :class="{ 'is-active': statusFilter === key }"
-          @click="statusFilter = key as typeof statusFilter"
+          @click="statusFilter = key"
         >
-          {{ label }}
+          {{ label }}<span class="cb-pill-count">{{ count }}</span>
         </button>
       </div>
+      <button
+        v-if="hasAssistantFilter"
+        type="button"
+        class="cb-btn-ghost cb-btn-sm cb-filter-reset"
+        @click="resetAssistantFilters"
+      >
+        Xóa lọc
+      </button>
     </div>
 
     <OperationStatus :busy :error :notice />
@@ -488,9 +576,10 @@ function archive() {
             Chỉ dẫn
             <textarea ref="promptInput" @beforeinput="rememberSelection" v-model="prompt" name="prompt" rows="6" required />
           </label>
-          <details @toggle="loadPromptTemplates" data-test="prompt-templates">
-            <summary>Mẫu chỉ dẫn</summary>
-            <p v-if="templateLoading" role="status">Đang tải mẫu…</p>
+          <p class="cb-muted">Dùng Chỉ dẫn để đặt giọng và cách xử lý hội thoại. Chọn Tài liệu cho dữ kiện, và mở Quản lý tư liệu để liên kết ảnh, album hoặc tệp gửi khách.</p>
+          <details class="cb-subpanel cb-disclosure" @toggle="loadPromptTemplates" data-test="prompt-templates">
+            <summary><Sparkles :size="14" aria-hidden="true" /> Mẫu chỉ dẫn tham khảo</summary>
+            <p v-if="templateLoading" role="status" class="cb-muted">Đang tải mẫu…</p>
             <p v-if="templateError" class="cb-error" role="alert">{{ templateError }}</p>
             <p v-else-if="!templateLoading && !selectedTemplate" class="cb-muted">Chưa có mẫu chỉ dẫn.</p>
             <template v-if="selectedTemplate">
@@ -501,11 +590,13 @@ function archive() {
                 </select>
               </label>
               <p class="cb-muted">{{ selectedTemplate.description }}</p>
-              <pre class="prompt-template-preview">{{ displayPrompt(selectedTemplate.instructions, aliases) }}</pre>
-              <button type="button" @click="insertPromptTemplate" data-test="insert-prompt-template">Thêm mẫu vào cuối chỉ dẫn</button>
+              <pre class="prompt-template-preview cb-prompt-preview-box">{{ displayPrompt(selectedTemplate.instructions, aliases) }}</pre>
+              <div class="cb-actions">
+                <button type="button" class="cb-btn-sm" @click="insertPromptTemplate" data-test="insert-prompt-template">Thêm mẫu vào cuối chỉ dẫn</button>
+              </div>
             </template>
           </details>
-          <fieldset class="cb-fields">
+          <fieldset class="cb-subpanel cb-fields">
             <legend>Chèn ký hiệu</legend>
             <label>Bộ ký hiệu đang dùng
               <select name="aliasBot" v-model="aliasBot">
@@ -513,10 +604,10 @@ function archive() {
                 <option v-for="bot in eligibleBots" :key="bot.id" :value="bot.id">{{ bot.name }}{{ bot.config.replyBehavior ? '' : ' · Chế độ cũ' }}</option>
               </select>
             </label>
-            <small v-if="previewBot && !previewBot.config.replyBehavior">Bot này dùng chế độ cũ. Xem các câu được áp dụng trong “Xem trước chỉ dẫn”.</small>
+            <small v-if="previewBot && !previewBot.config.replyBehavior" class="cb-muted">Bot này dùng chế độ cũ. Xem các câu được áp dụng trong “Xem trước chỉ dẫn”.</small>
             <small class="cb-error" v-if="aliasError">Không tải được bộ ký hiệu theo bot. {{ aliasError }}</small>
             <div class="cb-actions">
-              <button v-for="(label,key) in replyActionLabels" :key="key" type="button"
+              <button v-for="(label,key) in replyActionLabels" :key="key" type="button" class="cb-btn-sm"
                 :data-test="'insert-' + key" @mousedown.prevent @click="insertAlias(key)">{{ aliases[key] }} · {{ label }}</button>
             </div>
           </fieldset>
@@ -671,10 +762,11 @@ function archive() {
             ]"
             :key="tab"
             class="cb-btn"
-            style="justify-content: flex-start"
+            style="justify-content: space-between"
             :to="{ path: '/assistants/' + tab, query: { assistantId: selected.id } }"
           >
-            {{ label }}
+            <span>{{ label }}</span>
+            <ExternalLink :size="14" aria-hidden="true" />
           </RouterLink>
         </section>
 
@@ -701,15 +793,7 @@ function archive() {
         </section>
       </aside>
     </div>
+
+    <MediaPublications v-if="selected?.publishedRevisionId" :key="selected.id" :assistant-id="selected.id" />
   </div>
 </template>
-
-<style scoped>
-.prompt-template-preview {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
-  max-height: 16rem;
-  overflow: auto;
-}
-</style>

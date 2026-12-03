@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { Zap } from 'lucide-vue-next';
+import { Search, X, Zap } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import { catalogItems as items, chatbot, pathId, useOperation, type Skill } from '@/api/chatbot';
 import { useOptionalRouter } from '@/composables/use-optional-router';
@@ -12,14 +12,36 @@ const skillQuery = () => pickQuery(['returnRunId']);
 
 const rows = ref<Skill[]>([]),
   query = ref(''),
+  statusFilter = ref<'all' | 'enabled' | 'disabled'>('all'),
   selected = ref<Skill | null>(null),
   creating = ref(false),
   loaded = ref(false);
 const blank = () => ({ name: '', description: '', instructions: '', enabled: true });
 const form = ref(blank());
+const normalizeText = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+const skillSearchBase = computed(() => {
+  const q = normalizeText(query.value.trim());
+  if (!q) return rows.value;
+  return rows.value.filter((s) =>
+    normalizeText([s.name, s.description, s.instructions].filter(Boolean).join(' ')).includes(q),
+  );
+});
+const skillCounts = computed(() => ({
+  all: skillSearchBase.value.length,
+  enabled: skillSearchBase.value.filter((s) => s.enabled).length,
+  disabled: skillSearchBase.value.filter((s) => !s.enabled).length,
+}));
 const filtered = computed(() =>
-  rows.value.filter((s) => s.name.toLocaleLowerCase('vi').includes(query.value.toLocaleLowerCase('vi'))),
+  skillSearchBase.value.filter((s) =>
+    statusFilter.value === 'all' ? true : statusFilter.value === 'enabled' ? s.enabled : !s.enabled,
+  ),
 );
+const hasSkillFilter = computed(() => Boolean(query.value.trim() || statusFilter.value !== 'all'));
+function resetSkillFilters() {
+  query.value = '';
+  statusFilter.value = 'all';
+}
 const { run, busy, error, notice } = useOperation();
 
 const routeTargetId = computed(() => {
@@ -107,13 +129,48 @@ function save() {
     </header>
 
     <div class="cb-toolbar-filters">
-      <input
-        v-model="query"
-        class="cb-toolbar-search"
-        type="search"
-        aria-label="Lọc kỹ năng"
-        placeholder="Tìm theo tên kỹ năng..."
-      />
+      <div class="cb-search-field">
+        <Search :size="15" aria-hidden="true" />
+        <input
+          v-model="query"
+          type="search"
+          aria-label="Lọc kỹ năng"
+          placeholder="Tìm theo tên hoặc nội dung kỹ năng..."
+        />
+        <button
+          v-if="query"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa từ khóa tìm kỹ năng"
+          @click="query = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái kỹ năng">
+        <button
+          v-for="[key, label, count] in [
+            ['all', 'Tất cả', skillCounts.all],
+            ['enabled', 'Đang bật', skillCounts.enabled],
+            ['disabled', 'Đã tắt', skillCounts.disabled],
+          ] as const"
+          :key="key"
+          type="button"
+          class="cb-filter-pill"
+          :class="{ 'is-active': statusFilter === key }"
+          @click="statusFilter = key"
+        >
+          {{ label }}<span class="cb-pill-count">{{ count }}</span>
+        </button>
+      </div>
+      <button
+        v-if="hasSkillFilter"
+        type="button"
+        class="cb-btn-ghost cb-btn-sm cb-filter-reset"
+        @click="resetSkillFilters"
+      >
+        Xóa lọc
+      </button>
     </div>
 
     <OperationStatus :error :busy :notice />

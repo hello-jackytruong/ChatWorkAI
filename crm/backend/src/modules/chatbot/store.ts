@@ -130,7 +130,8 @@ export async function humanAction(
     const [open] = await db.$queryRaw<
       { id: string }[]
     >`SELECT id FROM chatbot_deliveries WHERE org_id=${thread.orgId}
-      AND chat_thread_id=${thread.id} AND status IN ('dispatching','unknown') LIMIT 1`;
+      AND chat_thread_id=${thread.id}
+      AND (status='unknown' OR (status='dispatching' AND (action_type IN ('text','reaction') OR call_started_at IS NOT NULL))) LIMIT 1`;
     if (open) throw new BotError('Một lượt gửi đang chờ đối soát.', 409);
   }
   await invalidate(db, thread.orgId, thread.id);

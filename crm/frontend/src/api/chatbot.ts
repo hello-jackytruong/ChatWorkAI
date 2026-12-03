@@ -106,14 +106,45 @@ export interface ReplyBehavior {
   maxMessages: number;
   aliases: Record<ReplyAction, string>;
 }
-export interface ReplyPlan {
-  version: 1;
+type PlanProjection = {
   messages: string[];
   reaction: { kind: 'heart' | 'like'; targetMessageId: string } | null;
+  media?: ReplyMedia[];
+};
+export interface LegacyReplyPlan extends PlanProjection {
+  version: 1 | 2;
+}
+export type OrderedReplyAction = { ref: string } & (
+  | { type: 'text'; text: string; relatedMedia?: string[]; afterDelivery?: boolean }
+  | { type: 'image' | 'album' | 'file'; items: ReplyMedia[] }
+  | { type: 'reaction'; kind: 'heart' | 'like'; targetMessageId: string }
+);
+export interface OrderedReplyPlan extends PlanProjection {
+  version: 3;
+  actions: OrderedReplyAction[];
+  attachmentOnly?: true;
+}
+export type ReplyPlan = LegacyReplyPlan | OrderedReplyPlan;
+export type DraftReplyApproval = LegacyReplyPlan | {
+  version: 3;
+  actions: { ref: string; text?: string }[];
+};
+export interface ReplyMedia {
+  id: string;
+  assetId: string;
+  version: string;
+  kind: 'image' | 'file';
+  name: string;
+  group?: string;
+  requiredTogether?: boolean;
+  previewPath?: string;
 }
 export interface ReplyTarget { id: string; text: string | null }
 export interface Policy {
   replyBehavior?: ReplyBehavior;
+  actionPlanning?: 'legacy' | 'ordered';
+  mediaSuggestions?: boolean;
+  mediaAutoPurposes?: string[];
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
   documentIds?: string[] | null;
@@ -231,7 +262,8 @@ export interface Run {
   deliveries?: {
     kind?: string;
     position?: number;
-    actionType?: 'text' | 'reaction';
+    actionType?: 'text' | 'reaction' | 'image_album' | 'file';
+    media?: { expected: number; confirmed: number; missing: number; delivered: number; read: number; names?: string[] };
     reactionKind?: 'like' | 'heart' | null;
     targetMessageId?: string | null;
     targetText?: string | null;

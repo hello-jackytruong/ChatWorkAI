@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { BookOpen } from 'lucide-vue-next';
+import { BookOpen, Search, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import { chatbot, catalogItems as items, pathId, useOperation, stateNames, type Lesson } from '@/api/chatbot';
 import { takeChatbotText } from '@/composables/chatbot-draft-transfer';
@@ -26,6 +26,7 @@ const selected = ref<Lesson | null>(null),
   loaded = ref(false),
   query = ref(''),
   stateFilter = ref<'all' | 'published' | 'draft' | 'revoked'>('all'),
+  kindFilter = ref<'all' | Lesson['kind']>('all'),
   rows = ref<Lesson[]>([]);
 const kinds = { fact: 'Kiến thức nghiệp vụ', method: 'Phương pháp', policy: 'Quy tắc nói / im' };
 const blank = () => ({
@@ -42,13 +43,36 @@ const reviewed = ref(false),
 const form = ref(blank()),
   { busy, error, notice, run } = useOperation();
 
-const filteredRows = computed(() => {
-  const q = query.value.trim().toLocaleLowerCase('vi');
+const normalizeText = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+
+const lessonFacetBase = computed(() => {
+  const q = normalizeText(query.value.trim());
   return rows.value.filter((l) => {
-    if (stateFilter.value !== 'all' && l.state !== stateFilter.value) return false;
-    return !q || l.text.toLocaleLowerCase('vi').includes(q);
+    if (kindFilter.value !== 'all' && l.kind !== kindFilter.value) return false;
+    return !q || normalizeText(l.text).includes(q);
   });
 });
+
+const lessonCounts = computed(() => ({
+  all: lessonFacetBase.value.length,
+  published: lessonFacetBase.value.filter((l) => l.state === 'published').length,
+  draft: lessonFacetBase.value.filter((l) => l.state === 'draft').length,
+  revoked: lessonFacetBase.value.filter((l) => l.state === 'revoked').length,
+}));
+
+const filteredRows = computed(() =>
+  lessonFacetBase.value.filter((l) => (stateFilter.value === 'all' ? true : l.state === stateFilter.value)),
+);
+
+const hasLessonFilter = computed(() =>
+  Boolean(query.value.trim() || stateFilter.value !== 'all' || kindFilter.value !== 'all'),
+);
+function resetLessonFilters() {
+  query.value = '';
+  stateFilter.value = 'all';
+  kindFilter.value = 'all';
+}
 
 const routeTargetId = computed(() => {
   const param = route?.params.id;
@@ -191,30 +215,55 @@ function lifecycle(op: 'publish' | 'revoke') {
     </header>
 
     <div class="cb-toolbar-filters">
-      <input
-        v-model="query"
-        class="cb-toolbar-search"
-        type="search"
-        aria-label="Tìm bài học"
-        placeholder="Tìm trong nội dung bài học..."
-      />
+      <div class="cb-search-field">
+        <Search :size="15" aria-hidden="true" />
+        <input
+          v-model="query"
+          type="search"
+          aria-label="Tìm bài học"
+          placeholder="Tìm trong nội dung bài học..."
+        />
+        <button
+          v-if="query"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa từ khóa tìm bài học"
+          @click="query = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="cb-filter-group">
+        <select v-model="kindFilter" class="cb-filter-select" aria-label="Lọc loại bài học">
+          <option value="all">Mọi loại bài học</option>
+          <option v-for="(label, key) in kinds" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </div>
       <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái bài học">
         <button
-          v-for="[key, label] in [
-            ['all', 'Tất cả'],
-            ['published', 'Đã duyệt'],
-            ['draft', 'Bản nháp'],
-            ['revoked', 'Đã thu hồi'],
-          ]"
+          v-for="[key, label, count] in [
+            ['all', 'Tất cả', lessonCounts.all],
+            ['published', 'Đã duyệt', lessonCounts.published],
+            ['draft', 'Bản nháp', lessonCounts.draft],
+            ['revoked', 'Đã thu hồi', lessonCounts.revoked],
+          ] as const"
           :key="key"
           type="button"
           class="cb-filter-pill"
           :class="{ 'is-active': stateFilter === key }"
-          @click="stateFilter = key as typeof stateFilter"
+          @click="stateFilter = key"
         >
-          {{ label }}
+          {{ label }}<span class="cb-pill-count">{{ count }}</span>
         </button>
       </div>
+      <button
+        v-if="hasLessonFilter"
+        type="button"
+        class="cb-btn-ghost cb-btn-sm cb-filter-reset"
+        @click="resetLessonFilters"
+      >
+        Xóa lọc
+      </button>
     </div>
 
     <OperationStatus :busy :error :notice />

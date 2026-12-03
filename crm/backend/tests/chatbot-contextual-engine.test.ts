@@ -13,7 +13,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
   let db: Awaited<ReturnType<typeof createChatbotDb>>;
   let run: typeof import('../src/modules/chatbot/engine/run.js').runAssistant;
   let prisma: typeof import('../src/shared/database/prisma-client.js').prisma;
-  const wire: { path: string; messages: { role: string; content: string }[] }[] = [];
+  const wire: { path: string; messages: { role: string; content: string }[]; tools: unknown[] }[] = [];
   let answer: unknown;
   let whileAnswering: (() => Promise<unknown>) | undefined;
   const server = createServer(async (req, res) => {
@@ -21,8 +21,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     for await (const part of req) raw += part;
     const body = JSON.parse(raw);
     await whileAnswering?.();
-    wire.push({ path: req.url!, messages: body.messages ?? body.input });
-    const content = JSON.stringify(answer);
+    wire.push({ path: req.url!, messages: body.messages ?? body.input, tools: body.tools ?? [] });
+    const content = JSON.stringify(typeof answer === 'function' ? answer(body.messages ?? body.input) : answer);
     const response = req.url?.endsWith('/responses')
       ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }
       : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] };
@@ -138,6 +138,67 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     },
   );
 
+  it.each(['chat', 'responses'])('uses the same ordered contract with %s', async revisionId => {
+    answer = { decision: 'reply', reason: 'answered', actions: [
+      { ref: 'reply', type: 'text', text: 'Dạ, em đang nghe ạ.' },
+      { ref: 'ack', type: 'reaction', kind: 'heart', target: 'm2' },
+    ] };
+    const ordered = { ...input, revisionId, botConfig: { ...cfg, actionPlanning: 'ordered' as const } };
+    const before = wire.length;
+    expect(await run(ordered)).toMatchObject({ decision: 'reply', replyPlan: {
+      version: 3, actions: [{ ref: 'reply', type: 'text' }, { ref: 'ack', type: 'reaction', targetMessageId: 'b' }],
+    } });
+    expect(wire.length - before).toBe(1);
+    expect(wire.at(-1)?.messages[0].content).toContain('actions là danh sách theo thứ tự gửi');
+    answer = '{invalid';
+    expect(await run(ordered)).toMatchObject({ decision: 'needs_staff', reason: 'invalid_reply_plan' });
+  });
+
+  it('repairs one invalid scope reference without executing tools or weakening validation', async () => {
+    const simulation = { ...input, kind: 'simulation' as const, threadId: undefined, triggerIds: [],
+      text: 'Cho em xin tài liệu.', botConfig: { ...cfg, actionPlanning: 'ordered' as const } };
+    const response = {
+      decision: 'reply', reason: 'clarify_media',
+      actions: [{ ref: 'question', type: 'text', text: 'Anh/chị muốn tài liệu về khóa nào ạ?' }],
+      mediaIntent: { kind: 'open', sourceRef: 'm1', purpose: 'file', missing: ['subjects'], questionRef: 'question' },
+    };
+    const invalid = { ...response, mediaIntent: { ...response.mediaIntent, scopeRef: 'm1' } };
+    const before = wire.length;
+    answer = (messages: { content: string }[]) =>
+      messages.at(-1)?.content.includes('media_intent_scope_ref') ? response : invalid;
+    expect(await run(simulation)).toMatchObject({ decision: 'reply', replyPlan: { version: 3, actions: response.actions } });
+    expect(wire.length - before).toBe(2);
+    expect(wire.at(-1)?.messages.at(-1)?.content).toContain('media_intent_scope_ref');
+    expect(wire.at(-1)?.tools).toEqual([]);
+
+    answer = invalid;
+    const repeated = wire.length;
+    expect(await run(simulation)).toMatchObject({ decision: 'needs_staff', reason: 'media_unavailable' });
+    expect(wire.length - repeated).toBe(2);
+  });
+
+  it('revokes a queued ordered response if its older intent evidence changes', async () => {
+    const { getRun } = await import('../src/modules/chatbot/engine/store.js');
+    const { evidenceAvailable } = await import('../src/modules/chatbot/engine/context.js');
+    const { messageDigest } = await import('../src/modules/chatbot/engine/inputs.js');
+    const text = 'Cho em xin tài liệu đã nói trước đó.';
+    answer = { decision: 'reply', reason: 'answered', actions: [{ ref: 'text', type: 'text', text: 'Dạ, em nghe ạ.' }] };
+    const runResult = await run({ ...input, botConfig: { ...cfg, actionPlanning: 'ordered' } });
+    const row = await getRun('org', runResult.id);
+    const id = 'older-unpinned-request';
+    await db.pool.query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,sent_at)
+      VALUES($1,'thread','contact','uid-B',$2,now()-interval '14 days')`, [id, text]);
+    expect(row.pins).not.toContainEqual(expect.objectContaining({ id }));
+    await db.pool.query(`INSERT INTO chatbot_steps(org_id,run_id,kind,name,status,detail)
+      VALUES('org',$1,'policy','media_intent','ok',$2)`, [row.id, {
+      grounding: { scope: { subjects: [], campuses: [], terms: [], variants: [] }, entries: [] },
+      contextEvidence: [{ id, hash: messageDigest(text) }],
+    }]);
+    expect(await evidenceAvailable(row, false)).toBe(true);
+    await db.pool.query('UPDATE messages SET is_deleted=true WHERE id=$1', [id]);
+    expect(await evidenceAvailable(row, false)).toBe(false);
+  });
+
   it('keeps the preceding promise even at the 40-input limit and blocks an unsupported later price', async () => {
     const ids = Array.from({ length: 40 }, (_, i) => 'new-' + i);
     await db.pool.query(
@@ -174,8 +235,9 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     const simulation = { ...input, kind: 'simulation' as const, threadId: undefined, triggerIds: [] };
     expect(await run({ ...simulation, text: 'Cảm ơn nhưng mình đủ thông tin rồi' })).toMatchObject({
       decision: 'reply',
-      replyPlan: { messages: [], reaction: { kind: 'like', targetMessageId: 'simulation:m1' } },
+      replyPlan: { version: 1, messages: [], reaction: { kind: 'like', targetMessageId: 'simulation:m1' } },
     });
+    expect(JSON.parse(wire.at(-1)!.messages[1].content)).not.toHaveProperty('mediaContext');
     answer = { decision: 'reply', reason: 'open_request', messages: [], reaction: { kind: 'like', target: 'm1' } };
     for (const text of ['Cảm ơn, em hỏi thêm hồ sơ gồm gì?', 'Ok nhưng chưa nhận lịch'])
       expect(await run({ ...input, kind: 'simulation', threadId: undefined, triggerIds: [], text })).toMatchObject(
@@ -319,6 +381,79 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     expect(data.history[0].content).toBe('Em gửi lịch HSK3 nhé?');
     expect(data.triggers[0].content).toBe('Ok');
     expect(data.evidence[0].chunkId).toBe('schedule-c1');
+  });
+
+  it.each(['chat', 'responses'])('selects an attachment-only schedule and replays its pinned source via %s', async revisionId => {
+    const { getRun } = await import('../src/modules/chatbot/engine/store.js');
+    const { approvedReplyGrounded } = await import('../src/modules/chatbot/engine/context.js');
+    const threadId = 'media-' + revisionId, messageId = 'request-' + revisionId;
+    const assetId = 'asset-' + revisionId, blobId = 'blob-' + revisionId, publication = 'pub-' + revisionId;
+    const version = 'version-' + revisionId, ref = publication + ':' + assetId;
+    const hash = (revisionId === 'chat' ? 'a' : 'b').repeat(64);
+    await db.pool.query("INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id) VALUES($1,'org','nick',$1)",
+      [threadId]);
+    await db.pool.query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,sent_at)
+        VALUES($1,$2,'contact','guest','Cho em xin lịch học HSK3 An Lạc kỳ 2',now())`, [messageId, threadId]);
+    await db.pool.query(`INSERT INTO media_assets(id,org_id,kind,name,visibility,source,updated_at)
+      VALUES($1,'org','file','schedule.pdf','public','upload',now())`, [assetId]);
+    await db.pool.query(`INSERT INTO media_blobs(id,org_id,asset_id,content_hash,minio_key,public_url,mime_type,size_bytes)
+      VALUES($1,'org',$2,$3,$4,'https://invalid.test/object','application/pdf',120)`, [blobId, assetId, hash, 'org/shared/2026/12/' + blobId + '.pdf']);
+    await db.pool.query(`INSERT INTO chatbot_media_publications(revision_id,org_id,id,assistant_id,account_id,revision,state,purpose,subject,terms,metadata,effective_from,published_by)
+      VALUES($1,'org',$2,'assistant','nick',1,'published','schedule','HSK3','{lich,hsk3,an,lac,ky,2}',$3,now(),'manager')`,
+      [version, publication, { name: 'Lịch nhập học An Lạc', description: 'Lịch cho lớp HSK3',
+        situation: 'Khi hỏi lịch', audience: 'direct', aliases: [], campus: 'An Lạc', term: 'Kỳ 2', variant: null,
+        source: 'Lịch đào tạo', sourceVersion: '2026.2' }]);
+    await db.pool.query(`INSERT INTO chatbot_media_publication_items(org_id,revision_id,asset_id,blob_id,position,required,snapshot)
+      VALUES('org',$1,$2,$3,0,false,$4)`, [version, assetId, blobId, {
+      ownerUserId: null, ownerFolder: 'shared', sourceAccountId: null, source: 'upload', variantType: 'original',
+      originalHash: hash, contentHash: hash, mimeType: 'application/pdf', sizeBytes: 120,
+      kind: 'file', filename: 'schedule.pdf', description: 'Lịch khóa HSK3',
+    }]);
+    const turn = { ...input, revisionId, threadId, triggerIds: [messageId],
+      policyContext: { ...input.policyContext!, group: false } };
+    vi.stubEnv('CHATBOT_MEDIA_ENABLED', 'true');
+    try {
+      answer = { decision: 'reply', reason: 'provided_schedule', messages: [], reaction: null, media: [{ id: ref }] };
+      const first = await run(turn);
+      expect(first).toMatchObject({ decision: 'reply', text: '', replyPlan: {
+        version: 2, messages: [], reaction: null, media: [{ id: publication, assetId, version }],
+      } });
+      expect(JSON.parse(wire.at(-1)!.messages[1].content).mediaContext.candidates)
+        .toContainEqual(expect.objectContaining({ id: ref, campus: 'An Lạc', term: 'Kỳ 2' }));
+      if (revisionId === 'chat') await expect(approvedReplyGrounded('org', first.id, first.replyPlan, false)).resolves.toBe(true);
+      const original = await getRun('org', first.id);
+      const replay = { ...turn, kind: 'replay' as const, originId: first.id, historical: true, pins: original.pins };
+      expect(await run(replay)).toMatchObject({ decision: 'reply', replyPlan: first.replyPlan });
+      const wrongVersion = version + '-other', wrongPublication = publication + '-other';
+      await db.pool.query(`INSERT INTO chatbot_media_publications(revision_id,org_id,id,assistant_id,account_id,revision,state,purpose,subject,terms,metadata,effective_from,published_by)
+        SELECT $1,org_id,$2,assistant_id,account_id,revision,state,purpose,subject,terms,
+          jsonb_set(metadata,'{campus}','"Đà Nẵng"'),effective_from,published_by
+        FROM chatbot_media_publications WHERE revision_id=$3`, [wrongVersion, wrongPublication, version]);
+      await db.pool.query(`INSERT INTO chatbot_media_publication_items(org_id,revision_id,asset_id,blob_id,position,required,snapshot)
+        SELECT org_id,$1,asset_id,blob_id,position,required,snapshot FROM chatbot_media_publication_items WHERE revision_id=$2`,
+      [wrongVersion, version]);
+      answer = { ...answer as Record<string, unknown>, messages: ['Em gửi ảnh và tệp đính kèm.'],
+        media: [{ id: ref }, { id: wrongPublication + ':' + assetId }] };
+      expect(await run(turn)).toMatchObject({ decision: 'needs_staff', reason: 'media_unavailable' });
+      answer = { ...answer as Record<string, unknown>, messages: ['Bạn muốn xác nhận kỳ nào ạ?'] };
+      vi.stubEnv('CHATBOT_MEDIA_AUTO_ENABLED', 'true');
+      expect(await run({ ...turn, mode: 'auto' })).toMatchObject({ decision: 'reply', replyPlan: { version: 1 } });
+      expect(JSON.parse(wire.at(-1)!.messages[1].content).mediaContext.candidates).toEqual([]);
+      const allowed = { ...turn, mode: 'auto' as const, botConfig: { ...cfg, mediaAutoPurposes: ['schedule'] } };
+      answer = { ...answer as Record<string, unknown>, messages: [], media: [{ id: ref }] };
+      expect(await run(allowed)).toMatchObject({ decision: 'reply', replyPlan: { version: 2 } });
+      answer = { decision: 'reply', reason: 'answered', messages: ['Bạn muốn xác nhận kỳ nào ạ?'], reaction: null };
+      expect(await run({ ...allowed, botConfig: { ...allowed.botConfig, mediaSuggestions: false } }))
+        .toMatchObject({ decision: 'needs_staff', reason: 'missing_evidence', replyPlan: { version: 1 } });
+      expect(JSON.parse(wire.at(-1)!.messages[1].content)).not.toHaveProperty('mediaContext');
+      vi.stubEnv('CHATBOT_MEDIA_AUTO_ENABLED', 'false');
+      await db.pool.query("UPDATE chatbot_media_publications SET state='revoked',retired_at=now() WHERE revision_id=$1", [version]);
+      if (revisionId === 'chat') await expect(approvedReplyGrounded('org', first.id, first.replyPlan, false)).resolves.toBe(false);
+      expect(await run(replay)).toMatchObject({ decision: 'needs_staff', reason: 'replay_snapshot_unavailable' });
+    } finally {
+      vi.stubEnv('CHATBOT_MEDIA_ENABLED', 'false');
+      vi.stubEnv('CHATBOT_MEDIA_AUTO_ENABLED', 'false');
+    }
   });
 
   it('replays original bot aliases and pinned speakers after a revision change while current replay uses the new catalog', async () => {

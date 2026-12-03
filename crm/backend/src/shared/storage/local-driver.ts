@@ -55,10 +55,13 @@ export const localDriver: StorageDriver = {
     return { key, url, size: buffer.length, mimeType, contentHash, deduped: false };
   },
 
-  async getObjectStream(key: string): Promise<NodeJS.ReadableStream | null> {
+  async getObjectStream(key: string, options?: { throwOnFailure?: boolean }): Promise<NodeJS.ReadableStream | null> {
     const abs = pathForKey(key);
     if (!abs) return null;
-    const ok = await stat(abs).then((s) => s.isFile()).catch(() => false);
+    const ok = await stat(abs).then((s) => s.isFile()).catch((error: NodeJS.ErrnoException) => {
+      if (options?.throwOnFailure && error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      return false;
+    });
     if (!ok) return null;
     return createReadStream(abs);
   },

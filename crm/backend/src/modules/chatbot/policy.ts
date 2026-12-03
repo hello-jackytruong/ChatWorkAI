@@ -1,10 +1,13 @@
-import { parseReplyBehavior, type ReplyBehavior } from './reply-behavior.js';
+import { defaultReplyBehavior, parseReplyBehavior, type ReplyBehavior } from './reply-behavior.js';
 export type Mode = 'human' | 'draft' | 'auto';
 export type Permission = 'suggest' | 'read_docs' | 'write' | 'full';
 export type ChatRef = { accountId: string; chatId: string; name?: string };
 type Exception = ChatRef & { permission?: Permission; waitSeconds: number | null };
 export type BotConfig = {
   replyBehavior?: ReplyBehavior;
+  actionPlanning?: 'ordered' | 'legacy';
+  mediaSuggestions?: boolean;
+  mediaAutoPurposes?: string[];
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
   documentIds?: string[] | null;
@@ -122,7 +125,12 @@ export function parseConfig(value: unknown): BotConfig {
   if (exceptions.some((e, i) => exceptions.slice(0, i).some((other) => equalRef(e, other))))
     throw new BotError('Ngoại lệ bị trùng.');
   const result: BotConfig = {
-    ...(Object.hasOwn(raw, 'replyBehavior') ? {replyBehavior: parseReplyBehavior(raw.replyBehavior)} : {}),
+    ...(Object.hasOwn(raw, 'replyBehavior') ? { replyBehavior: parseReplyBehavior(raw.replyBehavior) } :
+      raw.actionPlanning === 'ordered' ? { replyBehavior: defaultReplyBehavior() } : {}),
+    ...(raw.actionPlanning !== undefined ? { actionPlanning: oneOf(raw.actionPlanning, ['ordered', 'legacy'] as const, 'legacy') } : {}),
+    ...(raw.mediaSuggestions !== undefined ? { mediaSuggestions: bool(raw.mediaSuggestions, true) } : {}),
+    ...(raw.mediaAutoPurposes !== undefined ? { mediaAutoPurposes: [...new Set(list(raw.mediaAutoPurposes, 7,
+      value => oneOf(value, ['overview', 'product', 'schedule', 'price', 'program', 'review', 'file'] as const, 'overview')))] } : {}),
     audience: oneOf(raw.audience, ['all', 'nhom', 'chon'] as const, 'nhom'),
     automateGroups: bool(raw.automateGroups, false),
     documentIds: raw.documentIds == null ? null : [...new Set(list(raw.documentIds, 300, v => word(v)))],

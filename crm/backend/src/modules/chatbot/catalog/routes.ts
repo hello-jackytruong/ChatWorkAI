@@ -12,6 +12,7 @@ import * as agents from './service.js';
 import { consumeConnectionCheck, createConnectionSecret, revokeConnectionSecret, saveOrganizationConnection } from './connections.js';
 import * as docs from './documents.js';
 import * as lessons from './lessons.js';
+import * as media from './media.js';
 import { CatalogError, check, field, found, rows, sql } from './db.js';
 import { format, googleSource, maxBytes } from './ingest.js';
 import { viewer } from './scope.js';
@@ -188,6 +189,49 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
   app.get(path + '/assistants/:id/revisions/:revisionId', agent(), async (r) => {
     const data = await agents.getAssistantRevision(org(r), params(r).id, params(r).revisionId);
     return pat(r) ? (await agents.scopeAssistantDocuments(await viewer(r), [data]))[0] : data;
+  });
+  const mediaPath = path + '/assistants/:id/media-publications';
+  const mediaSources = path + '/assistants/:id/media-sources';
+  const readMedia = [
+    ['chatbot_agent', 'access'], ['media', 'access'],
+  ] as const;
+  const publishMedia = [
+    ['chatbot_agent', 'edit'], ['chatbot_publish', 'access'], ['media', 'access'],
+  ] as const;
+  const mediaViewer = async (r: FastifyRequest, ...grants: ReadonlyArray<readonly [Resource, Action]>) => {
+    check(!mcpRequest(r), 'Quản lý tư liệu trong CRM.', 403);
+    return viewer(r, ...grants);
+  };
+  const sendMedia = async (reply: FastifyReply, item: Parameters<typeof media.readPublishedMediaObject>[0] & { filename: string }) => {
+    check(item.sizeBytes <= 20 * 1024 * 1024, 'Tệp vượt giới hạn xem trước.', 413);
+    const data = found(await media.readPublishedMediaObject(item));
+    const filename = encodeURIComponent(item.filename).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16));
+    return reply.header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `${item.kind === 'image' ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`)
+      .type(item.mimeType).send(data);
+  };
+  app.get(mediaSources, publish, async r =>
+    media.listMediaSources(await mediaViewer(r, ...publishMedia), params(r).id, query(r)));
+  app.get(path + '/assistants/:id/media-accounts', publish, async r =>
+    media.listMediaAccounts(await mediaViewer(r, ...publishMedia), params(r).id));
+  app.get(mediaSources + '/:assetId/preview', publish, async (r, reply) => {
+    const { id, assetId } = params(r);
+    return sendMedia(reply, await media.previewMediaSource(await mediaViewer(r, ...publishMedia), id, assetId, query(r)));
+  });
+  app.get(mediaSources + '/:assetId/description', publish, async (r, reply) => {
+    const { id, assetId } = params(r);
+    const suggestion = await media.describeMediaSource(await mediaViewer(r, ...publishMedia), id, assetId, query(r));
+    return reply.header('Cache-Control', 'private, no-store').send(suggestion);
+  });
+  app.get(mediaPath, agent(), async r =>
+    media.listMediaPublications(await mediaViewer(r, ...readMedia), params(r).id, query(r)));
+  app.post(mediaPath, publish, async (r, reply) =>
+    reply.code(201).send(await media.publishMedia(await mediaViewer(r, ...publishMedia), params(r).id, body(r))));
+  app.post(mediaPath + '/:publicationId/revoke', publish, async r =>
+    media.revokeMedia(await mediaViewer(r, ...publishMedia), params(r).id, params(r).publicationId, body(r)));
+  app.get(mediaPath + '/:publicationId/revisions/:revisionId/items/:assetId/preview', agent(), async (r, reply) => {
+    const { id, publicationId, revisionId, assetId } = params(r);
+    return sendMedia(reply, await media.adminMediaPreview(await mediaViewer(r, ...readMedia), id, publicationId, revisionId, assetId));
   });
   app.get(path + '/skills', agent(), (r) => agents.skills(org(r), query(r)));
   app.get(path + '/skills/:id/revisions', agent(), (r) => agents.skills(org(r), query(r), params(r).id));

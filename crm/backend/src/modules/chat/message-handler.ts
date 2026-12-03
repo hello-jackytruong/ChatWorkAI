@@ -7,6 +7,8 @@ import {wakeAccount} from '../chatbot/wakeup.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { binding, runtimeOn, scopedSql } from '../chatbot/store.js';
 import { observeMessage, recallInputs } from '../chatbot/inbound.js';
+import { personalZaloEvent } from '../chatbot/channel.js';
+import { couldBeMediaEcho } from '../chatbot/media-echo.js';
 import { logger } from '../../shared/utils/logger.js';
 import { safeContactUpdate, safeContactCreate } from '../../shared/database/safe-contact-write.js';
 import { publishMessagePersisted } from '../../shared/bridge-bus.js';
@@ -302,10 +304,16 @@ export async function handleIncomingMessage(
     const conversation = await findOrCreateConversation(msg, account.orgId, contactId);
 
     const sentAt = new Date(msg.timestamp);
-    const botReady = runtimeOn() && (!msg.isBackfill || msg.isSelf) && await chatbotSchemaReady();
+    const canAttributeMedia = msg.isSelf && !msg.isBackfill && (msg.contentType === 'image' || msg.contentType === 'file');
+    const botReady = (runtimeOn() || canAttributeMedia) && (!msg.isBackfill || msg.isSelf) && await chatbotSchemaReady();
+    const managedEcho = botReady && msg.isSelf && !!msg.msgId && await withTenant(account.orgId, async () => {
+      if (runtimeOn() && (await binding(scopedSql, account.orgId, msg.accountId))?.enabled) return true;
+      const event = personalZaloEvent(msg);
+      return !!event && await couldBeMediaEcho(scopedSql, account.orgId, conversation.id, event);
+    });
 
     // Dedup guard for self messages: if a self message exists in the last 30s, this is likely a selfListen echo of a CRM-sent message
-    if (msg.isSelf && msg.msgId && !(botReady && (await withTenant(account.orgId,()=>binding(scopedSql,account.orgId,msg.accountId)))?.enabled)) {
+    if (msg.isSelf && msg.msgId && !managedEcho) {
       // For text: match by content. For attachments (image/video/file): match by contentType only —
       // CRM persists with our MinIO URL while Zalo echo carries Zalo CDN URL, so content strings differ.
       const isAttachment = msg.contentType && ['image', 'video', 'file'].includes(msg.contentType);
@@ -455,16 +463,25 @@ export async function handleIncomingMessage(
       // 2026-05-21: trước khi skip, backfill cliMsgId vào row existing nếu chưa có
       // (case CRM-sent row insert TRƯỚC + listener echo về SAU mang cliMsgId thật).
       if (err?.code === 'P2002') {
-        if (botReady && !msg.isBackfill && !msg.isSelf && msg.msgId) {
+        if (botReady && !msg.isBackfill && msg.msgId) {
           const prior = await prisma.message.findFirst({ where: {conversationId:conversation.id,zaloMsgId:msg.msgId,isDeleted:false}, select:{id:true} });
           if(prior) {
-            const wake=await withTenant(account.orgId,()=>tenantTransaction(tx=>observeMessage(tx,account.orgId,conversation.id,prior.id,msg)));
+            const wake=await withTenant(account.orgId,()=>tenantTransaction(async tx => {
+              const wake = await observeMessage(tx,account.orgId,conversation.id,prior.id,msg);
+              if (msg.isSelf && msg.contentType === 'image' && msg.albumKey) {
+                await tx.message.updateMany({
+                  where: { id: prior.id, conversationId: conversation.id, senderType: 'self', contentType: 'image' },
+                  data: { albumKey: msg.albumKey, albumIndex: msg.albumIndex ?? null, albumTotal: msg.albumTotal ?? null },
+                });
+              }
+              return wake;
+            }));
             if(wake) void wakeAccount(wake);
           }
         }
         if (msg.cliMsgId && msg.msgId) {
           await prisma.message.updateMany({
-            where: { zaloMsgId: msg.msgId, zaloCliMsgId: null },
+            where: { conversationId: conversation.id, zaloMsgId: msg.msgId, zaloCliMsgId: null },
             data: { zaloCliMsgId: msg.cliMsgId },
           }).catch(() => {});
         }

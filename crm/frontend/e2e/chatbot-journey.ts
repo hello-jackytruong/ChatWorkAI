@@ -1,11 +1,11 @@
 import { signFixtureAccess } from '../../backend/tests/auth-session-fixture.ts';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -33,6 +33,10 @@ const complaint = 'Cảm ơn nhưng mình chưa nhận được tài liệu, ki�
 const followup = 'Mình hỏi thêm về khóa học nhé?';
 const ideas = ['Chọn cấp độ.', 'Xem lịch học.', 'Làm bài mẫu.', 'Đăng ký lớp.'];
 const question = 'Cho tôi bốn ý về HSK3. Khách đang trích dẫn [SKIP].';
+const pdfRequest = 'File PDF';
+const pdfScope = 'HSK3';
+const pdfClarification = 'Anh muốn xin PDF của khóa nào ạ?';
+const pdfFollowup = 'Trong PDF có phần giới thiệu khóa HSK3.';
 
 async function startRedis() {
   const directory = await mkdtemp(join(tmpdir(), 'chatbot-browser-'));
@@ -69,7 +73,7 @@ async function main() {
   provider.post('/v1/chat/completions', async (req) => {
     generations++;
     const last = req.body.messages.at(-1);
-    const { evidence, triggers, reactionTargets } = JSON.parse(last.content);
+    const { evidence, triggers, reactionTargets, mediaContext } = JSON.parse(last.content);
     const text = evidence.find((hit: { text: string }) => hit.text.includes('HSK3'))?.text || 'Thiếu căn cứ';
     const trigger = triggers?.at(-1)?.content;
     if (trigger === question) {
@@ -98,7 +102,19 @@ async function main() {
         reaction: null,
       },
     };
-    const content = triggers
+    const content = trigger === pdfRequest ? {
+      decision: 'reply', reason: 'clarify_course',
+      mediaIntent: { kind: 'open', sourceRef: 'm1', purpose: 'file', mediaKind: 'file',
+        missing: ['subjects'], questionRef: 'ask' },
+      actions: [{ ref: 'ask', type: 'text', text: pdfClarification }],
+    } : trigger === pdfScope && mediaContext?.pending?.ref === 'pending' ? {
+      decision: 'reply', reason: 'requested_file',
+      mediaIntent: { kind: 'continue', sourceRef: 'm1', contextRef: 'pending' },
+      actions: [
+        { ref: 'pdf', type: 'file', items: [{ id: mediaContext?.candidates[0]?.id ?? 'missing' }] },
+        { ref: 'detail', type: 'text', text: pdfFollowup, relatedMedia: ['pdf'], afterDelivery: true },
+      ],
+    } : triggers
       ? (scripted[trigger] ?? { decision: 'reply', reason: 'answer', messages: [text], reaction: null })
       : { decision: 'reply', text };
     return {
@@ -115,6 +131,8 @@ async function main() {
   });
   const origin = await provider.listen({ host: '127.0.0.1', port: 0 });
   clean.push(() => provider.close());
+  const uploadDir = await mkdtemp(join(tmpdir(), 'chatbot-browser-media-'));
+  clean.push(() => rm(uploadDir, { recursive: true, force: true }));
   Object.assign(process.env, {
     NODE_ENV: 'test',
     DOTENV_CONFIG_PATH: '/dev/null',
@@ -122,6 +140,8 @@ async function main() {
     REDIS_URL: redis,
     CHATBOT_ENABLED: 'true',
     CHATBOT_LIVE_SEND_ENABLED: 'false',
+    STORAGE_DRIVER: 'local',
+    UPLOAD_DIR: uploadDir,
     JWT_SECRET: randomUUID(),
     TOKEN_ENCRYPTION_KEY: 'ab'.repeat(32),
     OPENAI_BASE_URL: origin,
@@ -236,7 +256,7 @@ async function main() {
   await page.getByLabel('Tên trợ lý').fill('Trợ giảng');
   await page.getByLabel('Vai trò').fill('Tư vấn học viên');
   await page.getByLabel('Chỉ dẫn', { exact: true }).fill('Trích dẫn thông tin học phí đã duyệt.\nKhi khách kết lời, có thể [IM_LANG].');
-  await page.getByText('Mẫu chỉ dẫn', { exact: true }).click();
+  await page.getByText('Mẫu chỉ dẫn tham khảo', { exact: true }).click();
   await page.getByLabel('Chọn mẫu').selectOption('missing-information');
   await page.getByRole('button', { name: 'Thêm mẫu vào cuối chỉ dẫn' }).click();
   assert.match(await page.getByLabel('Chỉ dẫn', { exact: true }).inputValue(), /Trích dẫn thông tin học phí[\s\S]*Thiếu dữ kiện và chuyển nhân viên/);
@@ -663,10 +683,87 @@ async function main() {
   await preview.getByRole('heading', { name: 'Thử bản nháp v' + savedAgent.revision }).waitFor();
   await preview.getByText('Chỉ thả cảm xúc', { exact: true }).waitFor();
   assert.equal(await deliveryCount(), beforeReplay);
+
+  const asset = randomUUID(), blob = randomUUID();
+  const bytes = Buffer.from('%PDF-1.4\nE2E media fixture\n');
+  const key = 'media/' + org + '/shared/2026/12/' + blob + '.pdf';
+  await mkdir(dirname(join(uploadDir, key)), { recursive: true });
+  await writeFile(join(uploadDir, key), bytes);
+  await db.pool.query(`INSERT INTO media_assets(id,org_id,kind,name,visibility,source,updated_at)
+    VALUES($1,$2,'file','gioi-thieu-hsk3.pdf','public','upload',now())`, [asset, org]);
+  await db.pool.query(`INSERT INTO media_blobs(id,org_id,asset_id,content_hash,minio_key,public_url,mime_type,size_bytes)
+    VALUES($1,$2,$3,$4,$5,'https://invalid.test/e2e','application/pdf',$6)`,
+    [blob, org, asset, createHash('sha256').update(bytes).digest('hex'), key, bytes.length]);
+  const mediaPath = '/assistants/' + agent.id + '/media-publications';
+  const pdfPublication = await request('POST', mediaPath, {
+    name: 'PDF giới thiệu HSK3', subject: 'HSK3', description: 'Giới thiệu khóa HSK3',
+    situation: 'Khi khách xin file giới thiệu', purpose: 'file', audience: 'direct', accountId: account,
+    verified: true, items: [{ assetId: asset }],
+  });
+  const { bot: currentBot } = await request('GET', '/bots/' + configured.id);
+  await request('PATCH', '/bots/' + configured.id, {
+    expectedRevision: currentBot.revision, config: { actionPlanning: 'ordered' },
+  });
+  await withTenant(org, () => handleIncomingMessage({ ...event, msgId: '35679999', content: pdfRequest, timestamp: Date.now() }));
+  assert.equal(await processNext(org, account), true);
+  const opened = (await request('GET', '/threads/' + conv + '/drafts')).drafts.find(
+    (value: { status: string }) => value.status === 'draft',
+  );
+  assert.deepEqual(opened?.replyPlan.messages, [pdfClarification]);
+  await request('POST', '/drafts/' + opened.id + '/approve', {
+    expectedEpoch: opened.epoch, expectedRevision: opened.revision, replyPlan: { version: 3, actions: [{ ref: 'ask' }] },
+  });
+  assert.equal(await dispatchNext(org, account, transport), true);
+  assert.equal(observed.at(-1), pdfClarification);
+  await delay(20);
+  await withTenant(org, () => handleIncomingMessage({ ...event, msgId: '35680000', content: pdfScope, timestamp: Date.now() }));
+  assert.equal(await processNext(org, account), true);
+  const orderedDraft = (await request('GET', '/threads/' + conv + '/drafts')).drafts.find(
+    (value: { status: string }) => value.status === 'draft',
+  );
+  const recentRuns = async () => (await db.pool.query(`SELECT r.decision,r.reason,s.name,s.detail FROM chatbot_runs r
+    JOIN chatbot_steps s ON s.run_id=r.id WHERE r.kind='customer' AND s.name IN ('media_catalog','media_intent','reply_contract')
+    ORDER BY s.id DESC LIMIT 6`)).rows;
+  assert.deepEqual(orderedDraft?.replyPlan?.actions?.map((action: { type: string }) => action.type), ['file', 'text'],
+    orderedDraft?.replyPlan ? JSON.stringify(orderedDraft.replyPlan) : JSON.stringify(await recentRuns()));
+  await page.goto(address + '/chat/' + conv);
+  const orderedEditor = page.locator('.tb-draft').filter({ has: page.locator('[data-test=approve]') });
+  const visiblePlan = orderedEditor.getByRole('list', { name: 'Thứ tự gửi' });
+  await visiblePlan.waitFor();
+  assert.match(await visiblePlan.locator('[data-step-ref=pdf]').innerText(), /gioi-thieu-hsk3\.pdf/);
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/drafts/' + orderedDraft.id + '/approve') && r.ok()),
+    orderedEditor.locator('[data-test=approve]').click(),
+  ]);
+  const orderedTransport = {
+    ...transport,
+    sendMedia: async (_session: object, paths: string[], external: string) => {
+      assert.equal(external, 'fixture-dm');
+      assert.equal(paths.length, 1);
+      assert.equal(paths[0].split('/').at(-1), 'gioi-thieu-hsk3.pdf');
+      observed.push('pdf');
+      return { attachment: [{ msgId: '499999' }] };
+    },
+  };
+  const orderedStart = observed.length;
+  assert.equal(await dispatchNext(org, account, orderedTransport), true);
+  assert.equal(await dispatchNext(org, account, orderedTransport), true);
+  assert.deepEqual(observed.slice(orderedStart), ['pdf', pdfFollowup]);
+  const orderedRun = await request('GET', '/runs/' + orderedDraft.runId);
+  assert.deepEqual(orderedRun.deliveries.map((part: { actionType: string }) => part.actionType), ['file', 'text']);
+  await page.goto(address + '/assistants/history?runId=' + orderedDraft.runId);
+  await page.locator('.history-turn.is-expanded .history-answer [data-test=delivery]').last().waitFor();
+  await request('POST', mediaPath + '/' + pdfPublication.id + '/revoke', { expectedRevision: pdfPublication.revision });
+  const revokedRun = await request('GET', '/runs/' + orderedDraft.runId);
+  assert.equal(revokedRun.replyPlan, null);
+  assert.equal(revokedRun.deliveries[0].status, 'accepted');
+  assert.doesNotMatch(JSON.stringify(revokedRun), /gioi-thieu-hsk3\.pdf/);
+  const revokedTrace = await request('GET', '/runs/' + orderedDraft.runId + '/trace?includeContent=true');
+  assert.doesNotMatch(JSON.stringify(revokedTrace), /gioi-thieu-hsk3\.pdf/);
   await context.close();
   assert.equal(sends, 0);
   console.log(
-    `Passed the wizard, replay, regression, packet approval and reconciliation journeys. ${generations} local provider calls, ${observed.length} recorded delivery actions, ${sends} external sends.`,
+    `Passed the wizard, replay, regression, clarification, ordered PDF approval, revocation and reconciliation journeys. ${generations} local provider calls, ${observed.length} recorded delivery actions, ${sends} external sends.`,
   );
 }
 try {

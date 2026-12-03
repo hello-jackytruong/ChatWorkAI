@@ -81,6 +81,14 @@ export async function consolidateBotReferences(tx: Db, from: string, to: string)
     await tx.$executeRaw`UPDATE chatbot_deliveries SET target_message_id=${d.target},
       trigger_ids=array_replace(trigger_ids,${d.id},${d.target}) WHERE org_id=${org} AND account_id=${account} AND target_message_id=${d.id}`;
     await tx.$executeRaw`UPDATE chatbot_deliveries SET message_id=${d.target} WHERE org_id=${org} AND account_id=${account} AND message_id=${d.id}`;
+    await tx.$executeRaw`UPDATE chatbot_deliveries d0 SET media_receipt=jsonb_set(media_receipt,'{items}',(
+        SELECT jsonb_agg(CASE WHEN item->>'messageId'=${d.id}
+          THEN item || jsonb_build_object('messageId',${d.target}::text) ELSE item END ORDER BY position)
+        FROM jsonb_array_elements(d0.media_receipt->'items') WITH ORDINALITY items(item,position)
+      ))
+      WHERE d0.org_id=${org} AND d0.account_id=${account}
+        AND d0.thread_id IN (${from},${to})
+        AND d0.media_receipt->'items' @> jsonb_build_array(jsonb_build_object('messageId',${d.id}::text))`;
   }
   await tx.$executeRaw`UPDATE chatbot_runs SET original_thread_id=coalesce(original_thread_id,thread_id),thread_id=${to}
     WHERE org_id=${org} AND account_id=${account} AND thread_id=${from}`;
@@ -91,7 +99,8 @@ export async function consolidateBotReferences(tx: Db, from: string, to: string)
   await tx.$executeRaw`UPDATE chatbot_drafts SET conversation_id=${to},status=CASE WHEN status='draft' THEN 'stale' ELSE status END,revision=revision+1
     WHERE org_id=${org} AND account_id=${account} AND conversation_id IN (${from},${to})`;
   await tx.$executeRaw`UPDATE chatbot_deliveries SET thread_id=${to},reason=CASE WHEN status='queued' THEN 'conversation_merged' ELSE reason END,
-    status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,updated_at=now()
+    status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,
+    updated_at=CASE WHEN status='queued' THEN now() ELSE updated_at END
     WHERE org_id=${org} AND account_id=${account} AND thread_id IN (${from},${to})`;
   await tx.$executeRaw`UPDATE chatbot_assistance SET conversation_id=${to},status=CASE WHEN status IN ('proposed','queued','pending') THEN 'cancelled' ELSE status END,
     open=false,updated_at=now() WHERE org_id=${org} AND account_id=${account} AND conversation_id IN (${from},${to})`;

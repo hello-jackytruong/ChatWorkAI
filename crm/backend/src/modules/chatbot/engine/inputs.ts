@@ -42,7 +42,8 @@ export function pinMessages(rows: InputRow[]): Pin[] {
     };
   });
 }
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+export const messageDigest = (text: string) => createHash('sha256').update(text).digest('hex');
+const digest = messageDigest;
 export function resolvePinned(pins: Pin[], rows: InputRow[]) {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const limit = Math.min(2200, Math.floor(24000 / Math.max(1, pins.length)));
@@ -54,6 +55,7 @@ export function resolvePinned(pins: Pin[], rows: InputRow[]) {
         : null;
     return {
       id: pin.id,
+      ...(pin.hash ? { hash: pin.hash } : {}),
       senderType: pin.senderType,
       speaker: pin.speaker,
       quotedSpeaker: pin.quotedSpeaker,
@@ -107,5 +109,19 @@ export function replyTurnData(
     (group === false || (speaker && speaker !== 'unknown' && previous.quotedSpeaker === speaker &&
       triggers.every(trigger => trigger.speaker === speaker)))
     ? previous.content ?? undefined : undefined;
-  return {targets, retrieval, precedingOffer, data: {history, triggers, reactionTargets:[...targets.keys()]}};
+  const active = triggers.at(-1)?.speaker;
+  const own = (sender?: string) => group === false || (!!active && active !== 'unknown' && sender === active);
+  const mediaHistory = lines.filter(line =>
+    !current.has(line.id) && line.senderType === 'contact' && own(line.speaker) && line.content !== null,
+  ).slice(-8).map((line, index) => ({ id: line.id, ref: 'h' + (index + 1), speaker: line.speaker ?? 'unknown',
+    content: line.content!, hash: line.hash ?? digest(line.content!) }));
+  const mediaTriggers = triggers.flatMap((trigger, index) => {
+    const id = triggerIds[index] ?? 'simulation:m1';
+    return own(trigger.speaker) ? [{ id, ref: trigger.ref, speaker: trigger.speaker,
+      content: trigger.content, hash: byId.get(id)?.hash ?? digest(trigger.content) }] : [];
+  });
+  const previousId = lines.filter(line => !current.has(line.id)).at(-1)?.id;
+  const mediaOffer = precedingOffer && previousId ? { id: previousId, speaker: 'staff', content: precedingOffer } : undefined;
+  return { targets, retrieval, precedingOffer, mediaHistory, mediaTriggers, mediaOffer, mediaGroup: group === true, storedMediaTextOnly: undefined as boolean | undefined,
+    data: { history, triggers, reactionTargets: [...targets.keys()] } };
 }

@@ -188,6 +188,7 @@ it('adds a selected template to editable instructions without overwriting or pub
       : url.endsWith('/assistant-prompt-templates') ? { items: [
         { id: 'one', name: 'Một', description: 'Mẫu một', instructions: 'Giữ nguyên.' },
         { id: 'two', name: 'Hai', description: 'Mẫu hai', instructions: 'Khi kết lời có thể {{reply.heart}}.' },
+        { id: 'contextual-customer-support', name: 'Tư vấn theo ngữ cảnh', description: '', instructions: 'Giữ nhịp hội thoại.' },
       ] }
       : url.endsWith('assistant-resource-options') ? { documents: [], connections: [] }
       : { items: [] },
@@ -202,6 +203,9 @@ it('adds a selected template to editable instructions without overwriting or pub
   details.element.open = true;
   await details.trigger('toggle');
   await flushPromises();
+  await w.get('[name=promptTemplate]').setValue('contextual-customer-support');
+  expect(w.get('.prompt-template-preview').text()).toContain('tiếp tục yêu cầu đang chờ');
+  expect(w.get('.prompt-template-preview').text()).toContain('Tra giá và lịch trong Tài liệu còn hiệu lực');
   await w.get('[name=promptTemplate]').setValue('two');
   expect(w.get('.prompt-template-preview').text()).toBe('Khi kết lời có thể [TIM].');
   await w.get('[data-test=insert-prompt-template]').trigger('click');
