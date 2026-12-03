@@ -89,6 +89,10 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 | `MCP_PAT_ZALO_ENABLED` | Nhóm token cho nick, nhóm Zalo và Marketing bật mặc định. Đặt `false` để dừng các nhóm này. |
 | `ZALO_LABEL_SYNC_ENABLED`, `ZALO_PRESENCE_SYNC_ENABLED`, `ZALO_FRIEND_SYNC_ENABLED` | Mặc định bật. Đặt từng biến thành `false` để tắt tác vụ đồng bộ nền tương ứng. |
 
+### Kiểm tra pull request vào crm
+
+GitHub yêu cầu check **CRM PR checks**. Check chỉ đạt khi cả `tests` và `build_smoke` đều thành công. Môi trường production được triển khai khi nhánh `crm` nhận commit.
+
 ### Mỗi lần merge hoặc push vào crm
 
 Workflow chạy song song hai job:
