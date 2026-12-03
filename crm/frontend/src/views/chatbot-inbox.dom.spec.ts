@@ -60,3 +60,149 @@ it('shares a pending compose hold and keeps later typing from repeatedly advanci
     w.unmount();
   }
 });
+
+it('approves the exact edited bubbles and selected customer reaction together, and dismisses an empty plan', async () => {
+  const plan = {
+    version: 1,
+    messages: ['Một', 'Hai'],
+    reaction: { kind: 'heart', targetMessageId: 'second' },
+  };
+  const targets = [
+    { id: 'first', text: 'Xin chào' },
+    { id: 'second', text: 'Hẹn gặp lại' },
+  ];
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/control')
+      ? { mode: 'draft', botId: 'b', epoch: 4 }
+      : {
+          drafts: [
+            {
+              id: 'pack',
+              runId: 'r',
+              revision: 2,
+              epoch: 4,
+              text: 'Một\nHai',
+              status: 'draft',
+              originalPlan: plan,
+              replyPlan: plan,
+              targets,
+              replyBehavior: { splitMode: 'contextual', maxMessages: 2, reactionsEnabled: true },
+            },
+          ],
+        },
+  }));
+  post.mockReset().mockResolvedValue({ data: {} });
+  const w = mount(Control, { props: { conversationId: 'c' }, global: { stubs: { RouterLink: true } } });
+  try {
+    await flushPromises();
+    expect(w.get('[data-test=add-message]').attributes('disabled')).toBeDefined();
+    expect(w.findAll('[data-test=plan-preview]').at(-1)!.text()).toContain('Hẹn gặp lại');
+    await w.findAll('textarea')[1].setValue('  Hai mới\n');
+    await w.get('[name=reaction-kind]').setValue('like');
+    await w.get('[name=reaction-target]').setValue('first');
+    expect(w.findAll('[data-test=plan-preview]').at(-1)!.text()).toContain('Xin chào');
+    await w.get('[data-test=approve]').trigger('click');
+    await flushPromises();
+    expect(post).toHaveBeenCalledWith('/chatbot/drafts/pack/approve', {
+      expectedEpoch: 4,
+      expectedRevision: 2,
+      replyPlan: {
+        version: 1,
+        messages: ['Một', '  Hai mới\n'],
+        reaction: { kind: 'like', targetMessageId: 'first' },
+      },
+    });
+    await w.findAll('[data-test=remove-message]')[1].trigger('click');
+    await w.get('[data-test=remove-message]').trigger('click');
+    expect(w.findAll('[data-test=plan-preview]').at(-1)!.text()).toContain('Chỉ thả cảm xúc');
+    await w.get('[data-test=approve]').trigger('click');
+    await flushPromises();
+    expect(post).toHaveBeenLastCalledWith(
+      '/chatbot/drafts/pack/approve',
+      expect.objectContaining({
+        replyPlan: { version: 1, messages: [], reaction: { kind: 'like', targetMessageId: 'first' } },
+      }),
+    );
+    await w.get('[name=reaction-kind]').setValue('');
+    expect(w.find('[data-test=approve]').exists()).toBe(false);
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Bỏ nháp')!
+      .trigger('click');
+    await flushPromises();
+    expect(post).toHaveBeenLastCalledWith('/chatbot/drafts/pack/dismiss', {
+      expectedEpoch: 4,
+      expectedRevision: 2,
+    });
+  } finally {
+    w.unmount();
+  }
+});
+it('reconciles a reaction against the observed target without asking for an outgoing message', async () => {
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/control')
+      ? {
+          mode: 'draft',
+          botId: 'b',
+          epoch: 4,
+          deliveryStatus: 'unknown',
+          deliveryId: 'u',
+          pendingAction: { actionType: 'reaction', targetText: 'Cảm ơn', reactionKind: 'heart' },
+        }
+      : { drafts: [] },
+  }));
+  post.mockReset().mockResolvedValue({ data: {} });
+  const w = mount(Control, { props: { conversationId: 'c' }, global: { stubs: { RouterLink: true } } });
+  try {
+    await flushPromises();
+    expect(w.get('.tb-reconcile').text()).toContain('Cảm ơn');
+    expect(w.get('.tb-reconcile').findAll('select')).toHaveLength(1);
+    await w.get('.tb-reconcile input').setValue('Đã thấy tim trên tin khách');
+    await w.get('.tb-reconcile').trigger('submit');
+    expect(post).toHaveBeenCalledWith('/chatbot/deliveries/u/reconcile', {
+      outcome: 'confirmed',
+      note: 'Đã thấy tim trên tin khách',
+    });
+  } finally {
+    w.unmount();
+  }
+});
+
+it('refreshes an obsolete packet on conflict and never approves the replacement automatically', async () => {
+  let revision = 1;
+  get.mockImplementation(async (url: string) => ({
+    data: url.endsWith('/control')
+      ? { mode: 'draft', botId: 'b', epoch: 3 }
+      : {
+          drafts: [
+            {
+              id: 'stale',
+              revision,
+              epoch: 3,
+              status: 'draft',
+              runId: 'r',
+              targets: [],
+              replyBehavior: { splitMode: 'single', reactionsEnabled: false },
+              replyPlan: { version: 1, messages: ['Bản ' + revision], reaction: null },
+              text: 'Bản ' + revision,
+            },
+          ],
+        },
+  }));
+  post.mockReset().mockImplementation(async () => {
+    revision++;
+    throw { response: { status: 409 } };
+  });
+  const w = mount(Control, { props: { conversationId: 'c' }, global: { stubs: { RouterLink: true } } });
+  try {
+    await flushPromises();
+    await w.get('textarea').setValue('Sửa trước khi duyệt');
+    await w.get('[data-test=approve]').trigger('click');
+    await flushPromises();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(w.get('textarea').element.value).toBe('Bản 2');
+    expect(w.get('[role=alert]').text()).toContain('Dữ liệu đã thay đổi');
+  } finally {
+    w.unmount();
+  }
+});

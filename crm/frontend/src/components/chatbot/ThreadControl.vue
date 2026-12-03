@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from '@/api/index';
-import { chatbot, dateLabel, errorText, modes, pathId, stateNames, type Mode } from '@/api/chatbot';
+import { chatbot, dateLabel, errorText, modes, pathId, stateNames, type Mode, type ReplyBehavior, type ReplyPlan, type ReplyTarget } from '@/api/chatbot';
 import { stageChatbotText } from '@/composables/chatbot-draft-transfer';
+import DraftPlanEditor from './DraftPlanEditor.vue';
 import AssistanceQueue from './AssistanceQueue.vue';
 import '@/assets/chatbot.css';
 interface Control {
@@ -14,11 +15,16 @@ interface Control {
   enabled?: boolean;
   deliveryStatus?: string | null;
   deliveryId?: string | null;
+  pendingAction?: { actionType: 'text' | 'reaction'; reactionKind?: 'heart' | 'like'; targetText?: string | null; attemptId?: string; updatedAt?: string } | null;
   receipts?: { id: string; remote: string; sentAt: string }[];
 }
 interface Draft {
   id: string;
   runId: string;
+  originalPlan?: ReplyPlan | null;
+  replyPlan?: ReplyPlan | null;
+  targets?: ReplyTarget[];
+  replyBehavior?: ReplyBehavior | null;
   revision: number;
   epoch: number;
   text: string;
@@ -43,6 +49,13 @@ const resolution = ref<'confirmed' | 'not_sent'>('confirmed'),
   modeOpen = ref(false),
   modeMenuRef = ref<HTMLElement | null>(null);
 
+watch(
+  [() => control.value?.deliveryId, () => control.value?.pendingAction?.attemptId],
+  () => {
+    proofMessage.value = proofNote.value = '';
+    resolution.value = 'confirmed';
+  },
+);
 const modeHints: Record<Mode, string> = {
   human: 'Bot tạm dừng, nhân viên trực tiếp trả lời',
   draft: 'Bot soạn nháp để nhân viên duyệt trước khi gửi',
@@ -68,7 +81,7 @@ async function reconcile() {
     await api.post(chatbot + '/deliveries/' + pathId(id) + '/reconcile', {
       outcome: resolution.value,
       note: proofNote.value.trim(),
-      ...(resolution.value === 'confirmed' && { messageId: proofMessage.value.trim() }),
+      ...(resolution.value === 'confirmed' && control.value?.pendingAction?.actionType !== 'reaction' && { messageId: proofMessage.value.trim() }),
     });
     if (v === version) {
       notice.value = 'Đã lưu kết quả đối soát.';
@@ -191,7 +204,7 @@ async function change(mode: Mode | null) {
     if (v === version) busy.value = false;
   }
 }
-async function resolve(d: Draft, op: 'approve' | 'dismiss') {
+async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
   if (busy.value) return;
   const v = version;
   busy.value = true;
@@ -199,7 +212,7 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss') {
   ++read;
   try {
     await api.post(chatbot + '/drafts/' + pathId(d.id) + '/' + op, {
-      ...(op === 'approve' && { text: edits.value[d.id] }),
+      ...(op === 'approve' && (plan ? { replyPlan: plan } : { text: edits.value[d.id] })),
       expectedRevision: d.revision,
       expectedEpoch: d.epoch,
     });
@@ -327,16 +340,19 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss') {
         >
           <div class="tb-card-head">
             <strong>Đối soát lượt gửi chưa rõ</strong>
+            <p v-if="control.pendingAction?.actionType === 'reaction'" class="cb-body">
+              {{ control.pendingAction.reactionKind === 'heart' ? '❤️' : '👍' }} · {{ control.pendingAction.targetText ?? 'Tin đích không còn khả dụng' }}
+            </p>
           </div>
           <div class="tb-reconcile-grid">
             <label class="tb-field">
               <span>Kết quả kiểm tra</span>
               <select v-model="resolution">
-                <option value="confirmed">Đã tìm thấy tin đã gửi</option>
+                <option value="confirmed">{{ control.pendingAction?.actionType === 'reaction' ? 'Đã thấy cảm xúc trên tin khách' : 'Đã tìm thấy tin đã gửi' }}</option>
                 <option value="not_sent">Đã kiểm tra và xác nhận chưa gửi</option>
               </select>
             </label>
-            <label v-if="resolution === 'confirmed'" class="tb-field">
+            <label v-if="resolution === 'confirmed' && control.pendingAction?.actionType !== 'reaction'" class="tb-field">
               <span>Tin gửi khớp trong CRM</span>
               <select required v-model="proofMessage">
                 <option value="">
@@ -369,7 +385,10 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss') {
             <span class="tb-draft-badge">Nháp AI chờ duyệt</span>
             <span class="tb-draft-rev">v{{ d.revision }}</span>
           </summary>
-          <textarea
+          <DraftPlanEditor v-if="d.replyPlan" :key="d.id + '/' + d.revision + '/' + d.epoch"
+            :saved="d.replyPlan" :original="d.originalPlan" :targets="d.targets ?? []" :behavior="d.replyBehavior" :busy
+            @approve="resolve(d, 'approve', $event)" />
+          <textarea v-else-if="d.text != null"
             data-test="draft-text"
             aria-label="Nội dung nháp cần duyệt"
             v-model="edits[d.id]"
@@ -379,6 +398,7 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss') {
           <div class="tb-card-actions">
             <button
               type="button"
+              v-if="!d.replyPlan && d.text != null"
               data-test="approve"
               class="tb-btn tb-btn--primary primary"
               :disabled="busy || !edits[d.id]?.trim()"

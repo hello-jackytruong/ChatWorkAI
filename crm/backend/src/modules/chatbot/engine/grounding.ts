@@ -163,10 +163,10 @@ export function groundedPrice(question: string, reply: string, hits: Source[]) {
   return supported(claims, evidence, requested);
 }
 
-export function groundedSchedule(question: string, reply: string, hits: Source[]) {
+export function groundedSchedule(question: string, reply: string, hits: Source[], checkUnsolicited = false) {
   const q = normalize(question), answer = normalize(reply);
   const implicitSchedule = /\b(khi nao|hom nao|ngay nao|luc nao|may gio)\b/.test(q) && times(answer).length > 0;
-  if (!scheduleQuestion.test(q) && !scheduleQuestion.test(answer) && !implicitSchedule) return true;
+  if (!scheduleQuestion.test(q) && !scheduleQuestion.test(answer) && !implicitSchedule && !(checkUnsolicited && times(answer).length)) return true;
   const requested = topics(q);
   const claims = facts(answer, single(requested), lastLabel(q, scheduleTypes) ?? 'class', times, scheduleTypes);
   if (!claims.length && !scheduleQuestion.test(q)) return true;
@@ -175,4 +175,25 @@ export function groundedSchedule(question: string, reply: string, hits: Source[]
     return facts(normalize(hit.text), single(topics(title)), lastLabel(title, scheduleTypes) ?? 'class', times, scheduleTypes);
   });
   return supported(claims, evidence, requested);
+}
+
+export function groundedReply(question: string, answer: string, sources: Source[], contextual = false) {
+  return groundedPrice(question, answer, sources) && groundedSchedule(question, answer, sources, contextual);
+}
+
+export function groundedContextualReply(
+  question: string, answer: string, sources: Source[], reason: string | null, precedingOffer?: string,
+) {
+  if (reason !== 'accepted_offer' || !precedingOffer) return groundedReply(question, answer, sources, true);
+  const offer = normalize(precedingOffer);
+  if (!single(topics(offer)) || topics(normalize(question)).length)
+    return groundedReply(question, answer, sources, true);
+
+  const proposed = normalize(answer);
+  const combined = precedingOffer + '\n' + question;
+  const priceContext = (priceQuestion.test(offer) || lastLabel(offer, priceTypes)) && prices(proposed, true).length
+    ? combined : question;
+  const scheduleContext = (scheduleQuestion.test(offer) || /\blich\b/.test(offer)) && times(proposed).length
+    ? combined : question;
+  return groundedPrice(priceContext, answer, sources) && groundedSchedule(scheduleContext, answer, sources, true);
 }

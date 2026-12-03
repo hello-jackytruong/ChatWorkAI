@@ -24,13 +24,29 @@ Khi endpoint OpenAI-compatible của tổ chức công bố `gpt-5.6-luna`, có 
 | Nháp | AI tạo bản nháp riêng. Nhân viên sửa, duyệt gửi hoặc bỏ qua. Tin mới và thay đổi quyền tiếp quản có thể làm nháp hết hiệu lực. |
 | Tự gửi | Bot được gửi khi thỏa chính sách, quyền, hạn mức và điều kiện nguồn. Nhân viên có thể chuyển riêng cuộc trò chuyện về Nhân viên. |
 
+## Phản hồi theo ngữ cảnh
+
+Trong cấu hình bot, chọn cho phép **im lặng khi khách kết lời**, bật **thả cảm xúc** khi muốn dùng ❤️ hoặc 👍, rồi chọn **Không tách tin** hoặc **Tách theo ngữ cảnh**. Bot mới dùng một tin, có thể im lặng khi đã tư vấn đủ và mặc định tắt cảm xúc. Bot đang chạy từ phiên bản cũ giữ cách trả lời hiện tại cho tới khi lưu thiết lập mới. Ở chế độ tách, số tin tối đa mỗi lượt mặc định là **3**, có thể đặt từ **1 đến 10**. Câu ngắn vẫn có thể chỉ cần một tin. Nếu gặp nhiều ý hơn giới hạn, bot gộp các ý dư vào tin cuối, giữ nguyên thứ tự.
+
+Vào **Trợ lý → Trợ lý → Chỉnh sửa → Chỉ dẫn** để đặt quy tắc trả lời, im lặng, thả cảm xúc, tham gia nhóm và chuyển người. Mở **Mẫu chỉ dẫn**, chọn **Tư vấn theo ngữ cảnh**, **Thiếu dữ kiện hoặc cần nhân viên** hoặc **Tham gia hội thoại nhóm** rồi bấm **Thêm mẫu vào cuối chỉ dẫn**. Nội dung được thêm vào ô đang sửa. Có thể giữ một phần, viết lại hoặc xóa, sau đó lưu bản nháp. Nếu trợ lý đang có quy tắc tương tự, gộp các đoạn trước khi xuất bản để tránh chỉ dẫn mâu thuẫn.
+
+Dùng **Thử bản nháp đã lưu** trong **Lịch sử → Chi tiết lượt AI** để thử bản nháp trên ngữ cảnh của một lượt khách của bot. Mô phỏng cho xem từng tin và cảm xúc mà bot đề xuất. Có thể xuất bản rồi dùng **Thử bot** để kiểm tra câu mới. Bản nháp đã lưu chỉ áp dụng cho bot sau khi xuất bản. Backend kiểm tra cấu trúc phản hồi, giới hạn số tin, nguồn dữ kiện và điều kiện gửi. Mẫu tham gia nhóm dùng với chế độ tự động xác định có nên trả lời trong nhóm. Các đoạn có ký hiệu hành động dành cho bot đã bật cấu hình phản hồi theo ngữ cảnh.
+
+Dùng **Chèn ký hiệu** để diễn đạt quy tắc. Các ký hiệu mặc định gồm `[IM_LANG]`, `[TIM]`, `[LIKE]` và `[TACH_TIN]`. Có thể đổi nhãn theo bot và xem trước cách chỉ dẫn hiển thị. Ví dụ cho trợ lý tư vấn khóa học:
+
+> Sau khi đã xác nhận đủ thông tin, khách nhắn “Ok” thì dùng [IM_LANG]. Có thể dùng [TIM] trên đúng tin xác nhận nếu phù hợp. Khi em vừa đề nghị gửi lịch và khách nhắn “Ok”, hãy gửi lịch có nguồn hoặc chuyển nhân viên nếu thiếu thông tin. Nếu khách vừa cảm ơn vừa hỏi thêm, trả lời câu hỏi. Với câu hỏi nhiều ý, dùng [TACH_TIN] ở ranh giới từng ý.
+
+Một lượt có thể chỉ thả cảm xúc. Khi vừa trả lời vừa thả cảm xúc, bot gửi các tin chữ trước rồi mới thả vào tin khách đã chọn. Lượt im lặng kết thúc ngay; khách nhắn tiếp sẽ được xét theo chính sách trực hiện hành.
+
+Trong **Nháp**, xem từng tin chữ, cảm xúc và tin đích trước khi duyệt. Có thể sửa nội dung, bỏ phần dư hoặc bỏ cảm xúc. Tin khách mới hay nhân viên tiếp quản sẽ làm nháp cũ hết hiệu lực. Trong **Lịch sử**, xem trạng thái từng phần theo thứ tự. Nếu Zalo chưa xác nhận một phần, các phần sau phải chờ đối soát. Khi xác nhận tin chữ, chọn đúng tin gửi đi đã đồng bộ. Với reaction, kiểm đúng nick, tin gốc và emoji trên Zalo rồi ghi kết quả cùng ghi chú. Việc xác nhận thủ công không gửi lại hành động.
+
 ## Khi AI trả lời sai
 
 Từ Inbox mở **Xem lượt AI**, hoặc vào **Trợ lý → Lịch sử** rồi chọn cuộc trò chuyện theo khách, nhóm hoặc nick. Ô tìm kiếm hỗ trợ tên có dấu và không dấu. Mở **Bộ lọc** để chọn loại lượt, kết quả hoặc thời gian. Hội thoại hiển thị tin đầu vào và nội dung trợ lý tạo theo thứ tự thời gian. Bấm **Chi tiết lượt AI** dưới phản hồi để xem các lần gọi model, bước công cụ hoặc MCP, nguồn tài liệu, phiên bản cấu hình và giao nhận. Mở **Dữ liệu bước này** để xem thông tin kỹ thuật đã lưu, gồm số tin theo vai trò và công cụ có sẵn khi gọi model. Với tin khách đã nhận, xem trạng thái SDK chấp nhận, đã giao hoặc đã đọc trong phần **Giao nhận**.
 
 Ví dụ, nếu bot tư vấn sai giá HSK3, mở đoạn được trích dẫn và kiểm tra lớp, số tiền, phạm vi và ngày hiệu lực. Thay bảng học phí và xuất bản phiên bản mới. Chạy lại với cấu hình gốc rồi với cấu hình hiện hành để so sánh. Trong **Ca hồi quy**, nhập tiêu chí, bấm **Lưu ca hồi quy**, rồi chọn **Chạy ca hồi quy**. Hệ thống dùng cấu hình hiện tại trên tình huống gốc và ghi kết quả từng tiêu chí cùng liên kết đến lượt chạy. Nếu cần sửa cho khách, đưa nội dung sang ô soạn của đúng cuộc trò chuyện, đọc lại rồi gửi. Bài học nghiệp vụ có thể tạo từ lượt đã xem. Sau khi duyệt, trợ lý tra dữ kiện mới trong đúng phạm vi đã cấp. Thu hồi sẽ loại dữ kiện khỏi các lượt sau.
 
-Nếu lượt gửi hiện **Chờ đối soát**, kiểm tra trong Zalo của đúng nick và cuộc trò chuyện. Người có quyền quản trị nick ghi nhận kết quả trong Inbox. Để xác nhận đã gửi, chọn tin đã đồng bộ từ danh sách đối chiếu theo thời điểm và mã Zalo. Hệ thống giữ lịch sử lần gửi ban đầu và ghi người xác nhận. Tin khách gửi tiếp ở cuộc trò chuyện này chờ kết quả đối soát.
+Nếu lượt gửi hiện **Chờ đối soát**, kiểm tra trong Zalo của đúng nick và cuộc trò chuyện. Người có quyền quản trị nick ghi nhận kết quả trong Inbox. Với tin chữ, chọn tin đã đồng bộ từ danh sách đối chiếu theo thời điểm và mã Zalo. Với cảm xúc, kiểm tra đúng nick, tin đích, biểu tượng và thời điểm của lần thử, rồi ghi chú kết quả quan sát. Hệ thống giữ lịch sử lần gửi ban đầu và ghi người xác nhận. Tin khách gửi tiếp ở cuộc trò chuyện này chờ kết quả đối soát.
 
 ## Vận hành máy chủ
 
@@ -58,4 +74,4 @@ Chỉ đăng ký endpoint tin cậy do quản trị viên kiểm soát và giớ
 
 Trong **Bot**, đặt hạn mức AI dành cho bot. Mặc định bot dùng tối đa 60% trần lượt/ngày của tổ chức. Ngày tính theo múi giờ tổ chức. Thống kê chi phí dùng số token do provider trả và bảng giá do quản trị viên cấu hình trong `CHATBOT_MODEL_PRICES_JSON`. Khi thiếu bảng giá hoặc usage, chi phí hiển thị chưa xác định. PostgreSQL lưu sự kiện, bản nháp, trạng thái gửi và lịch sử. Redis báo cho worker có việc mới, worker cũng quét PostgreSQL để khôi phục khi mất thông báo.
 
-Để dừng một nick, tắt bot hoặc chuyển cuộc trò chuyện sang Nhân viên. Để dừng gửi Zalo và ghi qua MCP CRM, tắt cờ gửi rồi khởi động lại backend. Để dừng kết nối MCP ngoài, bỏ cấu hình kết nối khỏi máy chủ rồi khởi động lại. Đối soát các yêu cầu đã rời máy trước thời điểm dừng. Khi lùi phiên bản ứng dụng, giữ các bảng lịch sử và migration đã áp dụng.
+Để dừng một nick, tắt bot hoặc chuyển cuộc trò chuyện sang Nhân viên. Để dừng gửi Zalo và ghi qua MCP CRM, tắt cờ gửi rồi khởi động lại backend. Để dừng kết nối MCP ngoài, bỏ cấu hình kết nối khỏi máy chủ rồi khởi động lại. Đối soát các yêu cầu đã rời máy trước thời điểm dừng. Khi lùi phiên bản ứng dụng, dùng bản hỗ trợ hàng đợi nhiều thao tác và giữ các bảng lịch sử cùng migration đã áp dụng. Lần nâng cấp đầu cần dừng worker cũ trước khi sao lưu và migrate. Nếu kích hoạt lỗi sau migration, giữ worker cũ dừng cho tới khi có bản tương thích. Xem [quy trình nâng cấp và khôi phục](./HUONG-DAN-TRIEN-KHAI-PRODUCTION-COMMUNITY.md).

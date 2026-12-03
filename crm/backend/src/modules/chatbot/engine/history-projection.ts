@@ -4,7 +4,8 @@ import { readHistoricalDocument } from '../catalog/knowledge.js';
 import type { KnowledgeScope, Viewer } from '../catalog/scope.js';
 import { staffReplyAvailable } from '../assistance.js';
 import { evidenceAvailable, runSourcePolicy, messages } from './context.js';
-import { authorizedRun, receiptJoin, receiptStatus, summary, traceText as text } from './history.js';
+import { storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
+import { actionColumns, deliveryOutcome, type ActionReceipt, authorizedRun, receiptJoin, receiptStatus, summary, traceText as text } from './history.js';
 import type { RunRow, SourceRef, Step } from './store.js';
 
 
@@ -77,11 +78,11 @@ function projectStep(step: Step, includeIO: boolean, available: boolean) {
 }
 
 async function delivery(orgId: string, id: string) {
-  return rows<{
+  return rows<ActionReceipt & {
     kind: string; status: string; messageId: string | null; deliveredAt: Date | null; readAt: Date | null;
-  }>(sql`SELECT d.kind,${receiptStatus} status,d.message_id "messageId",m.delivered_at "deliveredAt",m.seen_at "readAt"
+  }>(sql`SELECT d.kind,d.position,d.action_type "actionType",${receiptStatus} status,d.message_id "messageId",m.delivered_at "deliveredAt",m.seen_at "readAt"
     FROM chatbot_deliveries d ${receiptJoin} WHERE d.org_id=${orgId} AND d.run_id=${id}
-    ORDER BY d.created_at,d.id LIMIT 10`);
+    ORDER BY d.kind,d.position,d.id`);
 }
 
 export async function runSummary(v: Viewer, id: string) {
@@ -95,8 +96,8 @@ export async function runSummary(v: Viewer, id: string) {
   ]);
   return {
     ...summary(run), finishedAt: run.finishedAt ?? null,
-    triggerIds: run.triggerIds.slice(0, 24), answer: { status: run.text ? 'available_on_request' : 'not_recorded' },
-    delivery: receipts, deliveryStatus: receipts.length ? 'recorded' : 'not_recorded',
+    triggerIds: run.triggerIds.slice(0, 24), answer: { status: run.text || run.replyPlan ? 'available_on_request' : 'not_recorded' },
+    delivery: receipts, deliveryOutcome:deliveryOutcome(receipts), deliveryStatus: receipts.length ? 'recorded' : 'not_recorded',
     draft: drafts[0] ?? null, models: models.items, tools: recentTools.items,
     error: run.decision === 'error' ? { code: text(run.reason, 160) ?? 'unrecorded_error' } : null,
   };
@@ -174,6 +175,10 @@ function limit(value: unknown) {
   return n;
 }
 
+function projectedPlan(plan: ReplyPlan) {
+  return { ...plan, messages: plan.messages.map((part) => text(part, 10000) ?? '') };
+}
+
 async function answer(run: RunRow, available: boolean) {
   const pinned = run.pins.filter(pin => run.triggerIds.includes(pin.id));
   const input = available && pinned.length ? await messages({
@@ -181,38 +186,66 @@ async function answer(run: RunRow, available: boolean) {
     accountId: run.accountId ?? undefined, threadId: run.threadId ?? undefined, pins: pinned,
   }) : null;
   return {
-    answer: { status: recordState(available, run.text || null), text: available ? text(run.text || undefined) : undefined },
-    input: { status: recordState(available, pinned.length > 0 || run.input || null),
+    answer: {
+      status: recordState(available, run.replyPlan ?? (run.text || null)),
+      replyPlan: available ? projectedPlan(storedReplyPlan(run)) : undefined,
+      text: available ? text(run.text || undefined) : undefined,
+    },
+    input: {
+      status: recordState(available, pinned.length > 0 || run.input || null),
       text: available ? text(run.input || undefined) : undefined,
-      messages: available ? input?.lines.map(line => ({
-        id: line.id, status: recordState(line.content !== null, line.content), text: text(line.content),
-      })) : undefined },
+      messages: available
+        ? input?.lines.map((line) => ({
+            id: line.id,
+            status: recordState(line.content !== null, line.content),
+            text: text(line.content),
+          }))
+        : undefined,
+    },
   };
 }
 
 async function deliveryContent(run: RunRow, available: boolean) {
   const [drafts, deliveries] = await Promise.all([
-    rows<{ id: string; text: string; originalText: string; status: string }>(sql`
-      SELECT id,text,original_text "originalText",status FROM chatbot_drafts
+    rows<{ id: string; text: string; originalText: string; replyPlan: ReplyPlan|null; status: string }>(sql`
+      SELECT id,text,edited_plan "replyPlan",original_text "originalText",status FROM chatbot_drafts
       WHERE org_id=${run.orgId} AND run_id=${run.id} LIMIT 1`),
-    rows<{ id: string; text: string; kind: string; status: string; approvedBy: string | null }>(sql`
-      SELECT d.id,d.text,d.kind,${receiptStatus} status,d.approved_by "approvedBy"
+    rows<ActionReceipt & { id: string; text: string; kind: string; status: string; approvedBy: string | null }>(sql`
+      SELECT d.id,d.text,d.kind,${actionColumns},${receiptStatus} status,d.approved_by "approvedBy"
       FROM chatbot_deliveries d ${receiptJoin} WHERE d.org_id=${run.orgId} AND d.run_id=${run.id}
-      ORDER BY d.created_at,d.id LIMIT 10`),
+      ORDER BY d.kind,d.position,d.id`),
   ]);
   const draft = drafts[0];
   const canReadDraft = available && !!draft &&
     (run.decision !== 'needs_staff' || await staffReplyAvailable(run.orgId, run.id, draft.originalText));
   return {
-    draftContent: draft ? {
-      id: draft.id, status: recordState(canReadDraft, draft.text), text: canReadDraft ? text(draft.text) : undefined,
-    } : { status: 'not_recorded' },
-    deliveryContent: await Promise.all(deliveries.map(async row => {
-      const readable = available && (row.kind !== 'staff_reply' ||
-        await staffReplyAvailable(run.orgId, run.id, row.text, !!row.approvedBy));
-      return { id: row.id, kind: row.kind, status: row.status, contentStatus: recordState(readable, row.text),
-        text: readable ? text(row.text) : undefined };
-    })),
+    draftContent: draft
+      ? {
+          id: draft.id,
+          replyPlan: canReadDraft && draft.replyPlan ? projectedPlan(draft.replyPlan) : undefined,
+          status: recordState(canReadDraft, draft.replyPlan ?? draft.text),
+          text: canReadDraft ? text(draft.text) : undefined,
+        }
+      : { status: 'not_recorded' },
+    deliveryContent: await Promise.all(
+      deliveries.map(async (row) => {
+        const readable =
+          available &&
+          (row.kind !== 'staff_reply' ||
+            (await staffReplyAvailable(run.orgId, run.id, row.text, !!row.approvedBy, row.id)));
+        return {
+          id: row.id,
+          kind: row.kind,
+          position: row.position,
+          actionType: row.actionType,
+          reactionKind: readable ? row.reactionKind : undefined,
+          targetMessageId: readable ? row.targetMessageId : undefined,
+          status: row.status,
+          contentStatus: recordState(readable, row.actionType === 'reaction' ? row.reactionKind : row.text),
+          text: readable ? text(row.text) : undefined,
+        };
+      }),
+    ),
   };
 }
 
@@ -258,6 +291,8 @@ export async function compareRuns(v: Viewer, id: string, otherId: string) {
     revision: original.revisionId && candidate.revisionId
       ? original.revisionId === candidate.revisionId && original.botRevision === candidate.botRevision ? 'same' : 'different'
       : 'unverified',
+    actions: !before.evidence || !after.evidence ? 'unverified' :
+      sameActions(storedReplyPlan(original),storedReplyPlan(candidate)) ? 'same' : 'different',
     outcome: original.decision === candidate.decision && original.reason === candidate.reason ? 'same' : 'different',
     answer: !before.evidence || !after.evidence || original.text === null || candidate.text === null ? 'unverified'
       : original.text === candidate.text ? 'same' : 'different',
@@ -267,4 +302,13 @@ export async function compareRuns(v: Viewer, id: string, otherId: string) {
     tools: { ...changes(toolIds(before.tools.items), toolIds(after.tools.items)),
       status: before.tools.nextCursor || after.tools.nextCursor ? 'partial' : 'recorded' },
   };
+}
+
+function sameActions(a: ReplyPlan, b: ReplyPlan) {
+  return (
+    a.messages.length === b.messages.length &&
+    a.messages.every((message, i) => message === b.messages[i]) &&
+    a.reaction?.kind === b.reaction?.kind &&
+    a.reaction?.targetMessageId === b.reaction?.targetMessageId
+  );
 }

@@ -1,3 +1,4 @@
+import type { ReplyPlan } from '../reply-behavior.js';
 import { BotError } from '../policy.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -24,7 +25,7 @@ export interface RunInput {
   kind: Kind;
   text?: string;
   permission?: Permission;
-  judge?: { instructions: string; threshold?: number; provider?: string; model?: string };
+  judge?: { threshold?: number; provider?: string; model?: string };
   blockedReason?: string;
   batchId?: string;
   mode?: 'human' | 'draft' | 'auto';
@@ -66,6 +67,7 @@ export interface RunRow {
   pins: Pin[];
   input: string | null;
   text: string | null;
+  replyPlan?: ReplyPlan | null;
   decision: Decision | 'running';
   reason: string | null;
   createdAt: Date;
@@ -86,7 +88,7 @@ export interface Step {
 export const columns = Prisma.sql`r.id,r.org_id "orgId",r.kind,r.principal_id "principalId",r.assistant_id "assistantId",
  r.revision_id "revisionId",r.bot_id "botId",r.account_id "accountId",r.thread_id "threadId",r.session_id "sessionId",
  r.bot_revision "botRevision",r.mode,r.permission,r.origin_id "originId",r.original_thread_id "originalThreadId",r.trigger_ids "triggerIds",r.pins,
- r.input,r.text,r.decision,r.reason,r.created_at "createdAt",r.finished_at "finishedAt"`;
+ r.input,r.text,r.reply_plan "replyPlan",r.decision,r.reason,r.created_at "createdAt",r.finished_at "finishedAt"`;
 
 export function startRun(i: RunInput) {
   const id = randomUUID();
@@ -165,11 +167,11 @@ export function pinRun(org: string, id: string, revisionId: string | null, pins:
     WHERE org_id=${org} AND id=${id} AND decision='running'`,
   );
 }
-export function finishRun(org: string, id: string, decision: Decision, reason: string, text: string) {
+export function finishRun(org: string, id: string, decision: Decision, reason: string, text: string, replyPlan?: ReplyPlan) {
   return tenantTransaction(
     (
       tx,
-    ) => tx.$executeRaw`UPDATE chatbot_runs SET decision=${decision},reason=${reason},text=${text},finished_at=now()
+    ) => tx.$executeRaw`UPDATE chatbot_runs SET decision=${decision},reason=${reason},text=${text},reply_plan=${replyPlan ? JSON.stringify(replyPlan) : null}::jsonb,finished_at=now()
     WHERE org_id=${org} AND id=${id} AND decision='running'`,
   );
 }

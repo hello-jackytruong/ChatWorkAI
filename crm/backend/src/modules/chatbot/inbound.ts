@@ -46,13 +46,13 @@ export async function observeChannelEvent(
     const [echo] = await tx.$queryRaw<
       { status: string }[]
     >`SELECT status FROM chatbot_deliveries WHERE org_id=${org} AND chat_thread_id=${threadId}
-      AND (remote_id=${event.remoteId} OR status IN ('dispatching','unknown')) ORDER BY (remote_id IS NOT DISTINCT FROM ${event.remoteId}) DESC LIMIT 1`;
+      AND action_type='text' AND (remote_id=${event.remoteId} OR (status IN ('dispatching','unknown') AND text=${event.content})) ORDER BY (remote_id IS NOT DISTINCT FROM ${event.remoteId}) DESC LIMIT 1`;
     if (echo) {
       if (echo.status === 'dispatching' || echo.status === 'unknown')
         await tx.$executeRaw`UPDATE messages SET sent_via='pending',metadata='{}'::jsonb WHERE id=${messageId} AND conversation_id=${conversation} AND sent_via='user_native'`;
       return;
     }
-    await humanAction(tx, thread, 'manual', bot.config.holdMinutes ?? 10, null);
+    await humanAction(tx, thread, 'observed_manual', bot.config.holdMinutes ?? 10, null);
     return;
   }
   const meta = {

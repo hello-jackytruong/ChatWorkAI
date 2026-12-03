@@ -2,6 +2,7 @@ import { confirmMcpEffect, mcpRequest } from './mcp-confirmation.js';
 import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
 import {requireChatbotSchema} from './schema-readiness.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
@@ -32,8 +33,12 @@ import {
   type Db,
 } from './store.js';
 
+import { approvedReplyGrounded } from './engine/context.js';
 import { runEvidenceAvailable } from './engine/history.js';
 import { staffReplyAvailable } from './assistance.js';
+import { eligibleReactionTargets } from './delivery-reaction.js';
+import { enqueueReplyPlan } from './reply-queue.js';
+import { defaultReplyBehavior, parseApprovedReplyPlan, type ReplyPlan } from './reply-behavior.js';
 import { matchingReceipts, reconcileDelivery } from './reconciliation.js';
 
 const prefix = '/api/v1/chatbot';
@@ -78,6 +83,7 @@ async function conversation(req: FastifyRequest, id: string, action: 'chat' | 'r
       id: true,
       externalThreadId: true,
       zaloAccountId: true,
+      threadType: true,
       zaloAccount: { select: { ownerUserId: true, privacyMode: true } },
     },
   });
@@ -165,6 +171,17 @@ export async function registerBotRoutes(app: FastifyInstance) {
         ...(sameAssistant ? {} : { permission: 'suggest', documentIds: [], toolIds: [] }),
         ...changes,
       };
+      if (Object.hasOwn(changes, 'replyBehavior')) {
+        const update = object(changes.replyBehavior);
+        const prior = old?.config.replyBehavior ?? defaultReplyBehavior();
+        settings.replyBehavior = {
+          ...prior,
+          ...update,
+          aliases: Object.hasOwn(update, 'aliases')
+            ? { ...prior.aliases, ...object(update.aliases) }
+            : prior.aliases,
+        };
+      } else if (creating) settings.replyBehavior = defaultReplyBehavior();
       if (!sameAssistant || changes.exceptions !== undefined) {
         const prior = sameAssistant ? old?.config.exceptions ?? [] : [];
         if (Array.isArray(settings.exceptions)) settings.exceptions = settings.exceptions.map(value => {
@@ -178,6 +195,17 @@ export async function registerBotRoutes(app: FastifyInstance) {
       if (changes.automateGroups === undefined && (settings.audience !== 'all' || settings.replyWhen !== 'auto'))
         settings.automateGroups = false;
       const config = parseConfig(settings);
+      const replyBehaviorChanged =
+        !!old &&
+        Object.hasOwn(changes, 'replyBehavior') &&
+        !isDeepStrictEqual(old.config.replyBehavior, config.replyBehavior);
+      if (old?.enabled && mode !== 'auto' && replyBehaviorChanged) {
+        const [automatic] = await tx.$queryRaw<{ active: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM chatbot_threads WHERE org_id=${u.orgId}
+            AND account_id IN (${Prisma.join(accountIds)}) AND mode_override='auto') AS active`;
+        if (automatic.active && !(await actorHasGrants(tx, u.orgId, u.id, [['chatbot_auto', 'access']])))
+          inaccessible();
+      }
       if (patScope && (mode === 'auto' || config.acceptFriends))
         throw new BotError('Cấu hình gửi tự động và kết bạn được quản lý trong CRM.', 403);
       const avatar =
@@ -186,7 +214,7 @@ export async function registerBotRoutes(app: FastifyInstance) {
         (config.acceptFriends && !old?.config.acceptFriends) ||
         (mode === 'auto' && old?.mode !== 'auto') ||
         (old && (accountIds.some(id => !old.accountIds.includes(id)) ||
-          (old.enabled && (old.assistantId !== assistant ||
+          (old.enabled && (replyBehaviorChanged || old.assistantId !== assistant ||
             config.audience !== old.config.audience || config.replyWhen !== old.config.replyWhen ||
             ['groups', 'people', 'blocked', 'exceptions', 'skipLabels', 'startTime', 'endTime', 'escalatePrivate', 'staffContact']
               .some(key => Object.hasOwn(changes, key))))))
@@ -362,17 +390,22 @@ function registerThreadRoutes(app: FastifyInstance) {
     return transaction(org, async (tx) => {
       const bot = await binding(tx, org, conv.zaloAccountId);
       const [pending] = await tx.$queryRaw<
-        { id: string; status: string }[]
-      >`SELECT id,CASE WHEN status='dispatching' AND updated_at<now()-interval '3 minutes'
-          THEN 'unknown' ELSE status END status FROM chatbot_deliveries
+        { id: string; status: string; actionType: string; reactionKind: string | null; targetMessageId: string | null;
+          attemptId: string | null; updatedAt: Date; targetText: string | null }[]
+      >`SELECT d.id,d.action_type "actionType",d.reaction_kind "reactionKind",d.target_message_id "targetMessageId",
+        d.attempt_id "attemptId",coalesce(d.attempt_started_at,d.updated_at) "updatedAt",
+        (SELECT left(m.content,240) FROM messages m WHERE m.id=d.target_message_id AND m.conversation_id=d.thread_id AND NOT m.is_deleted) "targetText",
+        CASE WHEN status='dispatching' AND updated_at<now()-interval '3 minutes'
+          THEN 'unknown' ELSE status END status FROM chatbot_deliveries d
         WHERE org_id=${org} AND thread_id=${conv.id} AND status IN ('unknown','dispatching') ORDER BY created_at LIMIT 1`;
       const receipts =
-        pending?.status === 'unknown' ? await matchingReceipts(tx, org, conv.id, pending.id) : [];
+        pending?.status === 'unknown' && pending.actionType === 'text' ? await matchingReceipts(tx, org, conv.id, pending.id) : [];
       if (!bot)
         return {
           receipts,
           deliveryId: pending?.id ?? null,
           deliveryStatus: pending?.status ?? null,
+          pendingAction: pending ?? null,
           mode: 'human',
           override: null,
           epoch: 0,
@@ -403,6 +436,7 @@ function registerThreadRoutes(app: FastifyInstance) {
         receipts,
         deliveryId: pending?.id ?? null,
         deliveryStatus: pending?.status ?? null,
+        pendingAction: pending ?? null,
         mode: bot.enabled ? (thread?.override ?? bot.mode) : 'human',
         override: thread?.override ?? null,
         epoch: thread?.epoch ?? 0,
@@ -417,15 +451,15 @@ function registerThreadRoutes(app: FastifyInstance) {
       id = paramId(req),
       body = object(req.body);
     const [ref] = await scopedSql.$queryRaw<
-      { conversation: string }[]
-    >`SELECT thread_id AS conversation FROM chatbot_deliveries WHERE org_id=${u.orgId} AND id=${id}`;
+      { conversation: string; actionType: string }[]
+    >`SELECT thread_id AS conversation,action_type "actionType" FROM chatbot_deliveries WHERE org_id=${u.orgId} AND id=${id}`;
     if (!ref) missing();
     const conv = await conversation(req, ref.conversation, 'chat');
     await access(req, [conv.zaloAccountId], 'admin');
     confirmMcpEffect(req, body.confirmReconcile);
     const outcome = body.outcome;
     if (outcome !== 'confirmed' && outcome !== 'not_sent') throw new BotError('Chọn kết quả đối soát.');
-    const message = outcome === 'confirmed' ? word(body.messageId) : null,
+    const message = outcome === 'confirmed' && ref.actionType === 'text' ? word(body.messageId) : null,
       note = word(body.note, 1000);
     return transaction(u.orgId, (tx) =>
       reconcileDelivery(tx, u.orgId, conv.id, id, u.id, outcome, message, note),
@@ -445,17 +479,26 @@ function registerThreadRoutes(app: FastifyInstance) {
         revision: number;
         epoch: number;
         createdAt: Date;
+        originalPlan: ReplyPlan | null; replyPlan: ReplyPlan | null; messageIds: string[]; chatThreadId: string;
       })[]
     >`
-      SELECT d.id,d.run_id AS "runId",d.original_text AS "originalText",r.decision,d.text,d.status,d.revision,d.epoch,d.created_at AS "createdAt"
+      SELECT d.id,d.run_id AS "runId",d.original_text AS "originalText",r.decision,d.text,d.status,d.revision,d.epoch,d.created_at AS "createdAt",
+        d.original_plan "originalPlan",d.edited_plan "replyPlan",d.message_ids "messageIds",d.thread_id "chatThreadId"
       FROM chatbot_drafts d JOIN chatbot_runs r ON r.id=d.run_id AND r.org_id=d.org_id AND r.kind='customer'
         AND r.account_id=d.account_id AND r.thread_id=d.conversation_id AND r.bot_id=d.bot_id
       WHERE d.org_id=${org} AND d.account_id=${conv.zaloAccountId} AND d.conversation_id=${conv.id} ORDER BY d.created_at DESC LIMIT 40`;
     const drafts = [];
+    const bot = candidates.length ? await binding(scopedSql, org, conv.zaloAccountId) : undefined;
     for (const draft of candidates) {
       if (await draftEvidenceAvailable(org, draft)) {
-        const { originalText, decision, ...visible } = draft;
-        drafts.push(visible);
+        const { originalText, decision, messageIds, chatThreadId, ...visible } = draft;
+        drafts.push({
+          ...visible,
+          replyBehavior: bot?.config.replyBehavior ?? null,
+          targets: draft.originalPlan
+            ? await replyTargets(scopedSql, org, conv.zaloAccountId, conv.id, chatThreadId, messageIds)
+            : [],
+        });
       }
     }
     return { drafts };
@@ -467,9 +510,7 @@ function registerThreadRoutes(app: FastifyInstance) {
         id = paramId(req),
         body = object(req.body);
       if (verb === 'approve') confirmMcpEffect(req, body.confirmSend);
-      const [ref] = await scopedSql.$queryRaw<
-        (DraftEvidence & { id: string })[]
-      >`SELECT d.conversation_id AS id,
+      const [ref] = await scopedSql.$queryRaw<(DraftEvidence & { id: string })[]>`SELECT d.conversation_id AS id,
       d.run_id AS "runId",d.original_text AS "originalText",r.decision FROM chatbot_drafts d
       JOIN chatbot_runs r ON r.org_id=d.org_id AND r.id=d.run_id AND r.kind='customer'
         AND r.thread_id=d.conversation_id AND r.account_id=d.account_id AND r.bot_id=d.bot_id
@@ -491,6 +532,8 @@ function registerThreadRoutes(app: FastifyInstance) {
             bot_revision: number;
             run_id: string;
             message_ids: string[];
+            original_plan: ReplyPlan | null;
+            edited_plan: ReplyPlan | null;
           }[]
         >`SELECT * FROM chatbot_drafts WHERE id=${id} AND org_id=${org} FOR UPDATE`;
         if (
@@ -511,23 +554,94 @@ function registerThreadRoutes(app: FastifyInstance) {
           (thread.override ?? bot.mode) === 'human'
         )
           stale();
-        const text = verb === 'approve' ? word(body.text ?? draft.text, 10000) : draft.text;
+        let plan = draft.edited_plan;
+        let text = draft.text;
+        if (verb === 'approve') {
+          if (body.replyPlan !== undefined) {
+            if (body.text !== undefined) throw new BotError('Chọn một định dạng duyệt nháp.');
+            const targets = await replyTargets(tx, org, conv.zaloAccountId, conv.id, thread.id, draft.message_ids);
+            plan = parseApprovedReplyPlan(
+              body.replyPlan,
+              ref.decision === 'needs_staff' ? undefined : bot.config.replyBehavior,
+              new Set(targets.map((t) => t.id)),
+            );
+            text = plan.messages.join('\n');
+          } else {
+            if (draft.original_plan && (draft.original_plan.reaction || draft.original_plan.messages.length !== 1))
+              throw new BotError('Mở bản nháp trong Inbox để xem và duyệt từng thao tác.', 409);
+            text = word(body.text ?? draft.text, 10000);
+            plan = parseApprovedReplyPlan(
+              { version: 1, messages: [text], reaction: null },
+              bot.config.replyBehavior,
+              new Set(),
+            );
+          }
+        }
+        if (
+          verb === 'approve' &&
+          plan &&
+          (draft.original_plan || body.replyPlan !== undefined) &&
+          ref.decision === 'reply' &&
+          !(await approvedReplyGrounded(org, draft.run_id, plan, conv.threadType === 'group'))
+        )
+          throw new BotError('Nội dung duyệt có dữ kiện chưa được nguồn của lượt xác nhận.', 409);
         if (verb === 'approve' && !sendsOn())
           throw new BotError('Đường gửi chưa được bật. Bản nháp vẫn được giữ.', 409);
         const session = verb === 'approve' ? approvalSession(u) : null;
-        if (session && !await approverCanDispatch(tx, org, u.id, conv.zaloAccountId, {
-          approval_session_id: session.sessionId, approval_token_version: session.tokenVersion,
-        })) inaccessible();
+        if (
+          session &&
+          !(await approverCanDispatch(tx, org, u.id, conv.zaloAccountId, {
+            approval_session_id: session.sessionId,
+            approval_token_version: session.tokenVersion,
+          }))
+        )
+          inaccessible();
         const status = verb === 'approve' ? 'approved' : 'dismissed';
-        await tx.$executeRaw`UPDATE chatbot_drafts SET status=${status},revision=revision+1,text=${text},approved_by=${u.id} WHERE org_id=${org} AND id=${id}`;
-        const jobs = session ? await tx.$queryRaw<{ id: string }[]>`INSERT INTO chatbot_deliveries(org_id,thread_id,chat_thread_id,bot_id,run_id,account_id,epoch,bot_revision,text,trigger_ids,
-          approved_by,approval_session_id,approval_token_version,mcp_provenance)
-        VALUES(${org},${conv.id},${thread.id},${bot.id},${draft.run_id},${conv.zaloAccountId},${thread.epoch},${bot.revision},${text},${draft.message_ids}::text[],
-          ${u.id},${session.sessionId},${session.tokenVersion},
-          ${req.mcpProvenance ? JSON.stringify(req.mcpProvenance) : null}::jsonb) RETURNING id` : [];
-        return { status, runId: draft.run_id, ...(req.mcpProvenance && jobs[0] && { operationId: jobs[0].id }) };
+        await tx.$executeRaw`UPDATE chatbot_drafts SET status=${status},revision=revision+1,text=${text},
+          edited_plan=${plan ? JSON.stringify(plan) : null}::jsonb,approved_by=${u.id} WHERE org_id=${org} AND id=${id}`;
+        const jobs =
+          session && plan
+            ? await enqueueReplyPlan(
+                tx,
+                {
+                  org,
+                  conversationId: conv.id,
+                  threadId: thread.id,
+                  botId: bot.id,
+                  runId: draft.run_id,
+                  accountId: conv.zaloAccountId,
+                  epoch: thread.epoch,
+                  botRevision: bot.revision,
+                  triggerIds: draft.message_ids,
+                  approvedBy: u.id,
+                  sessionId: session.sessionId,
+                  tokenVersion: session.tokenVersion,
+                  mcpProvenance: req.mcpProvenance,
+                  kind: ref.decision === 'needs_staff' ? 'staff_reply' : 'reply',
+                },
+                plan,
+              )
+            : [];
+        return {
+          status,
+          runId: draft.run_id,
+          ...(jobs.length && { operationIds: jobs.map((j) => j.id) }),
+          ...(req.mcpProvenance && jobs[0] && { operationId: jobs[0].id }),
+        };
       });
     });
+}
+
+async function replyTargets(
+  db: Db,
+  org: string,
+  accountId: string,
+  conversationId: string,
+  threadId: string,
+  triggerIds: string[],
+) {
+  const eligible = await eligibleReactionTargets(db, { org, accountId, conversationId, threadId, triggerIds });
+  return eligible.map(({ messageId, text }) => ({ id: messageId, text }));
 }
 
 type DraftEvidence = { runId: string; originalText: string; decision: string };

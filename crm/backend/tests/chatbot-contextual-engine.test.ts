@@ -1,0 +1,481 @@
+import { createServer } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createChatbotDb } from './chatbot-db-fixture.js';
+import { parseConfig } from '../src/modules/chatbot/policy.js';
+import type { RunInput } from '../src/modules/chatbot/engine/store.js';
+
+vi.mock('../src/modules/ai/providers/provider-http.js', async (load) => {
+  const { mockChatbotProviderHttp } = await import('./chatbot-db-fixture.js');
+  return mockChatbotProviderHttp(await load<typeof import('../src/modules/ai/providers/provider-http.js')>());
+});
+
+describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns on PostgreSQL', () => {
+  let db: Awaited<ReturnType<typeof createChatbotDb>>;
+  let run: typeof import('../src/modules/chatbot/engine/run.js').runAssistant;
+  let prisma: typeof import('../src/shared/database/prisma-client.js').prisma;
+  const wire: { path: string; messages: { role: string; content: string }[] }[] = [];
+  let answer: unknown;
+  let whileAnswering: (() => Promise<unknown>) | undefined;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    await whileAnswering?.();
+    wire.push({ path: req.url!, messages: body.messages ?? body.input });
+    const content = JSON.stringify(answer);
+    const response = req.url?.endsWith('/responses')
+      ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }
+      : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] };
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(response));
+  });
+  const cfg = parseConfig({
+    audience: 'all',
+    replyBehavior: { reactionsEnabled: true, splitMode: 'contextual', aliases: { heart: '[YÊU]' } },
+  });
+  const input: RunInput = {
+    orgId: 'org',
+    principalId: 'manager',
+    assistantId: 'assistant',
+    accountId: 'nick',
+    threadId: 'thread',
+    kind: 'customer',
+    revisionId: 'chat',
+    botConfig: cfg,
+    permission: 'suggest',
+    recheck: async () => true,
+    triggerIds: ['a', 'b'],
+    policyContext: {
+      accountId: 'nick',
+      chatId: 'group',
+      group: true,
+      mentioned: true,
+      labels: [],
+      now: new Date(),
+      timezone: 'UTC',
+      mode: 'draft',
+      enabled: true,
+      hold: false,
+    },
+  };
+  beforeAll(async () => {
+    db = await createChatbotDb();
+    vi.stubEnv('DATABASE_URL', db.url);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:' + (server.address() as { port: number }).port);
+    await db.pool.query(`INSERT INTO organizations(id,name,updated_at) VALUES('org','Fixture',now());
+      INSERT INTO users(id,org_id,password_hash,full_name,role,updated_at) VALUES('manager','org','fixture','Manager','owner',now());
+      INSERT INTO zalo_accounts(id,org_id,owner_user_id,privacy_mode) VALUES('nick','org','manager','sub');
+      INSERT INTO conversations(id,org_id,zalo_account_id,"threadType",external_thread_id) VALUES('thread','org','nick','group','group');
+      INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,quote,sent_at) VALUES
+        ('prior','thread','contact','uid-A','Cho em xin lịch',null,now()-interval '3 days'),
+        ('promise','thread','self','uid-shop','Em gửi lịch nhé?','{"ownerId":"uid-A"}',now()-interval '2 days'),
+        ('a','thread','contact','uid-B','Cảm ơn [YÊU]',null,now()-interval '1 day'),
+        ('b','thread','contact','uid-B','Ok',null,now());
+      INSERT INTO app_settings(id,org_id,setting_key,value_plain,updated_at) VALUES('key','org','ai_openai_api_key','fixture',now());`);
+    await db.pool.query(
+      "UPDATE messages SET zalo_msg_id=CASE id WHEN 'a' THEN '901' WHEN 'b' THEN '902' ELSE NULL END",
+    );
+    const draft = {
+      name: 'Agent',
+      role: '',
+      prompt: 'Quy tắc {{reply.heart}}. Giữ lời hứa ngay trước lượt khách xác nhận.',
+      provider: 'openai',
+      model: 'gpt-4.1',
+      reasoning: 'default',
+      toolAllowlist: [],
+      skillRevisionIds: [],
+    };
+    await db.pool.query("INSERT INTO chatbot_assistants(id,org_id,draft) VALUES('assistant','org',$1)", [draft]);
+    for (const [revision, model] of [
+      ['chat', 'gpt-4.1'],
+      ['responses', 'gpt-5.6-luna'],
+    ])
+      await db.pool.query(
+        "INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by) VALUES($1,'org','assistant',$2,$3,'manager')",
+        [revision, revision === 'chat' ? 1 : 2, { ...draft, model }],
+      );
+    await db.pool.query("UPDATE chatbot_assistants SET published_revision_id='chat' WHERE id='assistant'");
+    run = (await import('../src/modules/chatbot/engine/run.js')).runAssistant;
+    prisma = (await import('../src/shared/database/prisma-client.js')).prisma;
+  }, 180000);
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    if (server.listening) await new Promise<void>((done) => server.close(() => done()));
+    await db?.close();
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['chat', 'responses'])(
+    'maps only trigger references and restores the original proposal for %s',
+    async (revisionId) => {
+      answer = {
+        decision: 'reply',
+        reason: 'closing_ack',
+        messages: ['A', 'B', 'C', 'D'],
+        reaction: { kind: 'like', target: 'm1' },
+      };
+      const batch = { ...input, revisionId, batchId: 'batch-' + revisionId };
+      const result = await run(batch);
+      expect(result).toMatchObject({
+        decision: 'reply',
+        text: 'A\nB\nC\nD',
+        replyPlan: { version: 1, messages: ['A', 'B', 'C\nD'], reaction: { kind: 'like', targetMessageId: 'a' } },
+      });
+      const request = wire.at(-1)!;
+      expect(request.path).toContain(revisionId === 'chat' ? '/chat/completions' : '/responses');
+      expect(request.messages[0].content).toContain('Quy tắc [YÊU]');
+      expect(request.messages[0].content).not.toContain('{{reply.');
+      expect(request.messages[0].content).not.toMatch(/Lời chào|Yêu cầu thả tim hoặc thích|When a price, policy/);
+      const data = JSON.parse(request.messages[1].content);
+      expect(data.triggers.map((v: { ref: string }) => v.ref)).toEqual(['m1', 'm2']);
+      expect(data.reactionTargets).toEqual(['m1', 'm2']);
+      expect(data.history[1].quotedSpeaker).toBe(data.history[0].speaker);
+      expect(data.triggers[0].speaker).not.toBe(data.history[0].speaker);
+      expect(JSON.stringify(data)).not.toContain('uid-');
+      const n = wire.length;
+      expect(await run(batch)).toEqual(result);
+      expect(wire.length).toBe(n);
+    },
+  );
+
+  it('keeps the preceding promise even at the 40-input limit and blocks an unsupported later price', async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => 'new-' + i);
+    await db.pool.query(
+      `INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,sent_at)
+      SELECT id,'thread','contact','uid-B','Hsk',now()+interval '1 day' FROM unnest($1::text[]) id`,
+      [ids],
+    );
+    answer = {
+      decision: 'reply',
+      reason: 'answer',
+      messages: ['Xin chào', 'Lớp HSK3', 'Học phí 99 triệu'],
+      reaction: null,
+    };
+    expect(await run({ ...input, triggerIds: ids })).toMatchObject({
+      decision: 'needs_staff',
+      reason: 'missing_evidence',
+      replyPlan: { messages: [], reaction: null },
+    });
+    const data = JSON.parse(wire.at(-1)!.messages[1].content);
+    expect(data.history.map((v: { content: string }) => v.content)).toContain('Em gửi lịch nhé?');
+    expect(data.triggers).toHaveLength(40);
+  });
+
+  it("excludes undeliverable targets and validates the provider's turn-level closing judgement", async () => {
+    answer = { decision: 'reply', reason: 'closing_ack', messages: [], reaction: { kind: 'like', target: 'm1' } };
+    await db.pool
+      .query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,zalo_msg_id,sent_at)
+      VALUES('invalid-target','thread','contact','uid-B','Ok','local-only',now())`);
+    expect(await run({ ...input, triggerIds: ['invalid-target'] })).toMatchObject({
+      decision: 'silent',
+      replyPlan: { messages: [], reaction: null },
+    });
+    expect(JSON.parse(wire.at(-1)!.messages[1].content).reactionTargets).toEqual([]);
+    const simulation = { ...input, kind: 'simulation' as const, threadId: undefined, triggerIds: [] };
+    expect(await run({ ...simulation, text: 'Cảm ơn nhưng mình đủ thông tin rồi' })).toMatchObject({
+      decision: 'reply',
+      replyPlan: { messages: [], reaction: { kind: 'like', targetMessageId: 'simulation:m1' } },
+    });
+    answer = { decision: 'reply', reason: 'open_request', messages: [], reaction: { kind: 'like', target: 'm1' } };
+    for (const text of ['Cảm ơn, em hỏi thêm hồ sơ gồm gì?', 'Ok nhưng chưa nhận lịch'])
+      expect(await run({ ...input, kind: 'simulation', threadId: undefined, triggerIds: [], text })).toMatchObject(
+        { decision: 'needs_staff', replyPlan: { messages: [], reaction: null } },
+      );
+  });
+
+  it('batches four rapid HSK fragments with the preceding question into one provider turn and one draft', async () => {
+    const { observeMessage } = await import('../src/modules/chatbot/inbound.js');
+    const { processNext } = await import('../src/modules/chatbot/worker.js');
+    const { transaction } = await import('../src/modules/chatbot/store.js');
+    const { withTenant } = await import('../src/shared/tenant/tenant-context.js');
+    vi.stubEnv('CHATBOT_ENABLED', 'true');
+    const nick = 'burst-nick',
+      conversation = 'burst-thread',
+      peer = 'burst-peer';
+    const preceding = 'Anh đang chuẩn bị thi chứng chỉ nào và ở cấp độ nào ạ?';
+    const fragments = ['Hsk', 'Cho a', '3', 'Sắp thi'];
+    const ids = ['burst-z', 'burst-a', 'burst-y', 'burst-b'];
+    await db.pool.query(
+      `INSERT INTO zalo_accounts(id,org_id,owner_user_id,privacy_mode) VALUES($1,'org','manager','sub')`,
+      [nick],
+    );
+    await db.pool.query(
+      `INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id)
+      VALUES($1,'org','zalo_personal',$1,$1)`,
+      [nick],
+    );
+    await db.pool.query(
+      `INSERT INTO chatbot_bots(id,org_id,assistant_id,name,mode,enabled,enabled_at,config,principal_id)
+      VALUES('burst-bot','org','assistant','Advisor','draft',true,now()-interval '1 hour',$1,'manager')`,
+      [cfg],
+    );
+    await db.pool.query("INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org',$1,'burst-bot')", [
+      nick,
+    ]);
+    await db.pool.query(
+      `INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id)
+      VALUES($1,'org',$2,$3)`,
+      [conversation, nick, peer],
+    );
+    await db.pool.query(
+      `INSERT INTO messages(id,conversation_id,sender_type,content,sent_at)
+      VALUES('burst-previous',$1,'self',$2,now()-interval '1 minute')`,
+      [conversation, preceding],
+    );
+
+    // PostgreSQL now() is fixed throughout the transaction: all four events arrive in the same collection window.
+    await transaction('org', async (tx) => {
+      for (const [index, content] of fragments.entries()) {
+        const id = ids[index],
+          remote = String(7100 + index);
+        await tx.$executeRaw`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,zalo_msg_id,sent_at)
+          VALUES(${id},${conversation},'contact',${peer},${content},${remote},now())`;
+        await observeMessage(tx, 'org', conversation, id, {
+          accountId: nick,
+          threadId: peer,
+          threadType: 'user',
+          senderUid: peer,
+          senderName: 'Khách',
+          content,
+          contentType: 'text',
+          msgId: remote,
+          timestamp: Date.now(),
+          isSelf: false,
+        });
+      }
+    });
+    const clock = await db.pool.query(
+      `SELECT extract(epoch FROM ready_at-batch_started_at)::int seconds
+      FROM chatbot_threads WHERE conversation_id=$1`,
+      [conversation],
+    );
+    expect(clock.rows).toEqual([{ seconds: 5 }]);
+    await db.pool.query('UPDATE chatbot_threads SET ready_at=now() WHERE conversation_id=$1', [conversation]);
+
+    // Script only the external model answer. Ingress, batching, prompt assembly, persistence and draft creation are real.
+    const text = 'Anh sắp thi HSK 3. Anh muốn ôn phần nào trước ạ?';
+    answer = { decision: 'reply', reason: 'answer', messages: [text], reaction: null };
+    const calls = wire.length;
+    const next = () => withTenant('org', () => processNext('org', nick));
+    expect(await next()).toBe(true);
+    expect(await next()).toBe(false);
+    expect(wire).toHaveLength(calls + 1);
+    const data = JSON.parse(wire[calls].messages[1].content);
+    expect(data.history.map((line: { content: string }) => line.content)).toEqual([preceding]);
+    expect(data.triggers.map((line: { ref: string; content: string }) => [line.ref, line.content])).toEqual(
+      fragments.map((content, index) => ['m' + (index + 1), content]),
+    );
+    const rows = await db.pool.query(
+      `SELECT r.trigger_ids,r.reply_plan,d.run_id FROM chatbot_runs r
+      LEFT JOIN chatbot_drafts d ON d.run_id=r.id WHERE r.thread_id=$1`,
+      [conversation],
+    );
+    expect(rows.rows).toEqual([
+      {
+        trigger_ids: ids,
+        reply_plan: { version: 1, messages: [text], reaction: null },
+        run_id: expect.any(String),
+      },
+    ]);
+  });
+
+  it('makes promised course information available to a one-word follow-up', async () => {
+    const { approvedReplyGrounded } = await import('../src/modules/chatbot/engine/context.js');
+    await db.pool.query(`INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id)
+      VALUES('schedule-thread','org','nick','peer-schedule');
+      INSERT INTO messages(id,conversation_id,sender_type,content,sent_at)
+      VALUES('offer','schedule-thread','self','Em gửi lịch HSK3 nhé?',now()-interval '1 minute'),
+        ('accepted','schedule-thread','contact','Ok',now());
+      INSERT INTO chatbot_documents(id,org_id,title,created_by) VALUES('schedule','org','Lịch học HSK3','manager');
+      INSERT INTO chatbot_document_versions(id,org_id,document_id,revision,filename,mime,content_hash,original,state,effective_from)
+        VALUES('schedule-v1','org','schedule',1,'schedule.txt','text/plain','fixture','fixture','published',now());
+      INSERT INTO chatbot_document_chunks(id,org_id,version_id,position,locator,text,words,heading_words)
+        VALUES('schedule-c1','org','schedule-v1',0,'{}','Lịch học HSK3 thứ Hai lúc 19h','{lich,hoc,hsk3}','{hsk3}')`);
+    answer = {
+      decision: 'reply',
+      reason: 'accepted_offer',
+      messages: ['Thứ Hai lúc 19h ạ.'],
+      reaction: null,
+    };
+    const result = await run({
+      ...input,
+      threadId: 'schedule-thread',
+      triggerIds: ['accepted'],
+      policyContext: { ...input.policyContext!, group: false },
+    });
+    expect(result).toMatchObject({
+      decision: 'reply',
+      replyPlan: { messages: ['Thứ Hai lúc 19h ạ.'] },
+    });
+    const plan = { version: 1 as const, messages: ['Thứ Hai lúc 19h ạ.'], reaction: null };
+    await expect(approvedReplyGrounded('org', result.id, plan, false)).resolves.toBe(true);
+    await expect(approvedReplyGrounded('org', result.id, {
+      ...plan,
+      messages: ['Thứ Hai lúc 20h ạ.'],
+    }, false)).resolves.toBe(false);
+    const request = wire.at(-1)!.messages;
+    expect(request[0].content).toContain('Giữ lời hứa ngay trước lượt khách xác nhận.');
+    const data = JSON.parse(request[1].content);
+    expect(data.history[0].content).toBe('Em gửi lịch HSK3 nhé?');
+    expect(data.triggers[0].content).toBe('Ok');
+    expect(data.evidence[0].chunkId).toBe('schedule-c1');
+  });
+
+  it('replays original bot aliases and pinned speakers after a revision change while current replay uses the new catalog', async () => {
+    const { replay } = await import('../src/modules/chatbot/engine/replay.js');
+    const { getRun } = await import('../src/modules/chatbot/engine/store.js');
+    const { actorViewer } = await import('../src/modules/chatbot/catalog/scope.js');
+    await db.pool.query(
+      `INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id) VALUES('nick','org','zalo_personal','nick','nick')`,
+    );
+    await db.pool.query(
+      `INSERT INTO chatbot_bots(id,org_id,assistant_id,name,enabled,mode,config,principal_id)
+      VALUES('bot','org','assistant','Advisor',true,'draft',$1,'manager')`,
+      [cfg],
+    );
+    await db.pool.query(`INSERT INTO chatbot_bindings(org_id,account_id,bot_id) VALUES('org','nick','bot')`);
+    await db.pool.query(
+      `INSERT INTO chatbot_bot_revisions(org_id,bot_id,revision,snapshot) VALUES('org','bot',1,$1)`,
+      [{ config: cfg }],
+    );
+    answer = { decision: 'reply', reason: 'closing_ack', messages: [], reaction: { kind: 'heart', target: 'm1' } };
+    const original = await getRun('org', (await run({ ...input, botId: 'bot', botRevision: 1 })).id);
+    const priorData = JSON.parse(wire.at(-1)!.messages[1].content);
+    const next = parseConfig({
+      ...cfg,
+      replyBehavior: { ...cfg.replyBehavior, aliases: { ...cfg.replyBehavior!.aliases, heart: '[THANKS]' } },
+    });
+    await db.pool.query("UPDATE chatbot_bots SET revision=2,config=$1 WHERE id='bot'", [next]);
+    const viewer = () => actorViewer('org', 'manager', true);
+    for (const [revision, alias] of [
+      ['original', '[YÊU]'],
+      ['current', '[THANKS]'],
+    ]) {
+      const result = await replay(viewer, original, { revision });
+      expect(result).toMatchObject({
+        decision: 'reply',
+        replyPlan: { messages: [], reaction: { kind: 'heart', targetMessageId: 'a' } },
+      });
+      expect(wire.at(-1)!.messages[0].content).toContain('Quy tắc ' + alias);
+      const data = JSON.parse(wire.at(-1)!.messages[1].content);
+      expect(data.history).toEqual(priorData.history);
+      expect(data.triggers).toEqual(priorData.triggers);
+    }
+    expect((await db.pool.query('SELECT count(*)::int n FROM chatbot_deliveries')).rows[0].n).toBe(0);
+  });
+
+  it('hides every part when a pinned message is recalled during generation', async () => {
+    await db.pool
+      .query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,zalo_msg_id,sent_at)
+      VALUES('recalled','thread','contact','uid-B','Chào bạn','904',now())`);
+    answer = {
+      decision: 'reply',
+      reason: 'answer',
+      messages: ['Một', 'Hai'],
+      reaction: { kind: 'heart', target: 'm1' },
+    };
+    whileAnswering = () => db.pool.query("UPDATE messages SET is_deleted=true WHERE id='recalled'");
+    try {
+      expect(await run({ ...input, triggerIds: ['recalled'] })).toMatchObject({
+        decision: 'needs_staff',
+        reason: 'evidence_unavailable',
+        text: '',
+        replyPlan: { messages: [], reaction: null },
+      });
+    } finally {
+      whileAnswering = undefined;
+    }
+  });
+
+  it('returns the committed proposal if a concurrent completion wins', async () => {
+    const saved = { version: 1, messages: ['Tin đã ghim'], reaction: { kind: 'like', targetMessageId: 'b' } };
+    answer = { decision: 'reply', reason: 'answer', messages: ['Tin muộn'], reaction: null };
+    whileAnswering = () =>
+      db.pool.query(
+        `UPDATE chatbot_runs SET decision='reply',reason='answer',text='Tin đã ghim',
+      reply_plan=$1,finished_at=now() WHERE batch_id='competing'`,
+        [saved],
+      );
+    try {
+      expect(await run({ ...input, batchId: 'competing' })).toMatchObject({
+        decision: 'reply',
+        text: 'Tin đã ghim',
+        replyPlan: saved,
+      });
+    } finally {
+      whileAnswering = undefined;
+    }
+  });
+
+  it('checks the edited draft against its pinned question and factual sources before approving', async () => {
+    const { approvedReplyGrounded } = await import('../src/modules/chatbot/engine/context.js');
+    await db.pool
+      .query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,content,zalo_msg_id,sent_at)
+      VALUES('fees-question','thread','contact','uid-B','Học phí HSK3?','905',now());
+      INSERT INTO chatbot_documents(id,org_id,title,created_by) VALUES('fees','org','Bảng học phí HSK3','manager');
+      INSERT INTO chatbot_document_versions(id,org_id,document_id,revision,filename,mime,content_hash,original,state,effective_from)
+        VALUES('fees-v1','org','fees',1,'fees.txt','text/plain','fixture','fixture','published',now());
+      INSERT INTO chatbot_document_chunks(id,org_id,version_id,position,locator,text,words,heading_words)
+        VALUES('fees-c1','org','fees-v1',0,'{}','Học phí HSK3 là 1 triệu đồng','{hoc,phi,hsk3}','{hsk3}')`);
+    answer = { decision: 'reply', reason: 'answer', messages: ['HSK3 học phí 1 triệu đồng'], reaction: null };
+    const original = await run({ ...input, triggerIds: ['fees-question'] });
+    expect(original.decision).toBe('reply');
+    const check = (messages: string[]) =>
+      approvedReplyGrounded('org', original.id, { version: 1, messages, reaction: null });
+    expect(await check(['Lớp HSK3', 'Học phí 1.000.000 đồng'])).toBe(true);
+    expect(await check(['Lớp HSK3', 'Học phí 1.000.000 đồng', 'Cọc 900k'])).toBe(false);
+    await db.pool.query("UPDATE chatbot_document_versions SET state='revoked' WHERE id='fees-v1'");
+    expect(await check(['Lớp HSK3', 'Học phí 1.000.000 đồng'])).toBe(false);
+  });
+
+  it('rejects invalid action criteria before saving a regression case', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { default: jwt } = await import('@fastify/jwt');
+    const { signFixtureAccess } = await import('./auth-session-fixture.js');
+    const { registerEngineRoutes } = await import('../src/modules/chatbot/engine/routes.js');
+    const app = Fastify();
+    try {
+      await app.register(jwt, { secret: 'contextual-engine-fixture-secret' });
+      await app.register(registerEngineRoutes);
+      const origin = await run({ ...input, blockedReason: 'fixture' });
+      const authorization = 'Bearer ' + (await signFixtureAccess(app, db.pool, 'manager', 'org'));
+      const save = (criteria: object) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/chatbot/runs/' + origin.id + '/cases',
+          headers: { authorization },
+          payload: { expectedVerdict: 'reply', ...criteria },
+        });
+      for (const bad of [
+        { expectedMessageCount: '11' },
+        { expectedReaction: 'smile' },
+        { expectedReactionTarget: '0' },
+        { expectedReactionTarget: 41 },
+        { expectedMessageCount: 0 },
+      ])
+        expect((await save(bad)).statusCode).toBe(422);
+      const expected = { expectedMessageCount: '0', expectedReaction: 'heart', expectedReactionTarget: '40' };
+      const good = await save(expected);
+      expect(good.statusCode, good.body).toBe(200);
+      expect(good.json().expectation).toMatchObject(expected);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps free-text simulation targets separate from channel IDs and owner instructions', async () => {
+    answer = { decision: 'reply', reason: 'closing_ack', messages: [], reaction: { kind: 'heart', target: 'm1' } };
+    expect(
+      await run({ ...input, threadId: undefined, triggerIds: [], kind: 'simulation', text: 'Ok' }),
+    ).toMatchObject({
+      decision: 'reply',
+      replyPlan: { messages: [], reaction: { targetMessageId: 'simulation:m1' } },
+    });
+    answer = { decision: 'reply', text: 'Dạ' };
+    expect(
+      await run({ ...input, threadId: undefined, triggerIds: [], kind: 'owner', text: 'Xin chào' }),
+    ).toMatchObject({ decision: 'reply', text: 'Dạ' });
+    expect(wire.at(-1)!.messages[0].content).not.toMatch(/\{\{reply\.|\[YÊU\]/);
+    expect((await db.pool.query('SELECT count(*)::int n FROM chatbot_deliveries')).rows[0].n).toBe(0);
+  });
+});

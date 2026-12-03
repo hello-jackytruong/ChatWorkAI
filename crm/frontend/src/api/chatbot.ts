@@ -98,7 +98,22 @@ export const permissions: Record<Permission, string> = {
 };
 export type Peer = { accountId: string; chatId: string; name?: string };
 export type Exception = Peer & { permission?: Permission; waitSeconds?: number | null };
+export type ReplyAction = 'silent' | 'heart' | 'like' | 'split';
+export interface ReplyBehavior {
+  allowClosingSilence: boolean;
+  reactionsEnabled: boolean;
+  splitMode: 'single' | 'contextual';
+  maxMessages: number;
+  aliases: Record<ReplyAction, string>;
+}
+export interface ReplyPlan {
+  version: 1;
+  messages: string[];
+  reaction: { kind: 'heart' | 'like'; targetMessageId: string } | null;
+}
+export interface ReplyTarget { id: string; text: string | null }
 export interface Policy {
+  replyBehavior?: ReplyBehavior;
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
   documentIds?: string[] | null;
@@ -189,6 +204,7 @@ export interface Run {
   mode?: Mode;
   permission?: Permission;
   deliveryStatus?: string | null;
+  replyPlan?: ReplyPlan | null;
   decision: string;
   reason?: string;
   createdAt?: string;
@@ -205,12 +221,20 @@ export interface Run {
   draft?: {
     id: string;
     originalText: string | null;
+    originalPlan?: ReplyPlan | null;
+    replyPlan?: ReplyPlan | null;
     text: string | null;
     status: string;
     revision: number;
     approvedBy?: string | null;
   } | null;
   deliveries?: {
+    kind?: string;
+    position?: number;
+    actionType?: 'text' | 'reaction';
+    reactionKind?: 'like' | 'heart' | null;
+    targetMessageId?: string | null;
+    targetText?: string | null;
     status: string;
     text: string | null;
     remoteId: string | null;
@@ -262,3 +286,10 @@ export const stateNames: Record<string, string> = {
   stale: 'Đã hết hiệu lực',
   superseded: 'Hết hiệu lực',
 };
+
+export function runTargets(run: Run): ReplyTarget[] {
+  if (run.evidenceAvailable === false) return [];
+  if ((run.kind === 'simulation' || run.kind === 'replay') && run.input && run.replyPlan?.reaction?.targetMessageId === 'simulation:m1')
+    return [{id:'simulation:m1',text:run.input}];
+  return (run.inputs ?? []).filter(input => input.senderType === 'contact').map(input => ({id:input.id, text:input.content}));
+}

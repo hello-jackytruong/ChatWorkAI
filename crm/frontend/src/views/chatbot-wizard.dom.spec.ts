@@ -191,3 +191,57 @@ it('omits legacy resource fields and exception permissions when saving a bot', a
   expect(saved).not.toHaveProperty('permission');
   expect(saved.exceptions).toEqual([{ accountId: 'y', chatId: 'peer', waitSeconds: 5 }]);
 });
+
+it('keeps the legacy policy implicit and validates contextual limits and aliases per bot', async () => {
+  const w = editor(bot);
+  await w.get('form').trigger('submit');
+  await flushPromises();
+  expect(patch.mock.calls[0][1].config).not.toHaveProperty('replyBehavior');
+  await w.get('[name=enableReplyBehavior]').trigger('click');
+  expect(w.get('[name=allowClosingSilence]').element).toHaveProperty('checked', true);
+  expect(w.get('[name=reactionsEnabled]').element).toHaveProperty('checked', false);
+  expect(w.find('[name=maxMessages]').exists()).toBe(false);
+  await w.get('[name=splitMode]').setValue('contextual');
+  expect(w.get('[name=maxMessages]').element).toHaveProperty('value', '3');
+  await w.get('[name=maxMessages]').setValue(4);
+  await w.get('[name=splitMode]').setValue('single');
+  await w.get('[name=splitMode]').setValue('contextual');
+  expect(w.get('[name=maxMessages]').element).toHaveProperty('value', '4');
+  await w.get('[name=alias-silent]').setValue('[tim]');
+  expect(w.get('[name=alias-silent]').attributes('aria-invalid')).toBe('true');
+  await w.get('form').trigger('submit');
+  expect(patch).toHaveBeenCalledTimes(1);
+  await w.get('[name=alias-silent]').setValue('[BÁO CHỦ]');
+  await w.get('form').trigger('submit');
+  await flushPromises();
+  const policy = patch.mock.calls[1][1].config.replyBehavior;
+  expect(policy).toEqual({
+    allowClosingSilence: true,
+    reactionsEnabled: false,
+    splitMode: 'contextual',
+    maxMessages: 4,
+    aliases: { silent: '[BÁO CHỦ]', heart: '[TIM]', like: '[LIKE]', split: '[TACH_TIN]' },
+  });
+  expect(
+    editor({ ...bot, config: { ...bot.config, replyBehavior: policy } }).get('[name=alias-silent]').element,
+  ).toHaveProperty('value', '[BÁO CHỦ]');
+});
+
+it('can save single mode after clearing the contextual limit, retaining the last valid limit', async () => {
+  const w = editor(bot);
+  await w.get('[name=enableReplyBehavior]').trigger('click');
+  await w.get('[name=splitMode]').setValue('contextual');
+  await w.get('[name=maxMessages]').setValue('4');
+  await w.get('[name=maxMessages]').setValue('');
+  await w.get('[name=splitMode]').setValue('single');
+  await w.get('form').trigger('submit');
+  await flushPromises();
+  expect(patch).toHaveBeenCalledWith(
+    '/chatbot/bots/b',
+    expect.objectContaining({
+      config: expect.objectContaining({
+        replyBehavior: expect.objectContaining({ splitMode: 'single', maxMessages: 4 }),
+      }),
+    }),
+  );
+});

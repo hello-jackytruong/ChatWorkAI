@@ -5,6 +5,33 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
   'assistant catalog over authenticated HTTP and PostgreSQL',
   () => {
     const fixture = catalogApp();
+    it('offers editable template text and leaves published guidance unchanged when saving a draft', async () => {
+      const { call } = fixture;
+      const page = await call('GET', '/assistant-prompt-templates');
+      expect(page.statusCode, page.body).toBe(200);
+      const templates = page.json().items;
+      expect(templates).toHaveLength(3);
+      const template = templates.find((row: { id: string }) => row.id === 'contextual-customer-support');
+      expect(template.instructions).toContain('{{reply.heart}}');
+      expect((await call('GET', '/assistant-prompt-templates', undefined, 'member')).statusCode).toBe(403);
+
+      const { id, revision } = (await call('POST', '/assistants', {
+        name: 'Editable bot',
+        provider: 'openai',
+        model: 'gpt-4.1-mini',
+        prompt: 'Chỉ tư vấn khóa học.',
+      })).json();
+      const published = (await call('POST', `/assistants/${id}/publish`, { expectedRevision: revision })).json();
+      const custom = 'Chỉ gửi một lời chào ngắn. ' + template.instructions.trim();
+      const saved = await call('PUT', `/assistants/${id}`, {
+        expectedRevision: published.revision,
+        prompt: custom,
+      });
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect(saved.json().prompt).toBe(custom);
+      expect((await call('GET', `/assistants/${id}/revisions/${published.publishedRevisionId}`)).json().prompt)
+        .toBe('Chỉ tư vấn khóa học.');
+    });
     it('publishes a pinned skill, preserves revisions, rejects conflicting or foreign writes', async () => {
       const { call } = fixture;
       const skill = await call('POST', '/skills', { name: 'HSK', instructions: 'Không tự đặt học phí.' });

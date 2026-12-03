@@ -1,3 +1,4 @@
+import { enqueueReplyPlan } from './reply-queue.js';
 import { authorizeMcpDispatch, type McpProvenance } from '../mcp-auth/workspace-policy.js';
 import { recordMcpJobOutcome } from '../mcp-auth/workspace-job-audit.js';
 import { prisma } from '../../shared/database/prisma-client.js';
@@ -141,8 +142,10 @@ export async function receiveStaffAnswer(
     WHERE org_id=${org} AND id=${r.id}`;
   const bot = thread && (await loadBot(tx, org, thread.botId));
   const contact = bot?.config.staffContact;
+  const runId = r.run_id;
   const current =
     bot?.enabled &&
+    !!runId &&
     bot.id === r.bot_id &&
     bot.revision === r.bot_revision &&
     !!r.assistant_revision_id &&
@@ -160,14 +163,15 @@ export async function receiveStaffAnswer(
     sendsOn() &&
     (await workerCanAct(tx, org, bot.principalId, account, thread.override ?? bot.mode))
   ) {
-    await tx.$executeRaw`INSERT INTO chatbot_deliveries(org_id,thread_id,account_id,chat_thread_id,bot_id,epoch,bot_revision,
-      run_id,kind,trigger_ids,text) VALUES(${org},${r.conversation_id},${account},${r.thread_id},${bot.id},${thread.epoch},${bot.revision},
-      ${r.run_id},'staff_reply',${r.trigger_ids}::text[],${reply.text}) ON CONFLICT DO NOTHING`;
+    await enqueueReplyPlan(tx, { org, conversationId: r.conversation_id, threadId: r.thread_id, accountId: account,
+      botId: bot.id, runId, epoch: thread.epoch, botRevision: bot.revision, triggerIds: r.trigger_ids, kind: 'staff_reply' },
+      { version: 1, messages: [reply.text], reaction: null });
     relay = true;
   } else if (current && (thread.override ?? bot.mode) === 'draft') {
-    await tx.$executeRaw`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,message_ids,epoch,bot_revision)
+    const plan = JSON.stringify({version: 1, messages: [reply.text], reaction: null});
+    await tx.$executeRaw`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,message_ids,epoch,bot_revision,original_plan,edited_plan)
       VALUES(${org},${r.thread_id},${account},${r.conversation_id},${bot.id},${r.run_id},${reply.text},${reply.text},
-        ${r.trigger_ids}::text[],${thread.epoch},${bot.revision}) ON CONFLICT DO NOTHING`;
+        ${r.trigger_ids}::text[],${thread.epoch},${bot.revision},${plan}::jsonb,${plan}::jsonb) ON CONFLICT DO NOTHING`;
   }
   await tx.$executeRaw`INSERT INTO chatbot_steps(org_id,run_id,kind,name,status,detail)
     VALUES(${org},${r.run_id},'handoff','staff_answer',${relay ? 'queued' : 'saved_for_staff'},'{}')`;
@@ -429,7 +433,7 @@ export async function dispatchAssistance(org: string, account: string, adapter =
 }
 
 /** A human's confirmed answer is separate evidence from the model's original gap. */
-export async function staffReplyAvailable(org: string, runId: string, text: string, approved = false) {
+export async function staffReplyAvailable(org: string, runId: string, text: string, approved = false, deliveryId?: string) {
   const [row] = await transaction(
     org,
     (tx) => tx.$queryRaw<
@@ -444,7 +448,12 @@ export async function staffReplyAvailable(org: string, runId: string, text: stri
       AND r.decision='needs_staff' AND c.deleted_at IS NULL AND NOT c.is_virtual AND c."threadType"='user'
       AND a.expires_at>now() AND b.config->'staffContact'->>'accountId'=a.account_id AND b.config->'staffContact'->>'chatId'=a.peer_id
       AND (a.answer=${text} OR (${approved} AND EXISTS (SELECT 1 FROM chatbot_drafts d WHERE d.org_id=a.org_id
-        AND d.run_id=a.run_id AND d.original_text=a.answer AND d.approved_by IS NOT NULL AND d.text=${text})))`,
+        AND d.run_id=a.run_id AND d.original_text=a.answer AND d.approved_by IS NOT NULL
+        AND (d.text=${text} OR EXISTS (SELECT 1 FROM chatbot_deliveries action WHERE action.org_id=d.org_id
+          AND action.run_id=d.run_id AND action.id=${deliveryId ?? null} AND action.approved_by=d.approved_by
+          AND ((action.action_type='text' AND action.text=${text} AND d.edited_plan->'messages'->>action.position=action.text)
+            OR (action.action_type='reaction' AND d.edited_plan->'reaction'->>'kind'=action.reaction_kind
+              AND d.edited_plan->'reaction'->>'targetMessageId'=action.target_message_id)))))))`,
   );
   if (!row?.content || !row.revisionId) return false;
   const reply = staffAnswer(row.content);

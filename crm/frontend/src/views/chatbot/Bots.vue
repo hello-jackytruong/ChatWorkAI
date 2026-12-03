@@ -506,7 +506,7 @@ function sync(id: string) {
           </div>
           <RouterLink
             class="bot-inline-link"
-            :to="{ path: '/assistants/profiles/' + encodeURIComponent(selected.assistantId) }"
+            :to="{ path: '/assistants/profiles/' + encodeURIComponent(selected.assistantId), query: { botId: selected.id } }"
           >Mở cấu hình trợ lý</RouterLink>
         </section>
       </section>

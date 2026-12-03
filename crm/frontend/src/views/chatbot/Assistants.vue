@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { Bot } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
@@ -11,11 +11,14 @@ import {
   pathId,
   useOperation,
   type Assistant,
+  type Bot as ChatbotBot,
+  type ReplyAction,
   type Skill,
   type Provider,
 } from '@/api/chatbot';
 import { useOptionalRouter } from '@/composables/use-optional-router';
 import AssistantAccessPicker, { type AssistantResourceOptions } from '@/components/chatbot/AssistantAccessPicker.vue';
+import { defaultReplyBehavior, displayPrompt, editPrompt, replyActionLabels } from '@/composables/chatbot-reply-behavior';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 
 const props = defineProps<{ id?: string; assistantId?: string }>();
@@ -47,6 +50,92 @@ const blank = () => ({
   mcpToolIds: [] as string[],
 });
 const form = ref(blank());
+const aliasBots = ref<ChatbotBot[]>([]);
+const aliasBot = ref('');
+const aliasError = ref('');
+const promptInput = ref<HTMLTextAreaElement>();
+type PromptTemplate = { id: string; name: string; description: string; instructions: string };
+const promptTemplates = ref<PromptTemplate[]>([]);
+const templateId = ref('');
+const templateError = ref('');
+const templateLoading = ref(false);
+const eligibleBots = computed(() => aliasBots.value.filter(bot => bot.assistantId === selected.value?.id));
+const defaultAliases = defaultReplyBehavior().aliases;
+const previewBot = computed(() => eligibleBots.value.find(bot => bot.id === aliasBot.value));
+const aliases = computed(() => previewBot.value?.config.replyBehavior?.aliases ?? defaultAliases);
+const promptPreview = computed(() => previewBot.value && !previewBot.value.config.replyBehavior
+  ? form.value.prompt.split(/(?<=\n)|(?<=[.!?;])(?=\s)/)
+      .filter(clause => !/\{\{reply\.(silent|heart|like|split)\}\}/.test(clause)).join('')
+  : prompt.value);
+let promptSelection: {start:number;end:number} | undefined;
+function rememberSelection() {
+  const input = promptInput.value;
+  if (input) promptSelection = {start:input.selectionStart,end:input.selectionEnd};
+}
+const prompt = computed({
+  get: () => displayPrompt(form.value.prompt, aliases.value),
+  set(text: string) {
+    form.value.prompt = editPrompt(form.value.prompt, text, aliases.value, promptSelection);
+    promptSelection = undefined;
+  },
+});
+const selectedTemplate = computed(() => promptTemplates.value.find(template => template.id === templateId.value));
+async function loadPromptTemplates(event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open || promptTemplates.value.length || templateLoading.value) return;
+  templateLoading.value = true;
+  templateError.value = '';
+  try {
+    const { data } = await api.get<{ items: PromptTemplate[] }>(chatbot + '/assistant-prompt-templates');
+    promptTemplates.value = data.items;
+    templateId.value = promptTemplates.value[0]?.id ?? '';
+  } catch (error) {
+    templateError.value = errorText(error);
+  } finally {
+    templateLoading.value = false;
+  }
+}
+function insertPromptTemplate() {
+  const template = selectedTemplate.value;
+  if (!template) return;
+  const existing = form.value.prompt.trimEnd();
+  const updated = [existing, template.instructions.trim()].filter(Boolean).join('\n\n');
+  if (updated.length > 20000) {
+    templateError.value = 'Chỉ dẫn sau khi thêm mẫu vượt giới hạn 20.000 ký tự.';
+    return;
+  }
+  promptSelection = undefined;
+  form.value.prompt = updated;
+  templateError.value = '';
+  void nextTick(() => promptInput.value?.focus());
+}
+async function insertAlias(action: ReplyAction) {
+  const el = promptInput.value;
+  if (!el) return;
+  rememberSelection();
+  const start = el.selectionStart, value = aliases.value[action];
+  prompt.value = el.value.slice(0, start) + value + el.value.slice(el.selectionEnd);
+  await nextTick();
+  el.focus();
+  el.setSelectionRange(start + value.length, start + value.length);
+}
+watch([() => selected.value?.id, creating], async ([assistantId, editing], _, cleanup) => {
+  aliasBots.value = [];
+  aliasError.value = '';
+  aliasBot.value = '';
+  if (!assistantId || !editing) return;
+  let active = true;
+  cleanup(() => { active = false; });
+  try {
+    const { data } = await api.get<{ bots: ChatbotBot[] }>(chatbot + '/bots');
+    if (active) {
+      aliasBots.value = data.bots || [];
+      const id = route?.query.botId;
+      if (eligibleBots.value.some(bot => bot.id === id)) aliasBot.value = String(id);
+    }
+  } catch (e) {
+    if (active) aliasError.value = errorText(e);
+  }
+});
 const model = computed(() =>
   providers.value.find((p) => p.id === form.value.provider)?.models.find((m) => m.id === form.value.model),
 );
@@ -397,8 +486,40 @@ function archive() {
           </label>
           <label>
             Chỉ dẫn
-            <textarea v-model="form.prompt" name="prompt" rows="6" required />
+            <textarea ref="promptInput" @beforeinput="rememberSelection" v-model="prompt" name="prompt" rows="6" required />
           </label>
+          <details @toggle="loadPromptTemplates" data-test="prompt-templates">
+            <summary>Mẫu chỉ dẫn</summary>
+            <p v-if="templateLoading" role="status">Đang tải mẫu…</p>
+            <p v-if="templateError" class="cb-error" role="alert">{{ templateError }}</p>
+            <p v-else-if="!templateLoading && !selectedTemplate" class="cb-muted">Chưa có mẫu chỉ dẫn.</p>
+            <template v-if="selectedTemplate">
+              <label>
+                Chọn mẫu
+                <select name="promptTemplate" v-model="templateId">
+                  <option v-for="template in promptTemplates" :key="template.id" :value="template.id">{{ template.name }}</option>
+                </select>
+              </label>
+              <p class="cb-muted">{{ selectedTemplate.description }}</p>
+              <pre class="prompt-template-preview">{{ displayPrompt(selectedTemplate.instructions, aliases) }}</pre>
+              <button type="button" @click="insertPromptTemplate" data-test="insert-prompt-template">Thêm mẫu vào cuối chỉ dẫn</button>
+            </template>
+          </details>
+          <fieldset class="cb-fields">
+            <legend>Chèn ký hiệu</legend>
+            <label>Bộ ký hiệu đang dùng
+              <select name="aliasBot" v-model="aliasBot">
+                <option value="">Ký hiệu mặc định</option>
+                <option v-for="bot in eligibleBots" :key="bot.id" :value="bot.id">{{ bot.name }}{{ bot.config.replyBehavior ? '' : ' · Chế độ cũ' }}</option>
+              </select>
+            </label>
+            <small v-if="previewBot && !previewBot.config.replyBehavior">Bot này dùng chế độ cũ. Xem các câu được áp dụng trong “Xem trước chỉ dẫn”.</small>
+            <small class="cb-error" v-if="aliasError">Không tải được bộ ký hiệu theo bot. {{ aliasError }}</small>
+            <div class="cb-actions">
+              <button v-for="(label,key) in replyActionLabels" :key="key" type="button"
+                :data-test="'insert-' + key" @mousedown.prevent @click="insertAlias(key)">{{ aliases[key] }} · {{ label }}</button>
+            </div>
+          </fieldset>
         </section>
 
         <section class="cb-card cb-fields">
@@ -513,11 +634,8 @@ function archive() {
 
           <details class="cb-disclosure">
             <summary>Xem trước chỉ dẫn</summary>
-            <p class="cb-body">
-              {{ form.role }}
-              <br />
-              {{ form.prompt }}
-            </p>
+            <p v-if="form.role" class="cb-body">{{ form.role }}</p>
+            <p class="cb-body" data-test="prompt-preview">{{ promptPreview }}</p>
             <p v-for="s in selectedSkills" :key="s.id" class="cb-body">
               <strong>{{ s.name }}</strong>
               <br />
@@ -575,7 +693,7 @@ function archive() {
             </label>
             <div v-if="historical" class="cb-chunk-card">
               <strong>{{ historical.name }} · {{ historical.model }} · {{ historical.reasoning }}</strong>
-              <p class="cb-body">{{ historical.prompt }}</p>
+              <p class="cb-body">{{ displayPrompt(historical.prompt, defaultAliases) }}</p>
               <p class="cb-muted">{{ historical.skillRevisionIds.join(', ') }}</p>
             </div>
           </template>
@@ -585,3 +703,13 @@ function archive() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.prompt-template-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  max-height: 16rem;
+  overflow: auto;
+}
+</style>

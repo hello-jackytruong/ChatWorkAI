@@ -39,6 +39,7 @@ test('bot policy and versioned dry runs forward typed settings without inventing
   const { run, calls } = await fixture(t, ['crm:admin']);
   const config = {
     audience: 'all', replyWhen: 'auto', automateGroups: true, typing: false, acceptFriends: true,
+    replyBehavior: { splitMode: 'contextual', maxMessages: 4, aliases: { silent: '[SKIP]' } },
     skipLabels: ['VIP'], startTime: '22:00', endTime: '06:00', waitSeconds: 5, holdMinutes: 9,
     escalatePrivate: true, staffContact: { accountId: 'nick', chatId: 'staff' }, bellGapMinutes: 10,
     exceptions: [{ accountId: 'nick', chatId: 'vip', waitSeconds: 0 }],
@@ -50,6 +51,14 @@ test('bot policy and versioned dry runs forward typed settings without inventing
     ['/chatbot/bots/bot', { method: 'PATCH', body: { expectedRevision: 5, accountIds: ['nick'], config, confirmRisk: true } }],
     ['/chatbot/bots/bot/draft-replay-operations', { method: 'POST', body: { originRunId: 'origin', expectedRevision: 6, idempotencyKey: 'trial-1' } }],
   ]);
+});
+
+test('approval preserves the exact ordered preview, including a reaction without text', async t => {
+  const { run, calls } = await fixture(t, ['crm:write']);
+  const replyPlan = { version: 1, messages: [], reaction: { kind: 'heart', targetMessageId: 'm2' } };
+  const request = { expectedRevision: 3, expectedEpoch: 1, confirmSend: true, replyPlan };
+  await run('approve_chatbot_reply_draft', { draftId: 'd', ...request });
+  assert.deepEqual(calls[0][1].body, request);
 });
 
 test('document upload accepts explicit bounded bytes and uses the permission-checked multipart route', async t => {

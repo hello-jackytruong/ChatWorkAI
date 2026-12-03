@@ -79,6 +79,17 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('staff escalation and correl
     expect((await db.pool.query('SELECT run_id,kind FROM chatbot_deliveries')).rows).toEqual([
       { run_id: 'r1', kind: 'staff_reply' },
     ]);
+    const request = q.rows[0].id;
+    await db.pool.query(`INSERT INTO messages(id,conversation_id,sender_type,sender_uid,zalo_msg_id,content,sent_at)
+      VALUES('staff-proof','staff-conv','contact','staffuid',$1,$2,now())`, ['remote-' + request, '#CRM-' + request + ' Học phí đã xác nhận']);
+    await db.pool.query(`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,
+      original_text,text,message_ids,epoch,bot_revision,status,approved_by)
+      VALUES('org','thread','nick','conv','bot','r1','Học phí đã xác nhận','Đã xác nhận học phí',ARRAY['trigger'],0,1,'approved','owner')`);
+    const deliveryId = (await db.pool.query("SELECT id FROM chatbot_deliveries WHERE run_id='r1'")).rows[0].id;
+    expect(await help.staffReplyAvailable('org','r1','Đã xác nhận học phí',true,deliveryId)).toBe(true);
+    expect(await help.staffReplyAvailable('org','r1','Thay bằng tin khác',true,deliveryId)).toBe(false);
+    await db.pool.query("UPDATE messages SET is_deleted=true WHERE id='staff-proof'");
+    expect(await help.staffReplyAvailable('org','r1','Đã xác nhận học phí',true,deliveryId)).toBe(false);
     await db.pool.query("UPDATE chatbot_threads SET mode_override='human',epoch=epoch+1");
     await answer('nick', 'staffuid', q.rows[1].id);
     await db.pool.query(

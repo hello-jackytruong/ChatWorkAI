@@ -240,6 +240,28 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
       await db.pool.query("UPDATE messages SET seen_at=now() WHERE id='receipt'");
       expect((await call('GET', path)).json().deliveries[0]).toMatchObject({ status: 'read' });
       expect((await call('GET', '/stats')).json()).toMatchObject({ accepted: 1, delivered: 1, read: 1 });
+      const replyPlan = { version: 1, messages: Array.from({ length: 10 }, (_, i) => 'Part ' + i),
+        reaction: { kind: 'like', targetMessageId: msg } };
+      await db.pool.query('UPDATE chatbot_runs SET reply_plan=$1 WHERE id=$2', [replyPlan, result.id]);
+      await db.pool.query(`INSERT INTO chatbot_deliveries(org_id,thread_id,bot_id,run_id,account_id,chat_thread_id,epoch,bot_revision,
+        text,trigger_ids,status,position,action_type,reaction_kind,target_message_id)
+        SELECT $1,$2,'b',$3,$4,'t',1,1,CASE WHEN i=10 THEN '' ELSE 'Part '||i END,ARRAY[$5::text],
+        CASE WHEN i=10 THEN 'unknown' ELSE 'accepted' END,i,CASE WHEN i=10 THEN 'reaction' ELSE 'text' END,
+        CASE WHEN i=10 THEN 'like' END, CASE WHEN i=10 THEN $5 END FROM generate_series(1,10) AS i`,
+        [org, thread, result.id, account, msg]);
+      const edited = { version: 1, messages: ['a'.repeat(6000)], reaction: null };
+      await db.pool.query(`INSERT INTO chatbot_drafts(org_id,thread_id,account_id,conversation_id,bot_id,run_id,original_text,text,
+        message_ids,epoch,bot_revision,original_plan,edited_plan)
+        VALUES($1,'t',$2,$3,'b',$4,'original',$5,ARRAY[$6::text],1,1,$7,$8)`,
+        [org,account,thread,result.id,edited.messages[0],msg,replyPlan,edited]);
+      const traced = (await call('GET', path + '/trace?includeContent=true')).json();
+      expect(traced.draftContent.replyPlan.messages[0].length).toBe(6000);
+      expect(traced.answer.replyPlan).toEqual(replyPlan);
+      expect(traced.deliveryContent).toHaveLength(11);
+      const receipts = (await call('GET', path + '/summary')).json().delivery;
+      expect(receipts.map((v: {position:number}) => v.position)).toEqual(Array.from({length:11}, (_,i) => i));
+      expect(receipts.at(-1)).toMatchObject({ actionType: 'reaction', status: 'unknown' });
+      expect((await call('GET', path)).json().replyPlan).toEqual(replyPlan);
       await db.pool.query("UPDATE chatbot_document_versions SET state='revoked' WHERE id='v1'");
       const redacted = (await call('GET', path)).json();
       expect(redacted.text).toBeNull();
