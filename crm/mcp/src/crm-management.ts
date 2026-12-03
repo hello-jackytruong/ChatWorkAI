@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { id, optionalIdempotencyKey, type CrmClient } from './client.ts';
 import { registerCrmSettingsTools } from './crm-settings-tools.ts';
 import { registerCrmMediaTools } from './crm-media-tools.ts';
+import { registerCustomerProfileTools } from './customer-profiles.ts';
 
 import { bindCrmTools, checkPeriod, confirmation, crmArtifact, dates, ids, limit, nameList, order, paging, text, title, xlsxMime } from './crm-tool-support.ts';
 
@@ -259,4 +260,5 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
 
   registerCrmSettingsTools(server, crm);
   registerCrmMediaTools(server, crm);
+  registerCustomerProfileTools(server, crm);
 }

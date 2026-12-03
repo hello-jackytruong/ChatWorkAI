@@ -3,9 +3,10 @@
  * Reassigns conversations/appointments to primary, marks secondaries as merged.
  */
 import { Prisma } from '@prisma/client';
-import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
+import { tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { consolidateContactConversations } from './conversation-consolidate.js';
+import { assertContactsHaveNoCardProfile, lockProfileContacts } from '../customer-profiles/contact-profile-lifecycle.js';
 
 export async function mergeContacts(
   orgId: string,
@@ -14,6 +15,8 @@ export async function mergeContacts(
   secondaryIds: string[],
 ): Promise<object> {
   const updatedPrimary = await tenantTransaction(async (tx) => {
+    await lockProfileContacts(tx, orgId, [primaryId, ...secondaryIds]);
+
     // Fetch primary
     const primary = await tx.contact.findUnique({ where: { id: primaryId } });
     if (!primary) throw new Error(`Contact ${primaryId} not found in org`);
@@ -26,6 +29,7 @@ export async function mergeContacts(
       if (s.orgId !== orgId) throw new Error(`Contact ${s.id} not found in org`);
       if (s.mergedInto) throw new Error(`Contact ${s.id} already merged`);
     }
+    await assertContactsHaveNoCardProfile(tx, orgId, secondaryIds);
 
     // Build merged field values — nullable scalar fields
     type NullableStringField = 'phone' | 'email' | 'fullName' | 'avatarUrl' | 'source' | 'notes';

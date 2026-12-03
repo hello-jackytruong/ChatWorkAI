@@ -11,6 +11,13 @@ const sessionOnlyRoutes = new Set([
   'GET /api/v1/profile', 'GET /api/v1/organization', 'GET /api/v1/me/preferences', 'GET /api/v1/me/preferences/:id',
   'PATCH /api/v1/me/profile', 'POST /api/v1/me/avatar', 'PUT /api/v1/me/preferences/:id', 'DELETE /api/v1/me/preferences/:id',
 ]);
+const customerProfileOperations = new Map([
+  ['list_customer_profiles', 'POST /api/v1/customer-profiles/search'],
+  ['get_customer_profile', 'GET /api/v1/customer-profiles/:id'],
+  ['list_card_products', 'GET /api/v1/card-products'],
+  ['create_customer_profile', 'POST /api/v1/customer-profiles'],
+  ['update_customer_profile', 'PATCH /api/v1/customer-profiles/:id'],
+]);
 
 it('classifies the complete PAT catalog and cross-checks its callable routes against the MCP registry', async () => {
   const { createMcpServer } = await import('../../mcp/src/server.ts');
@@ -34,9 +41,9 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
       names.push(...page.tools.map((tool: { name: string }) => tool.name));
       cursor = page.nextCursor;
     } while (cursor);
-    expect(names).toHaveLength(431);
+    expect(names).toHaveLength(436);
     expect(new Set(names).size).toBe(names.length);
-    expect(createHash('sha256').update(names.sort().join('\n')).digest('hex'))
+    expect(createHash('sha256').update(names.sort().filter(name => !customerProfileOperations.has(name)).join('\n')).digest('hex'))
       .toBe('317d08eb91402b8baff894859c625efd54a9d0547a1a465e4b362bd06f39fdb8');
     const catalog = publicPatCatalog();
     const definitions = patToolGroups.flatMap(group => group.tools);
@@ -46,7 +53,7 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
         expect(Boolean(tool.nick), tool.name).toBe(Boolean(group.accountBound));
       }
     }
-    for (const [rollout, count] of [['assistant', 85], ['organization', 189], ['zalo', 89]] as const) {
+    for (const [rollout, count] of [['assistant', 85], ['organization', 194], ['zalo', 89]] as const) {
       expect(patToolGroups.filter(group => group.rollout === rollout).flatMap(group => group.tools), rollout).toHaveLength(count);
     }
     expect(new Set(definitions.map(tool => tool.name)).size).toBe(definitions.length);
@@ -95,6 +102,44 @@ it('classifies the complete PAT catalog and cross-checks its callable routes aga
     await client.close();
     await server.close();
     await files.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('requires paired PAT grants for the five customer profile operations and follows the CRM flags', () => {
+  const catalog = publicPatCatalog().filter(group => group.id.startsWith('customer-card-profiles-'));
+  expect(catalog.map(group => group.id)).toEqual(['customer-card-profiles-read', 'customer-card-profiles-write']);
+  expect(new Set(catalog.flatMap(group => group.tools.map(tool => tool.name)))).toEqual(new Set(customerProfileOperations.keys()));
+  expect(catalog.every(group => !group.requiresAccountRestriction)).toBe(true);
+  const tools = catalog.flatMap(group => group.tools);
+  expect(tools.find(tool => tool.name === 'create_customer_profile')).toMatchObject({
+    requiredGrants: ['contact.access'], anyGrants: ['contact.create', 'contact.edit'],
+  });
+  expect(tools.find(tool => tool.name === 'update_customer_profile')?.requiredGrants).toEqual(['contact.access', 'contact.edit']);
+  for (const [name, operation] of customerProfileOperations) {
+    const url = operation.split(' ')[1]!.replace(':id', 'fixture');
+    const grants = { tools: [name], operationGrants: [patOperationGrant(name, operation)], zaloAccountIds: [] };
+    expect(availablePatOperations(name)).toEqual([operation]);
+    expect(patAllowsOperation(grants, operation, name, url)).toBe(true);
+    expect(patAllowsOperation({ ...grants, tools: ['get_contact'] }, operation, name, url)).toBe(false);
+    expect(patAllowsOperation({ ...grants, operationGrants: [] }, operation, name, url)).toBe(false);
+    expect(patAllowsOperation({ ...grants, zaloAccountIds: ['test-nick'] }, operation, name, url)).toBe(false);
+  }
+  expect(legacyPatOperationGrants([...customerProfileOperations.keys()], [...customerProfileOperations.values()])).toEqual([]);
+  expect(getMcpOperation({ method: 'DELETE', url: '/api/v1/customer-profiles/fixture' })).toBeUndefined();
+  expect(getMcpOperation({ method: 'POST', url: '/api/v1/card-products' })).toBeUndefined();
+  try {
+    vi.stubEnv('MCP_CRM_MANAGEMENT_WRITES_ENABLED', 'false');
+    for (const [name, operation] of customerProfileOperations) {
+      expect(availablePatOperations(name)).toEqual(operation.startsWith('GET ') || name === 'list_customer_profiles' ? [operation] : []);
+    }
+    vi.stubEnv('MCP_CRM_MANAGEMENT_ENABLED', 'false');
+    for (const name of customerProfileOperations.keys()) expect(availablePatOperations(name)).toEqual([]);
+    vi.stubEnv('MCP_CRM_MANAGEMENT_ENABLED', 'true');
+    vi.stubEnv('MCP_CRM_MANAGEMENT_WRITES_ENABLED', 'true');
+    vi.stubEnv('MCP_PAT_ORGANIZATION_ENABLED', 'false');
+    for (const name of customerProfileOperations.keys()) expect(availablePatOperations(name)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 

@@ -34,6 +34,7 @@ async function mountDesktop() {
       VMenu: { template: '<div><slot name="activator" :props="{}" /></div>' },
       VList: true, VListItem: true, VListItemTitle: true, VListSubheader: true,
       VIcon: true, VDivider: true, VAvatar: true,
+      RouterLink: { template: '<a><slot /></a>' },
       PilotPageHeader: { template: '<header><slot name="actions" /><slot name="meta" /></header>' },
     } },
   });
@@ -50,6 +51,7 @@ it('masks private previews including hover text', async () => {
 it('places creation actions in the page header and keeps list controls together', async () => {
   const wrapper = await mountDesktop();
   const toolbar = wrapper.get('[aria-label="Công cụ khách hàng"]');
+  expect(wrapper.get('header a').text()).toBe('Hồ sơ khách hàng');
   expect(toolbar.find('[name="contacts-search"]').exists()).toBe(true);
   expect(toolbar.find('[title="Công cụ dữ liệu & tùy chọn cột"]').exists()).toBe(true);
   await wrapper.get('header .btn-primary').trigger('click');
@@ -101,6 +103,7 @@ it('keeps mobile cards and the mobile profile while offering quick and full crea
   const wrapper = shallowMount(MobileContactView, { global: { stubs: {
     VTextField: true, VChip: true, VProgressCircular: true, VImg: true, VIcon: true, VAvatar: true,
     VCard: { template: '<button><slot /></button>' }, VBtn: { template: '<button><slot /></button>' },
+    RouterLink: { template: '<a><slot /></a>' },
     PilotPageHeader: { template: '<header><slot name="actions" /></header>' },
   } } });
   await flushPromises();
@@ -109,6 +112,7 @@ it('keeps mobile cards and the mobile profile while offering quick and full crea
   await wrapper.get('select[aria-label="Trạng thái khách hàng"]').setValue('interested');
   expect(filterButton.text()).toContain('1');
   expect(wrapper.get('header [aria-label="Thêm khách hàng"]').element).toBeTruthy();
+  expect(wrapper.get('header a').text()).toBe('Hồ sơ khách hàng');
   const card = wrapper.get('.contact-card');
   expect(card.text()).toContain('Chưa có SĐT');
   await card.trigger('click');
@@ -119,6 +123,7 @@ it('keeps mobile cards and the mobile profile while offering quick and full crea
   expect(wrapper.getComponent({ name: 'ContactDetailDialog' }).props('contact')).toBeNull();
   // Quick-create can link to an existing customer outside the filtered list.
   const duplicate = { ...customer, id: 'other-customer' };
-  await wrapper.setProps({ focusContact: duplicate });
+  await wrapper.setProps({ focusContact: duplicate, focusCardProfile: true });
   expect(wrapper.getComponent({ name: 'ContactDetailDialog' }).props('contact')).toMatchObject({ id: duplicate.id });
+  expect(wrapper.getComponent({ name: 'ContactDetailDialog' }).props('initialTab')).toBe('card-profile');
 });

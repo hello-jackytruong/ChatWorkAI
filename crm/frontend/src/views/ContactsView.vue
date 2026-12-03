@@ -1,9 +1,11 @@
 <template>
-  <MobileContactView v-if="isMobile" :focus-contact="selectedContact" @focus-handled="selectedContact = null" />
+  <MobileContactView v-if="isMobile" :focus-contact="selectedContact" :focus-card-profile="focusCardProfile"
+    @focus-handled="selectedContact = null" />
   <div v-else class="smax-contacts-page">
     <PilotPageHeader title="Khách hàng">
       <template #meta><span class="count-pill">{{ total }} khách</span></template>
       <template #actions>
+      <RouterLink class="btn dossiers-link" :to="customerProfilesPath">Hồ sơ khách hàng</RouterLink>
       <button class="btn btn-quick-add" @click="showAddCustomerDialog = true" title="Thêm khách hàng nhanh">
         Thêm nhanh
       </button>
@@ -593,6 +595,7 @@
     <aside v-if="viewMode === 'm2' && selectedContact" ref="detailEl" class="detail-pane" tabindex="-1" aria-label="Chi tiết khách hàng" @keydown.esc.stop="closeDetailPane">
       <ContactDetailPanel
         :contact="selectedContact"
+        :initial-tab="focusCardProfile ? 'card-profile' : undefined"
         @close="closeDetailPane"
         @go-chat="goChat(selectedContact!)"
         @saved="onSaved"
@@ -671,6 +674,7 @@ import type { CareStatusValue } from '@/constants/care-status';
 import Avatar from '@/components/ui/Avatar.vue';
 import { useToast } from '@/composables/use-toast';
 import { api } from '@/api';
+import { customerProfilesPath } from '@/api/customer-profiles';
 import {
   useContacts, useContactIntelligence,
   SOURCE_OPTIONS, STATUS_OPTIONS, GENDER_OPTIONS,
@@ -834,6 +838,7 @@ async function onRunDetector() {
   }
 }
 const selectedContact = ref<Contact | null>(null);
+const focusCardProfile = ref(false);
 const expandedId = ref<string | null>(null);
 // M55.2 2026-05-30 — Focus param từ /contacts?focus=X (AddCustomerQuickDialog
 // "Mở chi tiết" khi duplicate) → highlight row + scroll + open detail panel.
@@ -990,6 +995,7 @@ function onRowClick(e: Event, id: string) {
         listPosition = { top: listEl.value.scrollTop, left: listEl.value.scrollLeft };
       }
       detailTrigger = e.currentTarget as HTMLElement;
+      focusCardProfile.value = false;
       selectedContact.value = c;
       nextTick(() => detailEl.value?.focus({ preventScroll: true }));
     }
@@ -1546,7 +1552,7 @@ onMounted(() => {
 
 // M55.2 2026-05-30 — Handle /contacts?focus={id} từ AddCustomerQuickDialog
 // "Mở chi tiết" khi duplicate. Auto-fetch contact, open detail panel + scroll + flash row.
-async function focusOnContact(id: string) {
+async function focusOnContact(id: string, openCardProfile: boolean) {
   focusedContactId.value = id;
 
   // Switch sang viewMode m2 (chi tiết bên) để mở panel ngay
@@ -1565,6 +1571,7 @@ async function focusOnContact(id: string) {
       return;
     }
   }
+  focusCardProfile.value = openCardProfile;
   selectedContact.value = target;
 
   // Scroll row vào view + flash 2.5s
@@ -1580,6 +1587,7 @@ async function focusOnContact(id: string) {
   // Clean URL để F5 không reopen
   const newQuery = { ...route.query };
   delete newQuery.focus;
+  if (openCardProfile) delete newQuery.tab;
   router.replace({ query: newQuery });
 }
 
@@ -1587,7 +1595,7 @@ watch(
   () => route.query.focus,
   (id) => {
     if (typeof id === 'string' && id) {
-      void focusOnContact(id);
+      void focusOnContact(id, route.query.tab === 'card-profile');
     }
   },
   { immediate: true },
@@ -1595,6 +1603,7 @@ watch(
 </script>
 
 <style scoped>
+.dossiers-link { text-decoration: none; }
 /* Header Score click-to-sort */
 .th-sort { cursor: pointer; user-select: none; white-space: nowrap; }
 .th-sort .sort-ind { opacity: 0.55; font-size: 11px; }

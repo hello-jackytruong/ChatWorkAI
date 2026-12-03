@@ -15,6 +15,7 @@ import { folderRoutes } from '../src/modules/chat/folder-routes.js';
 import { presetRoutes } from '../src/modules/chat/preset-routes.js';
 import { mediaRoutes } from '../src/modules/media/media-routes.js';
 import { contactRoutes } from '../src/modules/contacts/contact-routes.js';
+import { customerProfileRoutes } from '../src/modules/customer-profiles/customer-profile-routes.js';
 import { statusRoutes } from '../src/modules/contacts/status-routes.js';
 import { contactSubResourceRoutes } from '../src/modules/contacts/contact-sub-resource-routes.js';
 import { cockpitRoutes } from '../src/modules/contacts/cockpit-routes.js';
@@ -112,6 +113,7 @@ describe('expanded MCP REST policy', () => {
     expect(getMcpOperation({ method: 'POST', url: '/api/v1/settings/statuses' })).toBeUndefined();
     expect(getMcpOperation({ method: 'GET', url: '/api/v1/contacts/stats' })?.scope).toBe('crm:read');
     expect(getMcpOperation({ method: 'POST', url: '/api/v1/contacts/resolve-by-keys' })?.scope).toBe('crm:read');
+    expect(getMcpOperation({ method: 'POST', url: '/api/v1/customer-profiles/search' })?.scope).toBe('crm:read');
     expect(getMcpOperation({ method: 'POST', url: '/api/v1/contacts/contact-1/notes' })?.scope).toBe('crm:write');
   });
 
@@ -146,7 +148,7 @@ it('registers a matching production Fastify route for each expanded operation wi
   try {
     for (const plugin of [
     zaloRoutes, customerListRoutes, customerListEntryRoutes, chatRoutes, folderRoutes,
-    presetRoutes, mediaRoutes, contactRoutes, statusRoutes, contactSubResourceRoutes,
+    presetRoutes, mediaRoutes, contactRoutes, customerProfileRoutes, statusRoutes, contactSubResourceRoutes,
     cockpitRoutes, appointmentRoutes, notesRoutes, crmTagRoutes, crmTagGroupRoutes,
     userPreferenceRoutes, timelineRoutes, scoringRoutes, zaloLabelsRoutes, userRoutes,
     orgRoutes, zaloAccessRoutes, zaloSyncRoutes, zaloDashboardRoutes, notificationRoutes,

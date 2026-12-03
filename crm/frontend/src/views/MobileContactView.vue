@@ -2,7 +2,10 @@
   <div class="mobile-contacts pa-3">
     <PilotPageHeader title="Khách hàng">
       <template #meta>{{ total }} khách</template>
-      <template #actions><v-btn color="primary" size="small" aria-label="Thêm khách hàng" @click="openCreate">+ Thêm khách</v-btn></template>
+      <template #actions>
+        <RouterLink class="dossiers-link" :to="customerProfilesPath">Hồ sơ khách hàng</RouterLink>
+        <v-btn color="primary" size="small" aria-label="Thêm khách hàng" @click="openCreate">+ Thêm khách</v-btn>
+      </template>
     </PilotPageHeader>
     <section aria-label="Công cụ khách hàng" class="mobile-toolbar">
       <!-- Search bar -->
@@ -75,6 +78,7 @@
     <ContactDetailDialog
       v-model="showDialog"
       :contact="selectedContact"
+      :initial-tab="openCardProfile ? 'card-profile' : undefined"
       @saved="onSaved"
       @deleted="onDeleted"
     />
@@ -88,14 +92,16 @@ import AddCustomerQuickDialog from '@/components/contacts/AddCustomerQuickDialog
 import ContactDetailDialog from '@/components/contacts/ContactDetailDialog.vue';
 import { useContacts, STATUS_OPTIONS } from '@/composables/use-contacts';
 import type { Contact } from '@/composables/use-contacts';
+import { customerProfilesPath } from '@/api/customer-profiles';
 
-const props = defineProps<{ focusContact?: Contact | null }>();
+const props = defineProps<{ focusContact?: Contact | null; focusCardProfile?: boolean }>();
 const emit = defineEmits<{ 'focus-handled': [] }>();
 const { contacts, total, loading, filters, fetchContacts } = useContacts();
 
 const showQuick = ref(false);
 const showDialog = ref(false);
 const selectedContact = ref<Contact | null>(null);
+const openCardProfile = ref(false);
 
 let dialogTrigger: HTMLElement | null = null;
 watch(() => showDialog.value || showQuick.value, async (open) => {
@@ -128,19 +134,21 @@ function onSearch() {
   searchTimeout = setTimeout(() => fetchContacts(), 300);
 }
 
-function openContact(contact: Contact) {
+function openContact(contact: Contact, fromDossier = false) {
+  openCardProfile.value = fromDossier;
   selectedContact.value = contact;
   showDialog.value = true;
 }
 
 watch(() => props.focusContact, (contact) => {
   if (contact) {
-    openContact(contact);
+    openContact(contact, props.focusCardProfile);
     emit('focus-handled');
   }
 }, { immediate: true });
 
 function openCreate() {
+  openCardProfile.value = false;
   selectedContact.value = null;
   showDialog.value = true;
 }
@@ -160,6 +168,7 @@ onUnmounted(() => clearTimeout(searchTimeout));
   color: var(--pilot-ink, rgb(var(--v-theme-on-background)));
 }
 .mobile-toolbar { margin: 12px 0; }
+.dossiers-link { color: var(--pilot-accent, var(--brand)); font-size: 13px; font-weight: 650; padding: 8px 0; }
 .mobile-filter-toggle, #mobile-contacts-filters select {
   height: var(--ui-h-ctrl, 34px);
   padding: 0 12px;

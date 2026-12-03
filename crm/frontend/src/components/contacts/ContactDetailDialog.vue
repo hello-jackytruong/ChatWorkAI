@@ -1,10 +1,11 @@
 <template>
-  <v-dialog v-model="show" max-width="980" persistent scrollable>
+  <v-dialog v-model="show" :aria-label="isNew ? 'Thêm khách hàng' : 'Chi tiết khách hàng'"
+    :width="xs ? 'calc(100% - 24px)' : undefined" max-width="980" persistent scrollable>
     <v-card>
       <!-- ─────────── HEADER: avatar + name + chips + progress + action strip ─────────── -->
       <div v-if="!isNew" class="cdd-header">
         <div class="cdd-header-top">
-          <v-avatar size="56" color="grey-lighten-3" class="cdd-avatar">
+          <v-avatar :size="xs ? 40 : 56" color="grey-lighten-3" class="cdd-avatar">
             <v-img v-if="contact?.avatarUrl" :src="contact.avatarUrl" />
             <v-icon v-else size="28">mdi-account</v-icon>
           </v-avatar>
@@ -35,7 +36,6 @@
               </span>
             </div>
           </div>
-          <v-spacer />
           <!-- Action strip: quick edit name / appointment / share / close -->
           <div class="cdd-action-strip">
             <v-btn
@@ -48,7 +48,7 @@
               title="Copy link KH"
               @click="copyShareLink"
             ><v-icon>mdi-share-variant</v-icon></v-btn>
-            <v-btn icon size="small" variant="text" @click="close">
+            <v-btn icon size="small" variant="text" aria-label="Đóng chi tiết khách hàng" @click="close">
               <v-icon>mdi-close</v-icon>
             </v-btn>
           </div>
@@ -77,8 +77,9 @@
         <v-btn icon="mdi-close" variant="text" @click="close" />
       </v-card-title>
 
-      <v-tabs v-model="activeTab" density="compact" color="primary">
+      <v-tabs v-model="activeTab" class="cdd-tabs" density="compact" color="primary">
         <v-tab value="basic">Cơ bản</v-tab>
+        <v-tab v-if="!isNew" value="card-profile">Mở thẻ</v-tab>
         <v-tab value="personal">Cá nhân</v-tab>
         <v-tab value="friends" :disabled="isNew">
           Friends
@@ -91,8 +92,11 @@
 
       <v-divider />
 
-      <v-card-text>
+      <v-card-text class="cdd-content">
         <v-tabs-window v-model="activeTab">
+          <v-tabs-window-item v-if="contact" value="card-profile">
+            <ContactCardProfile v-if="show && activeTab === 'card-profile'" :key="contact.id" :contact="contact" />
+          </v-tabs-window-item>
           <!-- ── TAB: Cơ bản ────────────────────────────────────────── -->
           <v-tabs-window-item value="basic">
             <v-row dense>
@@ -100,21 +104,21 @@
                 <v-text-field v-model="form.crmName" label="Tên CRM (tên thật)" hint="Dùng cho automation" persistent-hint />
               </v-col>
               <v-col cols="12" sm="6">
-                <v-text-field v-model="form.fullName" label="Tên hiển thị Zalo" :rules="[required]" />
+                <v-text-field v-model="form.fullName" label="Tên hiển thị Zalo" :rules="[required]" hide-details="auto" />
               </v-col>
 
               <v-col cols="12" sm="4">
-                <v-text-field v-model="form.phone" label="SĐT chính" />
+                <v-text-field v-model="form.phone" label="SĐT chính" hide-details="auto" />
               </v-col>
               <v-col cols="12" sm="4">
-                <v-text-field v-model="form.phone2" label="SĐT 2" />
+                <v-text-field v-model="form.phone2" label="SĐT 2" hide-details="auto" />
               </v-col>
               <v-col cols="12" sm="4">
-                <v-text-field v-model="form.phone3" label="SĐT 3" />
+                <v-text-field v-model="form.phone3" label="SĐT 3" hide-details="auto" />
               </v-col>
 
               <v-col cols="12" sm="6">
-                <v-text-field v-model="form.email" label="Email" type="email" />
+                <v-text-field v-model="form.email" label="Email" type="email" hide-details="auto" />
               </v-col>
               <v-col cols="12" sm="6">
                 <v-select
@@ -123,6 +127,7 @@
                   item-title="text"
                   item-value="value"
                   label="Nguồn"
+                  hide-details="auto"
                   clearable
                 />
               </v-col>
@@ -134,6 +139,7 @@
                   item-title="text"
                   item-value="value"
                   label="Trạng thái"
+                  hide-details="auto"
                   clearable
                 />
               </v-col>
@@ -665,9 +671,9 @@
         </v-tabs-window>
       </v-card-text>
 
-      <v-divider />
+      <v-divider v-if="activeTab !== 'card-profile'" />
 
-      <v-card-actions>
+      <v-card-actions v-if="activeTab !== 'card-profile'">
         <v-btn
           v-if="!isNew"
           color="error"
@@ -703,11 +709,13 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import { useRouter } from 'vue-router';
+import { useDisplay } from 'vuetify';
 import { api } from '@/api/index';
 import { useToast } from '@/composables/use-toast';
 import type { Contact } from '@/composables/use-contacts';
 import { formatInOrgTz } from '@/composables/use-org-timezone';
 import AppointmentEditor from '@/components/appointments/AppointmentEditor.vue';
+import ContactCardProfile from '@/components/customer-profiles/ContactCardProfile.vue';
 import {
   SOURCE_OPTIONS,
   STATUS_OPTIONS,
@@ -728,6 +736,7 @@ const LANG_OPTIONS = [
 const props = defineProps<{
   modelValue: boolean;
   contact: Contact | null;
+  initialTab?: TabKey;
 }>();
 
 const emit = defineEmits<{
@@ -744,7 +753,9 @@ const show = computed({
 });
 
 const isNew = computed(() => !props.contact?.id);
-const activeTab = ref<'basic' | 'personal' | 'friends' | 'address' | 'zalo' | 'activity'>('basic');
+const { xs } = useDisplay();
+type TabKey = 'basic' | 'personal' | 'friends' | 'address' | 'zalo' | 'activity' | 'card-profile';
+const activeTab = ref<TabKey>('basic');
 const currentYear = new Date().getFullYear();
 const router = useRouter();
 const toast = useToast();
@@ -1017,7 +1028,7 @@ watch(() => props.contact, (c) => {
       consentStatus: c.consentStatus ?? 'implicit',
       consentSource: c.consentSource ?? '',
     };
-    activeTab.value = 'basic';
+    activeTab.value = props.initialTab ?? 'basic';
     if (c.id) {
       loadAttempts(c.id);
       loadAccountActivity(c.id);
@@ -1154,6 +1165,7 @@ function close() {
 
 /* ──────── Header: avatar + name + chips + progress + action strip ──────── */
 .cdd-header {
+  flex: none;
   padding: 14px 20px 10px;
   border-bottom: 1px solid rgba(0,0,0,0.06);
   background: linear-gradient(180deg, rgba(0,0,0,0.015), transparent);
@@ -1181,6 +1193,7 @@ function close() {
   font-size: 18px;
   font-weight: 600;
   color: rgba(0,0,0,0.87);
+  overflow-wrap: anywhere;
 }
 .cdd-phone-row {
   display: flex;
@@ -1188,12 +1201,15 @@ function close() {
   gap: 6px;
   font-size: 13px;
   color: rgba(0,0,0,0.6);
+  flex-wrap: wrap;
 }
 .cdd-email {
   margin-left: 12px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .cdd-action-strip {
   display: flex;
@@ -1211,6 +1227,21 @@ function close() {
 }
 .cdd-progress-hint {
   color: rgba(0,0,0,0.45);
+}
+
+.cdd-tabs {
+  flex: none;
+  min-width: 0;
+}
+.cdd-content {
+  min-height: 0;
+}
+@media (max-width: 600px) {
+  .cdd-header { padding: 12px 14px 8px; }
+  .cdd-header-top { gap: 8px; }
+  .cdd-name-row { gap: 4px; }
+  .cdd-content { padding: 14px; }
+  .cdd-tabs { --v-tabs-height: 44px; }
 }
 
 /* ──────── Friends table inline edit ──────── */

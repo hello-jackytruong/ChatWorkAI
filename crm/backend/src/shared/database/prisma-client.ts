@@ -25,7 +25,7 @@ function deriveContactPhoneNormalized<T extends Record<string, unknown>>(data: T
   if (!data || typeof data !== 'object') return data;
   // Chỉ động chạm khi caller pass `phone` (kể cả null để clear). Không pass phone
   // → giữ phoneNormalized hiện tại (no-op).
-  if (!('phone' in data)) return data;
+  if (data.phone === undefined) return data;
   const phoneVal = data.phone as string | null | undefined;
   return { ...data, phoneNormalized: normalizePhone(phoneVal) };
 }

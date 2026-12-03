@@ -75,6 +75,7 @@
         :key="t.key"
         class="cdp-tab"
         :class="{ active: activeTab === t.key }"
+        :aria-pressed="activeTab === t.key"
         @click="activeTab = t.key"
       >
         {{ t.icon }} {{ t.label }}
@@ -84,6 +85,7 @@
 
     <!-- Body -->
     <div class="cdp-body">
+      <ContactCardProfile v-if="activeTab === 'card-profile'" :key="contact.id" :contact="contact" />
       <!-- TAB: Tổng quan -->
       <section v-if="activeTab === 'overview'" class="cdp-section">
         <div class="cdp-info-grid">
@@ -230,14 +232,16 @@ import { useRouter } from 'vue-router';
 import { api } from '@/api/index';
 import type { Contact } from '@/composables/use-contacts';
 import PrivateBlur from '@/components/privacy/PrivateBlur.vue';
+import ContactCardProfile from '@/components/customer-profiles/ContactCardProfile.vue';
 
 const router = useRouter();
 
-const props = defineProps<{ contact: Contact }>();
+const props = defineProps<{ contact: Contact; initialTab?: TabKey }>();
 const emit = defineEmits<{ close: []; 'go-chat': []; saved: []; edit: [] }>();
 
-type TabKey = 'overview' | 'nicks' | 'chat' | 'appt' | 'notes';
-const activeTab = ref<TabKey>('nicks');
+type TabKey = 'overview' | 'nicks' | 'chat' | 'appt' | 'notes' | 'card-profile';
+const activeTab = ref<TabKey>(props.initialTab ?? 'nicks');
+watch(() => props.initialTab, (tab) => { if (tab) activeTab.value = tab; });
 
 // ── Data lazy-loaded per tab ──
 const friends = ref<any[]>([]);
@@ -373,7 +377,8 @@ const tabs = computed(() => [
   { key: 'nicks' as TabKey, icon: '👥', label: 'Nick chăm', count: friends.value.length || (props.contact as any).childrenCount },
   { key: 'chat' as TabKey, icon: '💬', label: 'Lịch sử chat' },
   { key: 'appt' as TabKey, icon: '📅', label: 'Lịch hẹn', count: appointments.value.length || undefined },
-  { key: 'notes' as TabKey, icon: '📝', label: 'Notes', count: notes.value.length || undefined },
+  { key: 'notes' as TabKey, icon: '📝', label: 'Ghi chú', count: notes.value.length || undefined },
+  { key: 'card-profile' as TabKey, label: 'Mở thẻ' },
 ]);
 
 // ── Helpers ──
