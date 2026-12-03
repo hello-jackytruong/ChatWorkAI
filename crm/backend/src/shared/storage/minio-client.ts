@@ -25,7 +25,7 @@ export async function uploadBuffer(owner: MediaOwner, buffer: Buffer, mimeType: 
   return driver.uploadBuffer(buffer, mimeType, key, contentHash);
 }
 
-export const getObjectStream: StorageDriver['getObjectStream'] = (key) => driver.getObjectStream(key);
+export const getObjectStream: StorageDriver['getObjectStream'] = (key, options) => driver.getObjectStream(key, options);
 
 export const getObjectBuffer: StorageDriver['getObjectBuffer'] = (key) => driver.getObjectBuffer(key);
 

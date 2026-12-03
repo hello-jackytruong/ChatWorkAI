@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { Search, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import { chatbot, pathId, errorText } from '@/api/chatbot';
 
@@ -83,7 +84,19 @@ async function check(id: string) {
     <p v-if="error" role="alert" class="cb-error">{{ error }}</p>
     <p v-if="loading" role="status" class="cb-muted">Đang tải tài liệu và kết nối…</p>
     <template v-if="options">
-      <input v-model="search" type="search" aria-label="Tìm tài liệu" placeholder="Tìm tài liệu theo tên" />
+      <div class="cb-search-field" style="max-width: none">
+        <Search :size="15" aria-hidden="true" />
+        <input v-model="search" type="search" aria-label="Tìm tài liệu" placeholder="Tìm tài liệu theo tên..." />
+        <button
+          v-if="search"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa tìm tài liệu"
+          @click="search = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
       <div class="bot-selector-list" tabindex="0" aria-label="Tài liệu đã xuất bản">
         <label v-for="doc in shown" :key="doc.id" class="bot-option-row">
           <input

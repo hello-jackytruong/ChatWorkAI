@@ -18,7 +18,7 @@
     <legend>Công cụ MCP</legend>
     <div class="mcp-inline mcp-spread mcp-picker-heading">
       <label for="mcp-token-search">Tìm công cụ hoặc nhóm
-        <input id="mcp-token-search" v-model="search" type="search" autocomplete="off" />
+        <input id="mcp-token-search" v-model="search" type="search" autocomplete="off" placeholder="Tìm theo tên công cụ hoặc nhóm..." />
       </label>
       <p class="mcp-muted" aria-live="polite">Đã chọn {{ toolNames.length }} công cụ</p>
     </div>

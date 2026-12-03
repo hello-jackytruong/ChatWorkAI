@@ -4517,6 +4517,20 @@ model ChatbotDelivery {
   reconciledBy String? @map("reconciled_by")
   reconciledAt DateTime? @db.Timestamptz(6) @map("reconciled_at")
   reconciliationNote String? @map("reconciliation_note")
+  position Int @default(0)
+  actionType String @default("text") @map("action_type")
+  reactionKind String? @map("reaction_kind")
+  targetMessageId String? @map("target_message_id")
+  attemptStartedAt DateTime? @map("attempt_started_at") @db.Timestamptz(6)
+  reactionActorUid String? @map("reaction_actor_uid")
+  reactionReceipt Json? @map("reaction_receipt")
+  mediaPayload Json? @map("media_payload")
+  mediaReceipt Json? @map("media_receipt")
+  callStartedAt DateTime? @map("call_started_at") @db.Timestamptz(6)
+  recoveryOf String? @map("recovery_of")
+  recoveryIndex Int? @map("recovery_index")
+  recoveredFrom ChatbotDelivery? @relation("ChatbotDeliveryRecovery", fields: [recoveryOf], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recoveryAttempts ChatbotDelivery[] @relation("ChatbotDeliveryRecovery")
   attemptId String? @map("attempt_id")
   remoteId String? @map("remote_id")
   messageId String? @map("message_id")
@@ -4525,7 +4539,8 @@ model ChatbotDelivery {
   updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
   chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
   chatbotThreads ChatbotThread @relation(fields: [orgId, chatThreadId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
-  @@unique([orgId, runId, kind])
+  @@unique([orgId, runId, kind, position], map: "chatbot_delivery_position_key")
+  @@unique([orgId, recoveryOf, recoveryIndex], map: "chatbot_delivery_recovery_item")
   @@map("chatbot_deliveries")
 }
 
@@ -4598,6 +4613,8 @@ model ChatbotDraft {
   botId String @map("bot_id")
   runId String @unique @map("run_id")
   originalText String @map("original_text")
+  originalPlan Json? @map("original_plan")
+  editedPlan Json? @map("edited_plan")
   text String
   messageIds String[] @map("message_ids")
   epoch Int
@@ -4807,6 +4824,7 @@ model ChatbotRun {
   pins Json @default("[]")
   input String?
   text String?
+  replyPlan Json? @map("reply_plan")
   decision String @default("running")
   reason String?
   createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
@@ -4950,4 +4968,43 @@ model ChatbotMcpCheckQuota {
   attempts Int
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   @@map("chatbot_mcp_check_quota")
+}
+
+model ChatbotMediaPublication {
+  revisionId String @id @map("revision_id")
+  orgId String @map("org_id")
+  id String
+  assistantId String @map("assistant_id")
+  accountId String? @map("account_id")
+  revision Int
+  state String
+  purpose String
+  subject String
+  terms String[]
+  metadata Json
+  effectiveFrom DateTime @map("effective_from") @db.Timestamptz(3)
+  effectiveTo DateTime? @map("effective_to") @db.Timestamptz(3)
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+  publishedBy String @map("published_by")
+  retiredAt DateTime? @map("retired_at") @db.Timestamptz(3)
+  items ChatbotMediaPublicationItem[]
+  @@unique([orgId, revisionId])
+  @@unique([orgId, id, revision])
+  @@index([orgId, assistantId, state, purpose, subject], map: "chatbot_media_publication_scope")
+  @@index([terms], type: Gin, map: "chatbot_media_publication_terms")
+  @@map("chatbot_media_publications")
+}
+
+model ChatbotMediaPublicationItem {
+  orgId String @map("org_id")
+  revisionId String @map("revision_id")
+  assetId String @map("asset_id")
+  blobId String @map("blob_id")
+  position Int
+  required Boolean
+  snapshot Json
+  publication ChatbotMediaPublication @relation(fields: [orgId, revisionId], references: [orgId, revisionId], onDelete: Cascade)
+  @@id([orgId, revisionId, assetId])
+  @@unique([orgId, revisionId, position])
+  @@map("chatbot_media_publication_items")
 }

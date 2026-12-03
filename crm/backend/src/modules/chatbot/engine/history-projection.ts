@@ -5,7 +5,7 @@ import type { KnowledgeScope, Viewer } from '../catalog/scope.js';
 import { staffReplyAvailable } from '../assistance.js';
 import { evidenceAvailable, runSourcePolicy, messages } from './context.js';
 import { storedReplyPlan, type ReplyPlan } from '../reply-behavior.js';
-import { actionColumns, deliveryOutcome, type ActionReceipt, authorizedRun, receiptJoin, receiptStatus, summary, traceText as text } from './history.js';
+import { actionColumns, deliveryMedia, deliveryOutcome, type ActionReceipt, authorizedRun, receiptJoin, receiptStatus, summary, traceText as text } from './history.js';
 import type { RunRow, SourceRef, Step } from './store.js';
 
 
@@ -176,7 +176,16 @@ function limit(value: unknown) {
 }
 
 function projectedPlan(plan: ReplyPlan) {
-  return { ...plan, messages: plan.messages.map((part) => text(part, 10000) ?? '') };
+  const publicMedia = ({ id, assetId, version, kind, name, purpose }: NonNullable<ReplyPlan['media']>[number]) =>
+    ({ id, assetId, version, kind, name, purpose });
+  return { version: plan.version, reaction: plan.reaction, messages: plan.messages.map((part) => text(part, 10000) ?? ''),
+    ...(plan.media && { media: plan.media.map(publicMedia) }),
+    ...(plan.version === 3 && { actions: plan.actions.map(action => {
+      if ('items' in action) return { ref: action.ref, type: action.type, items: action.items.map(publicMedia) };
+      if (action.type === 'reaction') return { ref: action.ref, type: action.type, kind: action.kind, targetMessageId: action.targetMessageId };
+      return { ref: action.ref, type: action.type, text: text(action.text, 10000) ?? '',
+        relatedMedia: action.relatedMedia, afterDelivery: action.afterDelivery };
+    }) }) };
 }
 
 async function answer(run: RunRow, available: boolean) {
@@ -238,6 +247,7 @@ async function deliveryContent(run: RunRow, available: boolean) {
           kind: row.kind,
           position: row.position,
           actionType: row.actionType,
+          media: deliveryMedia(row, readable),
           reactionKind: readable ? row.reactionKind : undefined,
           targetMessageId: readable ? row.targetMessageId : undefined,
           status: row.status,
@@ -305,10 +315,23 @@ export async function compareRuns(v: Viewer, id: string, otherId: string) {
 }
 
 function sameActions(a: ReplyPlan, b: ReplyPlan) {
-  return (
-    a.messages.length === b.messages.length &&
-    a.messages.every((message, i) => message === b.messages[i]) &&
-    a.reaction?.kind === b.reaction?.kind &&
-    a.reaction?.targetMessageId === b.reaction?.targetMessageId
-  );
+  const pin = (item: NonNullable<ReplyPlan['media']>[number]) => [item.id, item.assetId, item.version, !!item.resend];
+  const steps = (plan: ReplyPlan) => {
+    if (plan.version !== 3) {
+      const images = plan.media?.filter(item => item.kind === 'image') ?? [];
+      return [
+        ...plan.messages.map(message => ['text', message, [], false]),
+        ...(images.length ? [['images', images.map(pin)]] : []),
+        ...(plan.media?.filter(item => item.kind === 'file').map(item => ['file', [pin(item)]]) ?? []),
+        ...(plan.reaction ? [['reaction', plan.reaction.kind, plan.reaction.targetMessageId]] : []),
+      ];
+    }
+    const positions = new Map(plan.actions.map((action, index) => [action.ref, index]));
+    return plan.actions.map(action => {
+      if ('items' in action) return [action.type === 'file' ? 'file' : 'images', action.items.map(pin)];
+      if (action.type === 'reaction') return ['reaction', action.kind, action.targetMessageId];
+      return ['text', action.text, action.relatedMedia?.map(ref => positions.get(ref)) ?? [], !!action.afterDelivery];
+    });
+  };
+  return JSON.stringify(steps(a)) === JSON.stringify(steps(b));
 }

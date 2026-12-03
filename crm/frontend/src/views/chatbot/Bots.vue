@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { Bot as BotIcon, FileText, History, Pencil, Play, Plus, Search, Settings2 } from 'lucide-vue-next';
+import { Bot as BotIcon, FileText, History, Pencil, Play, Plus, Search, Settings2, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -32,6 +32,8 @@ const bots = ref<Bot[]>([]),
   editing = ref(false),
   loaded = ref(false),
   statusFilter = ref<'all' | 'on' | 'off'>('all'),
+  modeFilter = ref<'all' | Bot['mode']>('all'),
+  assistantFilter = ref('all'),
   runtime = ref(false),
   liveSend = ref(false);
 const chats = ref<(Peer & { group: boolean; name: string; count: number })[]>([]),
@@ -57,15 +59,35 @@ const normalize = (value: string) =>
 const scopedBots = computed(() =>
   bots.value.filter((b) => !props.assistantId || b.assistantId === props.assistantId),
 );
-const filteredBots = computed(() => {
+const botFacetBase = computed(() => {
   const query = normalize(search.value.trim());
   return scopedBots.value.filter((b) => {
-    if (statusFilter.value === 'on' && !b.enabled) return false;
-    if (statusFilter.value === 'off' && b.enabled) return false;
+    if (modeFilter.value !== 'all' && b.mode !== modeFilter.value) return false;
+    if (assistantFilter.value !== 'all' && b.assistantId !== assistantFilter.value) return false;
     if (!query) return true;
-    return normalize([b.name, ...channelsOf(b).map((a) => a.name)].join(' ')).includes(query);
+    const assistantName = assistants.value.find((a) => a.id === b.assistantId)?.name || '';
+    return normalize([b.name, assistantName, ...channelsOf(b).map((a) => a.name)].join(' ')).includes(query);
   });
 });
+const botCounts = computed(() => ({
+  all: botFacetBase.value.length,
+  on: botFacetBase.value.filter((b) => b.enabled).length,
+  off: botFacetBase.value.filter((b) => !b.enabled).length,
+}));
+const filteredBots = computed(() =>
+  botFacetBase.value.filter((b) =>
+    statusFilter.value === 'all' ? true : statusFilter.value === 'on' ? b.enabled : !b.enabled,
+  ),
+);
+const hasBotFilter = computed(() =>
+  Boolean(search.value.trim() || statusFilter.value !== 'all' || modeFilter.value !== 'all' || assistantFilter.value !== 'all'),
+);
+function resetBotFilters() {
+  search.value = '';
+  statusFilter.value = 'all';
+  modeFilter.value = 'all';
+  assistantFilter.value = 'all';
+}
 
 const routeTargetId = computed(() => {
   const param = route?.params.id;
@@ -318,29 +340,61 @@ function sync(id: string) {
     </header>
 
     <div class="cb-toolbar-filters">
-      <div class="bot-search cb-toolbar-search">
-        <Search :size="16" aria-hidden="true" />
-        <input v-model="search" type="search" placeholder="Tên bot hoặc nick Zalo..." aria-label="Tìm bot" />
+      <div class="cb-search-field">
+        <Search :size="15" aria-hidden="true" />
+        <input v-model="search" type="search" placeholder="Tên bot, trợ lý hoặc nick Zalo..." aria-label="Tìm bot" />
+        <button
+          v-if="search"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa từ khóa tìm bot"
+          @click="search = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="cb-filter-group">
+        <select v-model="modeFilter" class="cb-filter-select" aria-label="Lọc chế độ bot">
+          <option value="all">Mọi chế độ</option>
+          <option v-for="(label, key) in modes" :key="key" :value="key">{{ label }}</option>
+        </select>
+        <select
+          v-if="assistants.length > 1 && !assistantId"
+          v-model="assistantFilter"
+          class="cb-filter-select"
+          aria-label="Lọc theo trợ lý"
+        >
+          <option value="all">Mọi trợ lý</option>
+          <option v-for="a in assistants" :key="a.id" :value="a.id">{{ a.name }}</option>
+        </select>
       </div>
       <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái bot">
         <button
-          v-for="[key, label] in [
-            ['all', 'Tất cả'],
-            ['on', 'Đang bật'],
-            ['off', 'Đang tắt'],
-          ]"
+          v-for="[key, label, count] in [
+            ['all', 'Tất cả', botCounts.all],
+            ['on', 'Đang bật', botCounts.on],
+            ['off', 'Đang tắt', botCounts.off],
+          ] as const"
           :key="key"
           type="button"
           class="cb-filter-pill"
           :class="{ 'is-active': statusFilter === key }"
-          @click="statusFilter = key as typeof statusFilter"
+          @click="statusFilter = key"
         >
-          {{ label }}
+          {{ label }}<span class="cb-pill-count">{{ count }}</span>
         </button>
       </div>
+      <button
+        v-if="hasBotFilter"
+        type="button"
+        class="cb-btn-ghost cb-btn-sm cb-filter-reset"
+        @click="resetBotFilters"
+      >
+        Xóa lọc
+      </button>
     </div>
 
-    <details class="cb-disclosure" @toggle="loadQuota">
+    <details class="cb-disclosure cb-subpanel" @toggle="loadQuota">
       <summary>Hạn mức AI của tổ chức</summary>
       <form v-if="quota" class="cb-fields" @submit.prevent="saveQuota">
         <p class="cb-muted">

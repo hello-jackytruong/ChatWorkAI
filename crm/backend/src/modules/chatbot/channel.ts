@@ -8,6 +8,10 @@ export interface ChannelEvent {
   senderId: string;
   name: string;
   content: string;
+  contentType?: string;
+  albumKey?: string | null;
+  albumIndex?: number | null;
+  albumTotal?: number | null;
   sentAt: number;
   group: boolean;
   self: boolean;
@@ -51,6 +55,10 @@ export function personalZaloEvent(message: IncomingMessage) {
       self: message.isSelf,
       name: message.groupName ?? message.senderName,
       content: message.content,
+      contentType: message.contentType,
+      albumKey: message.albumKey,
+      albumIndex: message.albumIndex,
+      albumTotal: message.albumTotal,
       mentionIds: message.mentions?.map((m) => String(m.uid)) ?? [],
       quoteOwner: String(quote?.ownerId ?? quote?.owner ?? '') || null,
     },

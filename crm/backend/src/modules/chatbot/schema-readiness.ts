@@ -17,6 +17,9 @@ export async function chatbotSchemaReady(db: Pick<Db, '$queryRaw'> = prisma): Pr
       AND (SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_drafts')
         AND attname IN ('original_plan','edited_plan') AND NOT attisdropped)
       AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_runs') AND attname='reply_plan' AND NOT attisdropped)
+      AND (SELECT count(*)=5 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_deliveries')
+        AND attname IN ('media_payload','media_receipt','call_started_at','recovery_of','recovery_index') AND NOT attisdropped)
+      AND to_regclass('chatbot_media_publications') IS NOT NULL AND to_regclass('chatbot_media_publication_items') IS NOT NULL
       AND to_regclass('chatbot_quota_limits') IS NOT NULL AND to_regclass('chatbot_quota') IS NOT NULL
       AND to_regclass('chatbot_conversation_aliases') IS NOT NULL AND EXISTS (
         SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('chatbot_document_versions')

@@ -1,14 +1,36 @@
 <template>
-  <div class="mcp-settings">
+  <div class="crm-pilot mcp-settings">
     <header class="mcp-heading">
-      <h1>MCP</h1>
-      <p>Kết nối ứng dụng bên ngoài vào ZaloCRM và tra cứu hoạt động MCP.</p>
+      <div class="mcp-heading-main">
+        <span class="mcp-heading-icon" aria-hidden="true">
+          <PlugZap :size="20" />
+        </span>
+        <div>
+          <h1>MCP &amp; Tích hợp AI</h1>
+          <p>Quản lý kết nối ứng dụng ngoài, token truy cập có phạm vi và nhật ký kiểm toán MCP.</p>
+        </div>
+      </div>
+      <div v-if="capabilities" class="mcp-heading-status">
+        <span
+          class="mcp-badge"
+          :data-state="capabilities.workspaceEnabled ? 'active' : 'paused'"
+        >
+          {{ capabilities.workspaceEnabled ? 'MCP đang bật' : 'MCP đang tạm dừng' }}
+        </span>
+        <span
+          v-if="capabilities.transportStatus && capabilities.transportStatus !== 'available'"
+          class="mcp-badge"
+          data-state="paused"
+        >
+          {{ capabilities.transportStatus === 'unavailable' ? 'Dịch vụ tạm gián đoạn' : 'Transport đang tắt' }}
+        </span>
+      </div>
     </header>
 
     <p v-if="capabilitiesLoading" class="mcp-message" role="status">Đang tải quyền truy cập…</p>
     <div v-else-if="capabilitiesError" class="mcp-message mcp-inline">
       <p role="alert">Không thể tải quyền truy cập MCP.</p>
-      <button type="button" @click="reloadCapabilities">Thử lại</button>
+      <button type="button" class="mcp-primary" @click="reloadCapabilities">Thử lại</button>
     </div>
     <template v-else-if="capabilities">
       <p v-if="canViewPolicy && !capabilities.workspaceEnabled" class="mcp-notice">MCP đang tạm dừng trong workspace.</p>
@@ -23,7 +45,9 @@
           v-for="tab in tabs" :id="`mcp-tab-${tab.id}`" :key="tab.id" :data-tab="tab.id"
           type="button" role="tab" :aria-controls="`mcp-panel-${tab.id}`" :aria-selected="activeTab === tab.id"
           :tabindex="activeTab === tab.id ? 0 : -1" @click="chooseTab(tab.id)"
-        >{{ tab.label }}</button>
+        >
+          <component :is="tabIcons[tab.id]" :size="15" aria-hidden="true" />{{ tab.label }}
+        </button>
       </div>
 
       <section
@@ -32,10 +56,13 @@
       >
         <template v-if="activeTab === tab.id">
           <div v-if="tab.id !== 'policy'" class="mcp-inline mcp-spread mcp-panel-heading">
-            <h2>{{ panelHeading }}</h2>
+            <div class="mcp-panel-heading-left">
+              <h2>{{ panelHeading }}</h2>
+              <p>{{ panelSubtitle }}</p>
+            </div>
             <label v-if="canUseWorkspace" class="mcp-inline" for="mcp-scope">
               Phạm vi
-              <select id="mcp-scope" :value="scope" @change="chooseScope">
+              <select id="mcp-scope" class="mcp-scope-select" :value="scope" @change="chooseScope">
                 <option value="mine">Của tôi</option>
                 <option value="workspace">Toàn workspace</option>
               </select>
@@ -66,8 +93,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { KeyRound, Link2, PlugZap, ScrollText, ShieldCheck } from 'lucide-vue-next';
 import { useMcpCapabilities } from '@/composables/use-mcp-settings';
 import { type McpScope } from '@/api/mcp-settings';
 import McpAudit from './mcp/McpAudit.vue';
@@ -77,6 +105,12 @@ import McpTokens from './mcp/McpTokens.vue';
 import McpTokenPolicy from './mcp/McpTokenPolicy.vue';
 
 type Tab = 'connections' | 'tokens' | 'audit' | 'policy';
+const tabIcons: Record<Tab, Component> = {
+  connections: Link2,
+  tokens: KeyRound,
+  audit: ScrollText,
+  policy: ShieldCheck,
+};
 
 const route = useRoute();
 const router = useRouter();
@@ -114,6 +148,11 @@ const panelHeading = computed(() => {
   if (activeTab.value === 'audit') return workspace ? 'Nhật ký workspace' : 'Nhật ký của tôi';
   if (activeTab.value === 'tokens') return workspace ? 'Token MCP trong workspace' : 'Token MCP của tôi';
   return workspace ? 'Kết nối đến ZaloCRM trong workspace' : 'Kết nối của tôi đến ZaloCRM';
+});
+const panelSubtitle = computed(() => {
+  if (activeTab.value === 'audit') return 'Tra cứu lịch sử gọi công cụ MCP, bộ lọc thời gian và mã truy vết (traceId).';
+  if (activeTab.value === 'tokens') return 'Cấp phát, xoay vòng và thu hồi Bearer token theo từng nhóm công cụ hoặc nick Zalo.';
+  return 'Theo dõi các phiên OAuth / ứng dụng đã liên kết và thu hồi quyền truy cập khi cần.';
 });
 
 function queryValue(key: string) {

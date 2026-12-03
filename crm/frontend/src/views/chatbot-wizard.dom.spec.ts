@@ -150,6 +150,25 @@ it('opens existing settings and requires confirmation to broaden audience', asyn
   );
 });
 
+it('can enable and roll back ordered planning independently of media send permissions', async () => {
+  const w = editor(bot);
+  await flushPromises();
+  await w.get('[name=actionPlanning]').setValue(true);
+  await w.get('form').trigger('submit');
+  await flushPromises();
+  expect(patch).toHaveBeenLastCalledWith('/chatbot/bots/b', expect.objectContaining({
+    config: expect.objectContaining({ actionPlanning: 'ordered', replyBehavior: expect.any(Object) }),
+  }));
+  expect(patch.mock.lastCall?.[1].config.mediaAutoPurposes).toBeUndefined();
+  await w.get('[name=actionPlanning]').setValue(false);
+  await w.get('form').trigger('submit');
+  await flushPromises();
+  expect(patch).toHaveBeenLastCalledWith('/chatbot/bots/b', expect.objectContaining({
+    config: expect.objectContaining({ actionPlanning: 'legacy' }),
+  }));
+  w.unmount();
+});
+
 it('loads options for changed channels and ignores a stale response for the prior account', async () => {
   let resolvePrior: (response: { data: typeof options }) => void = () => {};
   get.mockImplementationOnce(

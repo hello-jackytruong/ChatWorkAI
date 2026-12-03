@@ -46,6 +46,14 @@ const packets = computed(() => {
         </span>
         <span v-else>Cảm xúc · Tin đích không còn khả dụng</span>
       </template>
+      <template v-else-if="d.actionType === 'image_album' || d.actionType === 'file'">
+        <span>{{ d.actionType === 'file' ? 'Tệp' : 'Ảnh / album' }}</span>
+        <p v-if="d.media" class="cb-muted">Zalo đã xác nhận {{ d.media.confirmed }}/{{ d.media.expected }} mục</p>
+        <p v-if="d.media?.delivered || d.media?.read" class="cb-muted">Đã giao {{ d.media.delivered }} · Đã đọc {{ d.media.read }}</p>
+        <ul v-if="run.evidenceAvailable !== false && d.media?.names?.length">
+          <li v-for="(name, index) in d.media.names" :key="index">{{ name }}</li>
+        </ul>
+      </template>
       <template v-else>
         <span>Tin {{ i + 1 }}</span>
         <p class="history-bubble cb-body">

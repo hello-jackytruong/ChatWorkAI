@@ -62,7 +62,7 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')(
         return { deliveries: deliveries.rows, ingress: ingress.rows, permissions: permissions.rows };
       }
       const deliveryKey = `SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
-        WHERE conrelid='chatbot_deliveries'::regclass AND contype='u'`;
+        WHERE conrelid='chatbot_deliveries'::regclass AND contype='u' ORDER BY definition`;
       const legacyKey = [{ definition: 'UNIQUE (org_id, run_id, kind)' }];
       expect((await db.pool.query(deliveryKey)).rows).toEqual(legacyKey);
       const before = await snapshot(db.pool);
@@ -88,6 +88,7 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')(
       await db.restart();
       expect(await snapshot(db.pool)).toEqual(before);
       expect((await db.pool.query(deliveryKey)).rows).toEqual([
+        { definition: 'UNIQUE (org_id, recovery_of, recovery_index)' },
         { definition: 'UNIQUE (org_id, run_id, kind, "position")' },
       ]);
       expect(
@@ -100,6 +101,7 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')(
         ),
       ).rejects.toThrow();
       await expect(db.pool.query(`UPDATE chatbot_deliveries SET position=-1 WHERE id='1'`)).rejects.toThrow();
+      await expect(db.pool.query(`UPDATE chatbot_deliveries SET action_type='image_album',text='' WHERE id='1'`)).rejects.toThrow();
       await db.pool.query('CREATE DATABASE chatbot_rollback TEMPLATE template0');
       const restoredUrl = new URL(db.url);
       restoredUrl.pathname = '/chatbot_rollback';

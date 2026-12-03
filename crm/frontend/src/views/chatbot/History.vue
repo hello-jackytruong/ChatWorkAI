@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -89,7 +89,14 @@ const kindIcons: Record<string, string> = {
   replay: 'mdi-history',
 };
 const decisions = ['reply', 'silent', 'needs_staff', 'error', 'running'];
+const advancedFilterCount = computed(() =>
+  [filters.value.kind, filters.value.status, filters.value.from, filters.value.to].filter(Boolean).length,
+);
 const appliedFilters = ref<Record<string, unknown>>({});
+function quickStatus(status: string) {
+  filters.value.status = status;
+  applyFilters();
+}
 let threadRequest = 0;
 let detailRequest = 0;
 
@@ -276,14 +283,35 @@ onMounted(() =>
               type="search"
               maxlength="160"
               aria-label="Tìm hội thoại"
-              placeholder="Tên khách, nhóm, bot hoặc nick"
+              placeholder="Tên khách, nhóm, bot hoặc nick..."
             />
             <button :disabled="busy" aria-label="Tìm kiếm" title="Tìm kiếm">
               <v-icon icon="mdi-magnify" size="18" />
             </button>
           </div>
+          <div class="history-quick-pills" role="group" aria-label="Lọc nhanh kết quả">
+            <button
+              v-for="[key, label] in [
+                ['', 'Tất cả'],
+                ['reply', 'Đã trả lời'],
+                ['needs_staff', 'Cần người'],
+                ['silent', 'Im lặng'],
+                ['error', 'Lỗi'],
+              ]"
+              :key="key"
+              type="button"
+              class="history-quick-pill"
+              :class="{ 'is-active': filters.status === key }"
+              :disabled="busy"
+              @click="quickStatus(key)"
+            >
+              {{ label }}
+            </button>
+          </div>
           <details class="history-filter">
-            <summary><v-icon icon="mdi-filter-variant" size="16" /> Bộ lọc</summary>
+            <summary>
+              <v-icon icon="mdi-filter-variant" size="16" /> Bộ lọc nâng cao{{ advancedFilterCount ? ` (${advancedFilterCount})` : '' }}
+            </summary>
             <div class="history-filter-body cb-fields">
               <label
                 >Loại cuộc trò chuyện
@@ -410,7 +438,19 @@ onMounted(() =>
                 <div class="history-answer-meta">
                   <strong>{{ turn.deliveries?.length ? 'Giao nhận của lượt' : turn.deliveryStatus ? 'Bản AI tạo' : 'Trợ lý' }}</strong>
                   <span>{{ dateLabel(turn.createdAt) }}</span>
-                  <span v-if="!turn.deliveries?.length" class="history-status">{{
+                  <span
+                    v-if="!turn.deliveries?.length"
+                    class="history-status cb-badge"
+                    :class="
+                      turn.decision === 'error'
+                        ? 'cb-badge--off'
+                        : turn.decision === 'needs_staff' || (turn.mode === 'draft' && turn.decision === 'reply')
+                          ? 'cb-badge--warn'
+                          : turn.decision === 'reply'
+                            ? 'cb-badge--ok'
+                            : ''
+                    "
+                  >{{
                     stateNames[
                       turn.deliveryStatus ||
                         (turn.mode === 'draft' && turn.decision === 'reply' ? 'draft' : turn.decision)
@@ -418,7 +458,8 @@ onMounted(() =>
                   }}</span>
                 </div>
                 <DeliveryReceipts v-if="turn.deliveries?.length" :run="turn" compact />
-                <ReplyPlanPreview v-else-if="turn.replyPlan && turn.evidenceAvailable !== false" :plan="turn.replyPlan" :targets="runTargets(turn)" />
+                <ReplyPlanPreview v-else-if="turn.replyPlan && turn.evidenceAvailable !== false"
+                  :plan="turn.replyPlan" :targets="runTargets(turn)" :media-base="chatbot + '/runs/' + pathId(turn.id) + '/media'" />
                 <p v-else-if="turn.text && turn.evidenceAvailable !== false" class="history-bubble cb-body">{{ turn.text }}</p>
                 <p v-else-if="turn.evidenceAvailable === false" class="history-no-text">
                   Nội dung không còn khả dụng.

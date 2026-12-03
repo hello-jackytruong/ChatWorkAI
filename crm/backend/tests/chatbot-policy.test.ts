@@ -22,6 +22,12 @@ const policy = (config: unknown = {}, ctx: Partial<PolicyContext> = {}) =>
   evaluatePolicy(parseConfig(config), { ...dm, ...ctx });
 const ref = { accountId: 'nick', chatId: '42' };
 describe('channel reply policy', () => {
+  it('provides contextual defaults when an existing bot enables ordered replies through the API', () => {
+    expect(parseConfig({ actionPlanning: 'ordered' })).toMatchObject({
+      actionPlanning: 'ordered', replyBehavior: { splitMode: 'single' },
+    });
+    expect(parseConfig({ actionPlanning: 'legacy' }).replyBehavior).toBeUndefined();
+  });
   it('defaults to DM plus selected groups, requires a real mention in selected groups', () => {
     expect(policy().decision).toBe('reply');
     expect(policy({}, { group: true, mentioned: true }).decision).toBe('silent');

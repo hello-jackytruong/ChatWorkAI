@@ -21,7 +21,7 @@ export interface StorageDriver {
   /** Write to the canonical key reserved for this owner and content. */
   uploadBuffer(buffer: Buffer, mimeType: string, key: string, contentHash: string): Promise<UploadResult>;
   /** Lấy object dưới dạng stream. Trả null nếu key không an toàn / không tồn tại. */
-  getObjectStream(key: string): Promise<NodeJS.ReadableStream | null>;
+  getObjectStream(key: string, options?: { throwOnFailure?: boolean }): Promise<NodeJS.ReadableStream | null>;
   /** Đọc toàn bộ object thành Buffer. Trả null nếu key sai / không tồn tại. */
   getObjectBuffer(key: string): Promise<Buffer | null>;
   /** Đảm bảo nơi lưu sẵn sàng (mkdir cho local, kiểm tra bucket cho R2). */

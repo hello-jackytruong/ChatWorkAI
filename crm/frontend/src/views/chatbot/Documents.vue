@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { FileText } from 'lucide-vue-next';
+import { FileText, Search, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -33,6 +33,7 @@ const rows = ref<Source[]>([]),
   versions = ref<Source[]>([]),
   selected = ref<Source | null>(null),
   query = ref(''),
+  stateFilter = ref<'all' | 'published' | 'ready' | 'processing' | 'revoked'>('all'),
   loaded = ref(false);
 const preview = ref<(Source & { chunks: Chunk[] }) | null>(null);
 const moreChunks = ref(false);
@@ -51,10 +52,44 @@ const assistantId = ref(props.assistantId || ''),
 const { run, busy, error, notice } = useOperation();
 const versionPath = (id: string) => chatbot + '/documents/versions/' + pathId(id);
 
-const filteredRows = computed(() => {
-  const q = query.value.trim().toLocaleLowerCase('vi');
-  return q ? rows.value.filter((d) => d.title.toLocaleLowerCase('vi').includes(q)) : rows.value;
+const normalizeText = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+
+const docBucket = (state: string) => {
+  if (state === 'published') return 'published';
+  if (state === 'ready') return 'ready';
+  if (state === 'revoked') return 'revoked';
+  return 'processing';
+};
+
+const docSearchBase = computed(() => {
+  const q = normalizeText(query.value.trim());
+  return q ? rows.value.filter((d) => normalizeText(d.title).includes(q)) : rows.value;
 });
+
+const docCounts = computed(() => ({
+  all: docSearchBase.value.length,
+  published: docSearchBase.value.filter((d) => docBucket(d.state) === 'published').length,
+  ready: docSearchBase.value.filter((d) => docBucket(d.state) === 'ready').length,
+  processing: docSearchBase.value.filter((d) => docBucket(d.state) === 'processing').length,
+  revoked: docSearchBase.value.filter((d) => docBucket(d.state) === 'revoked').length,
+}));
+
+const filteredRows = computed(() =>
+  docSearchBase.value.filter((d) =>
+    stateFilter.value === 'all' ? true : docBucket(d.state) === stateFilter.value,
+  ),
+);
+
+const hasDocFilter = computed(() =>
+  Boolean(query.value.trim() || stateFilter.value !== 'all' || scopeAssistantId.value),
+);
+
+function resetDocFilters() {
+  query.value = '';
+  stateFilter.value = 'all';
+  if (scopeAssistantId.value) clearScope();
+}
 
 const routeTargetId = computed(() => {
   const param = route?.params.id;
@@ -313,13 +348,50 @@ function original() {
     </header>
 
     <div class="cb-toolbar-filters">
-      <input
-        v-model="query"
-        class="cb-toolbar-search"
-        type="search"
-        aria-label="Tìm tài liệu"
-        placeholder="Tìm theo tên tài liệu..."
-      />
+      <div class="cb-search-field">
+        <Search :size="15" aria-hidden="true" />
+        <input
+          v-model="query"
+          type="search"
+          aria-label="Tìm tài liệu"
+          placeholder="Tìm theo tên tài liệu..."
+        />
+        <button
+          v-if="query"
+          type="button"
+          class="cb-search-clear"
+          aria-label="Xóa từ khóa tìm tài liệu"
+          @click="query = ''"
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="cb-filter-pills" role="group" aria-label="Lọc trạng thái tài liệu">
+        <button
+          v-for="[key, label, count] in [
+            ['all', 'Tất cả', docCounts.all],
+            ['published', 'Đã xuất bản', docCounts.published],
+            ['ready', 'Sẵn sàng', docCounts.ready],
+            ['processing', 'Xử lý / Lỗi', docCounts.processing],
+            ['revoked', 'Đã thu hồi', docCounts.revoked],
+          ] as const"
+          :key="key"
+          type="button"
+          class="cb-filter-pill"
+          :class="{ 'is-active': stateFilter === key }"
+          @click="stateFilter = key"
+        >
+          {{ label }}<span class="cb-pill-count">{{ count }}</span>
+        </button>
+      </div>
+      <button
+        v-if="hasDocFilter"
+        type="button"
+        class="cb-btn-ghost cb-btn-sm cb-filter-reset"
+        @click="resetDocFilters"
+      >
+        Xóa lọc
+      </button>
     </div>
 
     <OperationStatus :busy :error :notice />

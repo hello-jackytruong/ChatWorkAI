@@ -38,8 +38,12 @@ import { runEvidenceAvailable } from './engine/history.js';
 import { staffReplyAvailable } from './assistance.js';
 import { eligibleReactionTargets } from './delivery-reaction.js';
 import { enqueueReplyPlan } from './reply-queue.js';
-import { defaultReplyBehavior, parseApprovedReplyPlan, type ReplyPlan } from './reply-behavior.js';
-import { matchingReceipts, reconcileDelivery } from './reconciliation.js';
+import { defaultReplyBehavior, parseApprovedReplyPlan, type ReplyMedia, type ReplyPlan } from './reply-behavior.js';
+import { matchingReceipts, reconcileDelivery, recoverMediaItem } from './reconciliation.js';
+import { isMediaAction, type MediaReceipt } from './delivery-media.js';
+import { wakeAccount } from './wakeup.js';
+import { previewIndex, sendMediaPreview } from './catalog/media-preview.js';
+import { resolvePublishedMedia } from './catalog/media.js';
 
 const prefix = '/api/v1/chatbot';
 const paramId = (r: FastifyRequest) => word((r.params as { id: string }).id);
@@ -75,6 +79,11 @@ async function access(
       !canSeeConversationContent({ zaloAccount: { ownerUserId: ownerUserId ?? '', privacyMode } }, privacy))) missing();
   }
   for (const id of ids) if (!(await accountPermission(db, u.orgId, u.id, id, action))) inaccessible();
+}
+function mediaIndex(value: unknown) {
+  const index = integer(value, 3);
+  if (index === null) throw new BotError('Chọn mục tư liệu cần xác minh.');
+  return index;
 }
 async function conversation(req: FastifyRequest, id: string, action: 'chat' | 'read') {
   const row = await prisma.conversation.findFirst({
@@ -197,8 +206,10 @@ export async function registerBotRoutes(app: FastifyInstance) {
       const config = parseConfig(settings);
       const replyBehaviorChanged =
         !!old &&
-        Object.hasOwn(changes, 'replyBehavior') &&
-        !isDeepStrictEqual(old.config.replyBehavior, config.replyBehavior);
+        ((Object.hasOwn(changes, 'replyBehavior') && !isDeepStrictEqual(old.config.replyBehavior, config.replyBehavior)) ||
+          (Object.hasOwn(changes, 'mediaAutoPurposes') && !isDeepStrictEqual(old.config.mediaAutoPurposes, config.mediaAutoPurposes)) ||
+          (Object.hasOwn(changes, 'mediaSuggestions') && old.config.mediaSuggestions !== config.mediaSuggestions) ||
+          (Object.hasOwn(changes, 'actionPlanning') && old.config.actionPlanning !== config.actionPlanning));
       if (old?.enabled && mode !== 'auto' && replyBehaviorChanged) {
         const [automatic] = await tx.$queryRaw<{ active: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM chatbot_threads WHERE org_id=${u.orgId}
@@ -206,7 +217,8 @@ export async function registerBotRoutes(app: FastifyInstance) {
         if (automatic.active && !(await actorHasGrants(tx, u.orgId, u.id, [['chatbot_auto', 'access']])))
           inaccessible();
       }
-      if (patScope && (mode === 'auto' || config.acceptFriends))
+      if (patScope && (mode === 'auto' || config.acceptFriends || Object.hasOwn(changes, 'mediaAutoPurposes') ||
+          Object.hasOwn(changes, 'mediaSuggestions') || Object.hasOwn(changes, 'actionPlanning')))
         throw new BotError('Cấu hình gửi tự động và kết bạn được quản lý trong CRM.', 403);
       const avatar =
         body.avatar === undefined ? (old?.avatar ?? null) : body.avatar ? word(body.avatar, 2048) : null;
@@ -389,23 +401,58 @@ function registerThreadRoutes(app: FastifyInstance) {
       conv = await conversation(req, paramId(req), op === 'read' ? 'read' : 'chat');
     return transaction(org, async (tx) => {
       const bot = await binding(tx, org, conv.zaloAccountId);
+      async function readableMedia(assistantId: string, item: ReplyMedia) {
+        const source = await resolvePublishedMedia({ orgId: org, accountId: conv.zaloAccountId,
+          threadId: conv.id, assistantId, group: conv.threadType === 'group' },
+          { assetId: item.assetId, revisionId: item.version }, { db: tx });
+        return source?.originalHash === item.hash;
+      }
       const [pending] = await tx.$queryRaw<
         { id: string; status: string; actionType: string; reactionKind: string | null; targetMessageId: string | null;
-          attemptId: string | null; updatedAt: Date; targetText: string | null }[]
+          attemptId: string | null; updatedAt: Date; targetText: string | null;
+          expectedMedia: number | null; mediaReceipt: MediaReceipt | null; mediaItems: ReplyMedia[] | null; assistantId: string }[]
       >`SELECT d.id,d.action_type "actionType",d.reaction_kind "reactionKind",d.target_message_id "targetMessageId",
         d.attempt_id "attemptId",coalesce(d.attempt_started_at,d.updated_at) "updatedAt",
+        jsonb_array_length(d.media_payload) "expectedMedia",d.media_receipt "mediaReceipt",
+        d.media_payload "mediaItems",(SELECT r.assistant_id FROM chatbot_runs r WHERE r.org_id=d.org_id AND r.id=d.run_id) "assistantId",
         (SELECT left(m.content,240) FROM messages m WHERE m.id=d.target_message_id AND m.conversation_id=d.thread_id AND NOT m.is_deleted) "targetText",
         CASE WHEN status='dispatching' AND updated_at<now()-interval '3 minutes'
+          AND (action_type IN ('text','reaction') OR call_started_at IS NOT NULL)
           THEN 'unknown' ELSE status END status FROM chatbot_deliveries d
         WHERE org_id=${org} AND thread_id=${conv.id} AND status IN ('unknown','dispatching') ORDER BY created_at LIMIT 1`;
       const receipts =
-        pending?.status === 'unknown' && pending.actionType === 'text' ? await matchingReceipts(tx, org, conv.id, pending.id) : [];
+        pending?.status === 'unknown' ? await matchingReceipts(tx, org, conv.id, pending.id, pending.actionType) : [];
+      const recoverable = bot?.enabled ? await tx.$queryRaw<
+        { deliveryId: string; attemptId: string; index: number; item: ReplyMedia }[]
+      >`SELECT d.id "deliveryId",d.attempt_id "attemptId",missing.value::int AS index,
+        d.media_payload->(missing.value::int) AS item
+        FROM chatbot_deliveries d JOIN chatbot_threads t ON t.id=d.chat_thread_id AND t.org_id=d.org_id
+        CROSS JOIN LATERAL jsonb_array_elements_text(d.media_receipt->'missingIndexes') missing(value)
+        WHERE d.org_id=${org} AND d.thread_id=${conv.id} AND d.account_id=${conv.zaloAccountId} AND d.bot_id=${bot.id}
+          AND d.recovery_of IS NULL AND t.epoch=d.epoch AND t.redirect_id IS NULL
+          AND d.status IN ('partial','failed') AND d.media_receipt->>'source'='operator'
+          AND NOT EXISTS (SELECT 1 FROM chatbot_deliveries r WHERE r.org_id=d.org_id
+            AND r.recovery_of=d.id AND r.recovery_index=missing.value::int)
+        ORDER BY d.reconciled_at DESC,missing.value::int LIMIT 10` : [];
+      const recoveryItems = [];
+      for (const { item, ...row } of recoverable) {
+        if (item && bot && await readableMedia(bot.assistantId, item)) recoveryItems.push({ ...row, name: item.name });
+      }
+      let pendingView = null;
+      if (pending) {
+        const { mediaItems, assistantId, ...visible } = pending;
+        const mediaNames = [];
+        for (const item of mediaItems ?? []) {
+          mediaNames.push(await readableMedia(assistantId, item) ? item.name : 'Tư liệu không còn khả dụng');
+        }
+        pendingView = { ...visible, mediaNames: mediaItems ? mediaNames : null };
+      }
       if (!bot)
         return {
           receipts,
           deliveryId: pending?.id ?? null,
           deliveryStatus: pending?.status ?? null,
-          pendingAction: pending ?? null,
+          pendingAction: pendingView,
           mode: 'human',
           override: null,
           epoch: 0,
@@ -436,7 +483,8 @@ function registerThreadRoutes(app: FastifyInstance) {
         receipts,
         deliveryId: pending?.id ?? null,
         deliveryStatus: pending?.status ?? null,
-        pendingAction: pending ?? null,
+        pendingAction: pendingView,
+        recoveryItems,
         mode: bot.enabled ? (thread?.override ?? bot.mode) : 'human',
         override: thread?.override ?? null,
         epoch: thread?.epoch ?? 0,
@@ -458,12 +506,46 @@ function registerThreadRoutes(app: FastifyInstance) {
     await access(req, [conv.zaloAccountId], 'admin');
     confirmMcpEffect(req, body.confirmReconcile);
     const outcome = body.outcome;
-    if (outcome !== 'confirmed' && outcome !== 'not_sent') throw new BotError('Chọn kết quả đối soát.');
+    if (outcome !== 'confirmed' && outcome !== 'not_sent' && outcome !== 'partial')
+      throw new BotError('Chọn kết quả đối soát.');
     const message = outcome === 'confirmed' && ref.actionType === 'text' ? word(body.messageId) : null,
       note = word(body.note, 1000);
-    return transaction(u.orgId, (tx) =>
-      reconcileDelivery(tx, u.orgId, conv.id, id, u.id, outcome, message, note),
-    );
+    const list = body.messageIds ?? [];
+    const missingIndexes = body.missingIndexes;
+    const missingEvidence = body.missingEvidence ?? [];
+    const media = isMediaAction(ref.actionType) ? {
+      attemptId: word(body.attemptId),
+      messageIds: Array.isArray(list) && list.length <= 4 ? list.map(value => word(value)) : [],
+      missingIndexes: Array.isArray(missingIndexes) && missingIndexes.length <= 4 ? missingIndexes.map(mediaIndex) : undefined,
+      missingEvidence: Array.isArray(missingEvidence) && missingEvidence.length <= 4 ? missingEvidence.map(value => {
+        const proof = object(value);
+        return { index: mediaIndex(proof.index), note: word(proof.note, 1000) };
+      }) : undefined,
+    } : undefined;
+    if (media && (!Array.isArray(list) || list.length > 4 || !Array.isArray(missingEvidence) || missingEvidence.length > 4 ||
+      (missingIndexes !== undefined && (!Array.isArray(missingIndexes) || missingIndexes.length > 4))))
+      throw new BotError('Danh sách mục đối soát không hợp lệ.');
+    return transaction(u.orgId, async tx => {
+      await access(req, [conv.zaloAccountId], 'admin', tx);
+      return reconcileDelivery(tx, u.orgId, conv.id, id, u.id, outcome, message, note, media);
+    });
+  });
+  app.post(prefix + '/deliveries/:id/media-recovery', approve, async (req) => {
+    const u = req.user!, id = paramId(req), body = object(req.body);
+    if (mcpRequest(req)) inaccessible();
+    const [ref] = await scopedSql.$queryRaw<{ conversation: string }[]>`SELECT thread_id AS conversation
+      FROM chatbot_deliveries WHERE org_id=${u.orgId} AND id=${id} AND action_type IN ('image_album','file')`;
+    if (!ref) missing();
+    const conv = await conversation(req, ref.conversation, 'chat');
+    await access(req, [conv.zaloAccountId], 'admin');
+    const job = await transaction(u.orgId, async tx => {
+      await access(req, [conv.zaloAccountId], 'admin', tx);
+      return recoverMediaItem(tx, u.orgId, conv.id, id, word(body.attemptId), mediaIndex(body.index), {
+        id: u.id, ...approvalSession(u),
+      });
+    });
+    await wakeAccount({ org: u.orgId, account: conv.zaloAccountId, wait: 0 });
+    return job;
   });
   app.get(route + '/control', inbox, (req) => control(req, 'read'));
   app.patch(route + '/control', inboxChange, (req) => control(req, 'change'));
@@ -492,8 +574,17 @@ function registerThreadRoutes(app: FastifyInstance) {
     for (const draft of candidates) {
       if (await draftEvidenceAvailable(org, draft)) {
         const { originalText, decision, messageIds, chatThreadId, ...visible } = draft;
+        const plan = visible.replyPlan;
+        const previewMedia = plan?.media?.map((item, index) => ({
+          ...item, previewPath: '/chatbot/drafts/' + encodeURIComponent(draft.id) + '/media/' + index,
+        }));
+        const previewPlan = plan?.version === 3 ? { ...plan, media: previewMedia, actions: plan.actions.map(action =>
+          'items' in action ? { ...action, items: action.items.map(item => previewMedia?.find(media =>
+            media.id === item.id && media.assetId === item.assetId) ?? item) } : action) }
+          : plan?.version === 2 ? { ...plan, media: previewMedia } : plan;
         drafts.push({
           ...visible,
+          replyPlan: previewPlan,
           replyBehavior: bot?.config.replyBehavior ?? null,
           targets: draft.originalPlan
             ? await replyTargets(scopedSql, org, conv.zaloAccountId, conv.id, chatThreadId, messageIds)
@@ -502,6 +593,25 @@ function registerThreadRoutes(app: FastifyInstance) {
       }
     }
     return { drafts };
+  });
+  app.get(prefix + '/drafts/:id/media/:index', inbox, async (req, reply) => {
+    const v = await viewer(req, ['chatbot', 'access']);
+    const id = paramId(req);
+    const index = previewIndex((req.params as { index: string }).index);
+    const [draft] = await scopedSql.$queryRaw<
+      (DraftEvidence & { conversationId: string; assistantId: string; replyPlan: ReplyPlan | null })[]
+    >`SELECT d.conversation_id "conversationId",d.run_id "runId",d.original_text "originalText",
+        d.edited_plan "replyPlan",r.assistant_id "assistantId",r.decision
+      FROM chatbot_drafts d JOIN chatbot_runs r ON r.org_id=d.org_id AND r.id=d.run_id
+        AND r.thread_id=d.conversation_id AND r.account_id=d.account_id AND r.kind='customer'
+      WHERE d.org_id=${v.orgId} AND d.id=${id} AND d.status='draft'`;
+    const item = draft?.replyPlan?.media?.[index];
+    if (!item) missing();
+    const conv = await conversation(req, draft.conversationId, 'read');
+    if (!await draftEvidenceAvailable(v.orgId, draft)) missing();
+    return sendMediaPreview(reply, v, {
+      orgId: v.orgId, assistantId: draft.assistantId, accountId: conv.zaloAccountId, threadId: conv.id,
+    }, item);
   });
   for (const verb of ['approve', 'dismiss'] as const)
     app.post(prefix + '/drafts/:id/' + verb, verb === 'approve' ? approve : inboxChange, async (req) => {
@@ -564,10 +674,11 @@ function registerThreadRoutes(app: FastifyInstance) {
               body.replyPlan,
               ref.decision === 'needs_staff' ? undefined : bot.config.replyBehavior,
               new Set(targets.map((t) => t.id)),
+              draft.original_plan,
             );
             text = plan.messages.join('\n');
           } else {
-            if (draft.original_plan && (draft.original_plan.reaction || draft.original_plan.messages.length !== 1))
+            if (draft.original_plan && (draft.original_plan.version !== 1 || draft.original_plan.reaction || draft.original_plan.messages.length !== 1))
               throw new BotError('Mở bản nháp trong Inbox để xem và duyệt từng thao tác.', 409);
             text = word(body.text ?? draft.text, 10000);
             plan = parseApprovedReplyPlan(

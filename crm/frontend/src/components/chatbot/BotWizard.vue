@@ -60,6 +60,18 @@ const config = ref<Policy>(
 );
 
 const errors = computed(() => config.value.replyBehavior ? aliasErrors(config.value.replyBehavior.aliases) : {});
+function setOrderedPlanning(enabled: boolean) {
+  config.value.actionPlanning = enabled ? 'ordered' : 'legacy';
+  if (enabled && !config.value.replyBehavior) config.value.replyBehavior = defaultReplyBehavior();
+}
+const mediaPurposes = [
+  ['product', 'Ảnh sản phẩm'], ['file', 'Tệp tải về'], ['overview', 'Giới thiệu'],
+  ['schedule', 'Lịch học'], ['price', 'Bảng giá'], ['program', 'Chương trình'], ['review', 'Đánh giá'],
+];
+function selectMediaPurpose(purpose: string, checked: boolean) {
+  const current = config.value.mediaAutoPurposes ?? [];
+  config.value.mediaAutoPurposes = checked ? [...new Set([...current, purpose])] : current.filter(value => value !== purpose);
+}
 const badLimit = computed(() => {
   const n = config.value.replyBehavior?.maxMessages;
   return !!config.value.replyBehavior && (!Number.isInteger(n) || n! < 1 || n! > 10);
@@ -361,6 +373,25 @@ function save() {
 
       <section class="bot-settings-section cb-stack">
         <h3>Phản hồi theo ngữ cảnh</h3>
+        <label class="cb-check">
+          <input name="actionPlanning" type="checkbox" :checked="config.actionPlanning === 'ordered'"
+            @change="setOrderedPlanning(($event.target as HTMLInputElement).checked)" />
+          Lập kế hoạch gửi theo thứ tự
+        </label>
+        <p class="cb-muted">Cho bot sắp xếp lời nhắn, tư liệu và cảm xúc theo ngữ cảnh của lượt.</p>
+        <fieldset class="cb-subpanel">
+          <legend>Tư liệu được tự gửi</legend>
+          <label class="cb-check">
+            <input type="checkbox" :checked="config.mediaSuggestions !== false"
+              @change="config.mediaSuggestions = ($event.target as HTMLInputElement).checked"> Cho bot chọn tư liệu
+          </label>
+          <div class="cb-grid">
+            <label v-for="[purpose, label] in mediaPurposes" :key="purpose" class="cb-check">
+              <input type="checkbox" :disabled="config.mediaSuggestions === false" :checked="config.mediaAutoPurposes?.includes(purpose)"
+                @change="selectMediaPurpose(purpose, ($event.target as HTMLInputElement).checked)"> {{ label }}
+            </label>
+          </div>
+        </fieldset>
         <button v-if="!config.replyBehavior" type="button" name="enableReplyBehavior"
           @click="config.replyBehavior = defaultReplyBehavior()">Thiết lập phản hồi theo ngữ cảnh</button>
         <template v-else>
@@ -376,7 +407,7 @@ function save() {
             <small>Mặc định tối đa 3 tin. Bot có thể chỉ gửi 1 tin khi đủ ý.</small>
             <small class="cb-error" v-if="badLimit">Chọn số nguyên từ 1 đến 10.</small>
           </label>
-          <fieldset class="cb-grid">
+          <fieldset class="cb-subpanel cb-grid">
             <legend>Ký hiệu trong chỉ dẫn của trợ lý</legend>
             <label v-for="(label, key) in replyActionLabels" :key="key">{{ label }}
               <input :name="'alias-' + key" v-model="config.replyBehavior.aliases[key]" :aria-invalid="!!errors[key]" required />

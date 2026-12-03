@@ -64,7 +64,7 @@ export async function actorViewer(
 export function manage(v: Viewer) {
   check(v.manager, 'Cần quyền chỉnh sửa cấu hình.', 403);
 }
-function readableAccount(v: Viewer) {
+export function readableAccount(v: Viewer) {
   return sql`${v.canReadConversations} AND a.org_id=${v.orgId} AND a.archived_at IS NULL
     ${v.patNickScope === undefined ? Prisma.empty : sql`AND a.id=ANY(${v.patNickScope}::text[]) AND a.privacy_mode='sub'`}
     AND (a.privacy_mode='sub' OR (a.privacy_mode='main' AND a.owner_user_id=${v.userId} AND ${v.unlocked}))

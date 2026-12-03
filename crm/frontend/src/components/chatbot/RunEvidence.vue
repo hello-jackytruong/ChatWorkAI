@@ -138,9 +138,11 @@ const kindNames: Record<string, string> = {
       <strong>Tin đầu vào</strong>
       <p class="cb-body">{{ run.input }}</p>
     </div>
-    <div v-if="run.replyPlan && run.evidenceAvailable !== false && !embedded">
+    <div v-if="run.replyPlan && run.evidenceAvailable !== false && (!embedded || (run.replyPlan.version === 3 && run.deliveries?.length))">
       <strong>Đề xuất của trợ lý</strong>
-      <ReplyPlanPreview :plan="run.replyPlan" :targets="runTargets(run)" />
+      <small class="cb-muted"> · Kế hoạch v{{ run.replyPlan.version }}</small>
+      <ReplyPlanPreview :plan="run.replyPlan" :targets="runTargets(run)"
+        :media-base="run.id ? '/chatbot/runs/' + encodeURIComponent(run.id) + '/media' : undefined" />
     </div>
     <div v-else-if="run.text && run.evidenceAvailable !== false && !embedded">
       <strong>Nội dung đã tạo</strong>
@@ -167,17 +169,23 @@ const kindNames: Record<string, string> = {
     <section v-if="run.operations?.length">
       <h3>Thao tác nghiệp vụ</h3>
       <OperationStatus :busy :error :notice />
-      <article v-for="op in run.operations" :key="op.id">
-        <strong>{{ op.tool }} · {{ op.status }}</strong>
-        <small>· {{ op.id }}</small>
+      <article v-for="op in run.operations" :key="op.id" class="cb-run-op-card">
+        <div class="cb-row">
+          <strong>{{ op.tool }}</strong>
+          <span class="cb-badge" :class="op.status === 'succeeded' || op.status === 'approved' ? 'cb-badge--ok' : op.status === 'failed' || op.status === 'rejected' ? 'cb-badge--off' : 'cb-badge--warn'">{{ op.status }}</span>
+          <small class="cb-muted">· {{ op.id }}</small>
+        </div>
         <pre v-if="op.detail">{{ details(op.detail) }}</pre>
-        <button
-          v-if="allowApproval && op.status === 'proposed' && op.detail && run.kind === 'customer'"
-          :disabled="busy"
-          @click="approve(op)"
-        >
-          Duyệt thao tác {{ op.tool }}
-        </button>
+        <div>
+          <button
+            v-if="allowApproval && op.status === 'proposed' && op.detail && run.kind === 'customer'"
+            class="primary cb-btn-sm"
+            :disabled="busy"
+            @click="approve(op)"
+          >
+            Duyệt thao tác {{ op.tool }}
+          </button>
+        </div>
       </article>
     </section>
     <section v-if="run.steps?.length" class="run-steps">

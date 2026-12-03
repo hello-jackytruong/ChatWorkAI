@@ -33,7 +33,11 @@ elif 'psql' in cmd:
     if (base / 'db-unavailable').exists():
         sys.exit(1)
     query = sys.stdin.read()
-    if 'attempt_id' in query:
+    if "reply_plan->>'version'='3'" in query:
+        print('t' if (base / 'ordered-plan').exists() else 'f')
+    elif "action_type IN ('image_album','file')" in query:
+        print('t' if (base / 'pending-media').exists() else 'f')
+    elif 'attempt_id' in query:
         print('org_id,id,kind,status,attempt_id')
         print('org,operation,reply,dispatching,attempt')
         print('org,pending,reply,unknown,earlier-attempt')
@@ -81,6 +85,31 @@ class ProductionCutover(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, succeeds, result.stderr)
         return (self.base / "calls").read_text().splitlines()
+
+    def test_failed_smoke_preserves_unresolved_media_for_a_compatible_release(self):
+        (self.previous / "chatbot-action-schema-v1").touch()
+        (self.base / "pending-media").touch()
+        (self.base / "fail-smoke").touch()
+        calls = self.deploy(False)
+        self.assertFalse(any(call.startswith(OLD + " up ") for call in calls))
+        self.assertTrue(any(call.startswith(NEW + " stop ") for call in calls))
+
+    def test_failed_smoke_blocks_rollback_that_cannot_read_ordered_replies(self):
+        (self.previous / "chatbot-action-schema-v1").touch()
+        (self.previous / "chatbot-media-actions-v2").touch()
+        (self.base / "ordered-plan").touch()
+        (self.base / "fail-smoke").touch()
+        calls = self.deploy(False)
+        self.assertFalse(any(call.startswith(OLD + " up ") for call in calls))
+        self.assertTrue(any(call.startswith(NEW + " stop ") for call in calls))
+
+    def test_failed_smoke_allows_a_compatible_ordered_reply_release(self):
+        for capability in ('chatbot-action-schema-v1', 'chatbot-media-actions-v2', 'chatbot-ordered-plans-v3'):
+            (self.previous / capability).touch()
+        (self.base / "ordered-plan").touch()
+        (self.base / "fail-smoke").touch()
+        calls = self.deploy(False)
+        self.assertTrue(any(call.startswith(OLD + " up ") for call in calls))
 
     def test_upgrade_stops_legacy_worker_before_final_backup_and_migration(self):
         calls = self.deploy(True)

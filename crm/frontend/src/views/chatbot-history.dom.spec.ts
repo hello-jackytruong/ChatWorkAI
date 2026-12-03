@@ -134,8 +134,9 @@ it('shows all ten message receipts and the separate unknown reaction without bor
   );
 });
 
-it('previews a synthetic reaction against the typed simulation input without generating a receipt', async () => {
+it.each([1, 3] as const)('previews a v%i synthetic reaction against simulation input without a receipt', async (version) => {
   const { default: Evidence } = await import('@/components/chatbot/RunEvidence.vue');
+  const reaction = { kind: 'heart' as const, targetMessageId: 'simulation:m1' };
   const w = mount(Evidence, {
     props: {
       run: {
@@ -143,14 +144,49 @@ it('previews a synthetic reaction against the typed simulation input without gen
         kind: 'simulation',
         decision: 'reply',
         input: 'Cảm ơn nhé',
-        replyPlan: {
-          version: 1,
-          messages: [],
-          reaction: { kind: 'heart', targetMessageId: 'simulation:m1' },
-        },
+        replyPlan: version === 3
+          ? { version, messages: [], reaction, actions: [{ ref: 'react', type: 'reaction', ...reaction }] }
+          : { version, messages: [], reaction },
       },
     },
   });
   expect(w.get('[data-test=plan-preview]').text()).toContain('❤️ · Cảm ơn nhé');
   expect(w.find('[data-test=delivery]').exists()).toBe(false);
+  expect(post).not.toHaveBeenCalled();
+  w.unmount();
+});
+
+it('renders ordered history previews only when evidence is available', async () => {
+  const group = { key: 'customer:c', kind: 'customer', threadId: 'c', title: 'Khách', runCount: 2 };
+  const pdf = { id: 'pub', assetId: 'pdf', version: 'revision', kind: 'file' as const, name: 'Bảng học phí.pdf' };
+  const run: Run = {
+    id: 'r', kind: 'customer', threadId: 'c', decision: 'reply', createdAt: '2026-12-02T01:00:00Z',
+    replyPlan: { version: 3, messages: ['Em gửi thông tin ạ.'], reaction: null, media: [pdf], actions: [
+      { ref: 'pdf', type: 'file', items: [pdf] },
+      { ref: 'text', type: 'text', text: 'Em gửi thông tin ạ.', relatedMedia: ['pdf'], afterDelivery: true },
+    ] },
+  };
+  get.mockImplementation(async (url: string) => {
+    if (url.endsWith('/media/0')) throw { response: { status: 404 } };
+    return { data: url.endsWith('/history/conversations') ? { items: [group] }
+      : url.endsWith('/runs') ? { items: [
+        { ...run, id: 'hidden', evidenceAvailable: false, createdAt: '2026-12-02T02:00:00Z' }, run,
+      ] }
+      : url.endsWith('/cases') ? { items: [] } : run };
+  });
+  const w = mount(History, { props: { runId: 'r' }, global: { stubs: { RouterLink: true, VIcon: true } } });
+  try {
+    await flushPromises();
+    const [visible, hidden] = w.findAll('.history-answer');
+    expect(visible.findAll('[data-step-ref]').map(step => step.attributes('data-step-ref'))).toEqual(['pdf', 'text']);
+    expect(hidden.text()).toContain('Nội dung không còn khả dụng');
+    expect(hidden.text()).not.toContain(pdf.name);
+    await visible.get('[data-step-ref=pdf] button').trigger('click');
+    await flushPromises();
+    expect(get).toHaveBeenCalledWith('/chatbot/runs/r/media/0', { responseType: 'blob' });
+    expect(visible.text()).toContain('Tư liệu không còn khả dụng');
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    w.unmount();
+  }
 });

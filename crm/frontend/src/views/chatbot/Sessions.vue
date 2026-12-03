@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { ArrowUpRight, Bot, ChevronLeft, MessageSquare, Plus, Send, Sparkles } from 'lucide-vue-next';
+import { ArrowUpRight, Bot, Check, ChevronLeft, Copy, MessageSquare, Plus, Search, Send, Sparkles, X } from 'lucide-vue-next';
 import { api } from '@/api/index';
 import {
   chatbot,
@@ -32,8 +32,29 @@ const assistants = ref<Assistant[]>([]),
   streamEl = ref<HTMLElement>(),
   inputEl = ref<HTMLTextAreaElement>();
 const input = ref(''),
+  threadSearch = ref(''),
+  copiedMsgId = ref(''),
   loaded = ref(false),
   { run, busy, error, notice } = useOperation();
+
+const normalizeText = (value: string) =>
+  value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+const filteredSessions = computed(() => {
+  const q = normalizeText(threadSearch.value.trim());
+  return q ? sessions.value.filter((s) => normalizeText(s.title).includes(q)) : sessions.value;
+});
+
+async function copyReply(runId: string, text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedMsgId.value = runId;
+    setTimeout(() => {
+      if (copiedMsgId.value === runId) copiedMsgId.value = '';
+    }, 1800);
+  } catch {
+    copiedMsgId.value = '';
+  }
+}
 
 const sessionsPath = () => '/assistants/' + pathId(agent.value) + '/sessions';
 const currentAssistant = computed(() => assistants.value.find((a) => a.id === agent.value));
@@ -216,12 +237,32 @@ function onComposerKeydown(e: KeyboardEvent) {
           <Plus :size="16" aria-hidden="true" />
           <span>Cuộc trò chuyện mới</span>
         </button>
+        <div v-if="sessions.length > 0" class="cb-search-field" style="max-width: none">
+          <Search :size="14" aria-hidden="true" />
+          <input
+            v-model="threadSearch"
+            type="search"
+            aria-label="Tìm cuộc trò chuyện"
+            placeholder="Tìm đoạn chat..."
+          />
+          <button
+            v-if="threadSearch"
+            type="button"
+            class="cb-search-clear"
+            aria-label="Xóa tìm cuộc trò chuyện"
+            @click="threadSearch = ''"
+          >
+            <X :size="12" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div class="cs-thread-list" tabindex="0" aria-label="Lịch sử chat riêng">
-        <div v-if="sessions.length" class="cs-list-label">Gần đây</div>
+        <div v-if="filteredSessions.length" class="cs-list-label">
+          {{ threadSearch.trim() ? `Kết quả (${filteredSessions.length})` : 'Gần đây' }}
+        </div>
         <button
-          v-for="s in sessions"
+          v-for="s in filteredSessions"
           :key="s.id"
           type="button"
           class="cs-thread-item"
@@ -235,8 +276,14 @@ function onComposerKeydown(e: KeyboardEvent) {
             <small>{{ dateLabel(s.createdAt) }}</small>
           </span>
         </button>
-        <p v-if="!sessions.length && !busy" class="cs-sidebar-empty">
-          {{ canType ? 'Chưa có cuộc trò chuyện nào. Hãy nhắn tin ngay bên phải.' : 'Chọn một trợ lý đã xuất bản để bắt đầu.' }}
+        <p v-if="!filteredSessions.length && !busy" class="cs-sidebar-empty">
+          {{
+            sessions.length
+              ? 'Không tìm thấy đoạn chat phù hợp.'
+              : canType
+                ? 'Chưa có cuộc trò chuyện nào. Hãy nhắn tin ngay bên phải.'
+                : 'Chọn một trợ lý đã xuất bản để bắt đầu.'
+          }}
         </p>
       </div>
     </aside>
@@ -324,6 +371,16 @@ function onComposerKeydown(e: KeyboardEvent) {
                   <div v-if="m.text" class="cs-bot-text cb-body">{{ m.text }}</div>
                   <p v-else class="history-no-text">{{ stateNames[m.decision] || m.reason }}</p>
                   <div class="cs-bot-foot">
+                    <button
+                      v-if="m.text"
+                      type="button"
+                      class="cs-run-link"
+                      @click="copyReply(m.id, m.text)"
+                    >
+                      <Check v-if="copiedMsgId === m.id" :size="13" aria-hidden="true" />
+                      <Copy v-else :size="13" aria-hidden="true" />
+                      <span>{{ copiedMsgId === m.id ? 'Đã chép' : 'Sao chép' }}</span>
+                    </button>
                     <RouterLink
                       class="cs-run-link"
                       :to="{ path: '/assistants/history', query: { runId: m.id } }"

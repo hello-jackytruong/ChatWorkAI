@@ -15,6 +15,8 @@ const caseForm = ref({
   expectedMessageCount: '',
   expectedReaction: '',
   expectedReactionTarget: '',
+  expectedMediaCount: '',
+  expectedMediaPublication: '',
   requiredText: '',
   forbiddenText: '',
   expectedTool: '',
@@ -29,6 +31,8 @@ const criterionNames: Record<string, string> = {
   expectedMessageCount: 'Số tin nhắn',
   expectedReaction: 'Cảm xúc',
   expectedReactionTarget: 'Thứ tự tin khách nhận cảm xúc',
+  expectedMediaCount: 'Số tư liệu',
+  expectedMediaPublication: 'ID bộ tư liệu',
   expectedSource: 'Nguồn',
   expectedTool: 'Công cụ',
   requiredText: 'Ý bắt buộc',
@@ -40,7 +44,7 @@ const judge = ref('missed');
 const correction = ref('');
 const { run, busy, error, notice } = useOperation();
 type DraftJob = { operationId: string; status: 'accepted' | 'running' | 'completed' | 'failed'; runId?: string | null; errorCode?: string };
-type DraftPreview = { decision: string; draftRevision: number; answer: { replyPlan?: ReplyPlan; text?: string }; input: { messages?: ReplyTarget[] } };
+type DraftPreview = { id?: string; decision: string; draftRevision: number; answer: { replyPlan?: ReplyPlan; text?: string }; input: { messages?: ReplyTarget[] } };
 const draftJob = ref<DraftJob>();
 const draftPreview = ref<DraftPreview>();
 const requestLifetime = new AbortController();
@@ -195,6 +199,7 @@ function feedback() {
         v-if="draftPreview.answer.replyPlan"
         :plan="draftPreview.answer.replyPlan"
         :targets="draftPreview.input.messages"
+        :media-base="draftPreview.id ? chatbot + '/draft-replay-runs/' + pathId(draftPreview.id) + '/media' : undefined"
       />
       <p v-else class="cb-body">{{ draftPreview.answer.text || 'Không có nội dung hiển thị.' }}</p>
     </section>
@@ -208,7 +213,7 @@ function feedback() {
         <RunEvidence :run="newRun" />
       </section>
     </div>
-    <details class="cb-stack" :open="oldRun && newRun ? true : undefined">
+    <details class="cb-subpanel cb-stack" :open="oldRun && newRun ? true : undefined">
       <summary>Ca hồi quy</summary>
       <p class="cb-muted">Chạy thử cấu hình hiện tại trên tình huống gốc. Kết quả hiện theo từng tiêu chí.</p>
       <section v-for="saved in cases" :key="saved.id" class="cb-card cb-stack">
@@ -218,8 +223,15 @@ function feedback() {
           </li>
         </ul>
         <div class="cb-actions">
-          <button type="button" :disabled="busy" @click="checkCase(saved)">Chạy ca hồi quy</button>
-          <strong v-if="saved.result" role="status">Kết quả · {{ statusNames[saved.result.status] }}</strong>
+          <button type="button" class="cb-btn-sm" :disabled="busy" @click="checkCase(saved)">Chạy ca hồi quy</button>
+          <strong
+            v-if="saved.result"
+            role="status"
+            class="cb-badge"
+            :class="saved.result.status === 'pass' ? 'cb-badge--ok' : saved.result.status === 'fail' ? 'cb-badge--off' : 'cb-badge--warn'"
+          >
+            Kết quả · {{ statusNames[saved.result.status] }}
+          </strong>
         </div>
         <ul v-if="saved.result">
           <li v-for="check in saved.result.checks" :key="check.criterion">
@@ -255,6 +267,10 @@ function feedback() {
             <option value="heart">❤️ Tim</option><option value="like">👍 Thích</option>
           </select>
         </label>
+        <label>Số tư liệu
+          <input type="number" min="0" max="6" step="1" name="expectedMediaCount" v-model="caseForm.expectedMediaCount" />
+        </label>
+        <label>ID bộ tư liệu <input name="expectedMediaPublication" v-model.trim="caseForm.expectedMediaPublication" /></label>
         <label v-if="caseForm.expectedReaction !== 'none'">Thứ tự tin khách nhận cảm xúc (từ 1)
           <input type="number" min="1" step="1" name="expectedReactionTarget" :value="caseForm.expectedReactionTarget"
             @input="caseForm.expectedReactionTarget = ($event.target as HTMLInputElement).value" />

@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from '@/api/index';
-import { chatbot, dateLabel, errorText, modes, pathId, stateNames, type Mode, type ReplyBehavior, type ReplyPlan, type ReplyTarget } from '@/api/chatbot';
+import { chatbot, dateLabel, errorText, modes, pathId, stateNames, type DraftReplyApproval, type Mode, type ReplyBehavior, type ReplyPlan, type ReplyTarget } from '@/api/chatbot';
 import { stageChatbotText } from '@/composables/chatbot-draft-transfer';
 import DraftPlanEditor from './DraftPlanEditor.vue';
 import AssistanceQueue from './AssistanceQueue.vue';
 import '@/assets/chatbot.css';
+interface RecoveryItem {
+  deliveryId: string;
+  attemptId: string;
+  index: number;
+  name: string;
+}
 interface Control {
   mode: Mode;
   override: Mode | null;
@@ -15,8 +21,18 @@ interface Control {
   enabled?: boolean;
   deliveryStatus?: string | null;
   deliveryId?: string | null;
-  pendingAction?: { actionType: 'text' | 'reaction'; reactionKind?: 'heart' | 'like'; targetText?: string | null; attemptId?: string; updatedAt?: string } | null;
-  receipts?: { id: string; remote: string; sentAt: string }[];
+  pendingAction?: {
+    actionType: 'text' | 'reaction' | 'image_album' | 'file';
+    reactionKind?: 'heart' | 'like';
+    targetText?: string | null;
+    attemptId?: string;
+    updatedAt?: string;
+    expectedMedia?: number;
+    mediaNames?: string[];
+    mediaReceipt?: { items: { remoteId: string; index?: number }[] };
+  } | null;
+  receipts?: { id: string; remote: string; sentAt: string; albumKey?: string; albumIndex?: number | null }[];
+  recoveryItems?: RecoveryItem[];
 }
 interface Draft {
   id: string;
@@ -43,16 +59,29 @@ let version = 0,
   timer: ReturnType<typeof setInterval> | undefined;
 let pendingHold: Promise<boolean> | null = null,
   loading: Promise<void> | null = null;
-const resolution = ref<'confirmed' | 'not_sent'>('confirmed'),
+const resolution = ref<'confirmed' | 'not_sent' | 'partial'>('confirmed'),
   proofMessage = ref(''),
+  mediaMessages = ref<string[]>([]),
+  missingIndexes = ref<number[]>([]),
+  missingEvidence = ref<Record<number, string>>({}),
   proofNote = ref(''),
   modeOpen = ref(false),
   modeMenuRef = ref<HTMLElement | null>(null);
+const mediaAction = computed(() => {
+  const action = control.value?.pendingAction;
+  return action?.actionType === 'file' || action?.actionType === 'image_album' ? action : null;
+});
+const knownMedia = computed(() => mediaAction.value?.mediaReceipt?.items ?? []);
+const unconfirmedEchoes = computed(() =>
+  (control.value?.receipts ?? []).filter(receipt => !knownMedia.value.some(item => item.remoteId === receipt.remote)));
 
 watch(
   [() => control.value?.deliveryId, () => control.value?.pendingAction?.attemptId],
   () => {
     proofMessage.value = proofNote.value = '';
+    mediaMessages.value = [];
+    missingIndexes.value = [];
+    missingEvidence.value = {};
     resolution.value = 'confirmed';
   },
 );
@@ -81,11 +110,38 @@ async function reconcile() {
     await api.post(chatbot + '/deliveries/' + pathId(id) + '/reconcile', {
       outcome: resolution.value,
       note: proofNote.value.trim(),
-      ...(resolution.value === 'confirmed' && control.value?.pendingAction?.actionType !== 'reaction' && { messageId: proofMessage.value.trim() }),
+      ...(mediaAction.value ? {
+        attemptId: mediaAction.value.attemptId,
+        messageIds: resolution.value === 'not_sent' ? [] : mediaMessages.value,
+        ...(resolution.value === 'partial' && missingIndexes.value.length ? {
+          missingIndexes: missingIndexes.value,
+          missingEvidence: missingIndexes.value.map(index => ({ index, note: missingEvidence.value[index]?.trim() ?? '' })),
+        } : {}),
+      } : resolution.value === 'confirmed' && control.value?.pendingAction?.actionType !== 'reaction'
+        ? { messageId: proofMessage.value.trim() } : {}),
     });
     if (v === version) {
       notice.value = 'Đã lưu kết quả đối soát.';
       proofNote.value = proofMessage.value = '';
+      await refresh();
+    }
+  } catch (e) {
+    if (v === version) error.value = errorText(e);
+  } finally {
+    if (v === version) busy.value = false;
+  }
+}
+async function recover(item: RecoveryItem) {
+  if (busy.value) return;
+  const v = version;
+  busy.value = true;
+  error.value = notice.value = '';
+  try {
+    await api.post(chatbot + '/deliveries/' + pathId(item.deliveryId) + '/media-recovery', {
+      attemptId: item.attemptId, index: item.index,
+    });
+    if (v === version) {
+      notice.value = 'Đã xếp hàng gửi bù tư liệu.';
       await refresh();
     }
   } catch (e) {
@@ -204,7 +260,7 @@ async function change(mode: Mode | null) {
     if (v === version) busy.value = false;
   }
 }
-async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
+async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: DraftReplyApproval) {
   if (busy.value) return;
   const v = version;
   busy.value = true;
@@ -212,7 +268,9 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
   ++read;
   try {
     await api.post(chatbot + '/drafts/' + pathId(d.id) + '/' + op, {
-      ...(op === 'approve' && (plan ? { replyPlan: plan } : { text: edits.value[d.id] })),
+      ...(op === 'approve' && (plan ? { replyPlan: plan.version === 2
+        ? { ...plan, media: plan.media?.map(({ id, assetId }) => ({ id, assetId })) ?? [] }
+        : plan } : { text: edits.value[d.id] })),
       expectedRevision: d.revision,
       expectedEpoch: d.epoch,
     });
@@ -329,6 +387,7 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
       <div
         v-if="
           (control.deliveryStatus === 'unknown' && control.deliveryId) ||
+          !!control.recoveryItems?.length ||
           drafts.some((d) => d.status === 'draft')
         "
         class="tb-scroll-area"
@@ -343,16 +402,24 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
             <p v-if="control.pendingAction?.actionType === 'reaction'" class="cb-body">
               {{ control.pendingAction.reactionKind === 'heart' ? '❤️' : '👍' }} · {{ control.pendingAction.targetText ?? 'Tin đích không còn khả dụng' }}
             </p>
+            <p v-if="mediaAction" class="cb-body">
+              {{ mediaAction.actionType === 'file' ? 'Tệp' : 'Ảnh / album' }}
+              · Zalo đã xác nhận {{ knownMedia.length }}/{{ mediaAction.expectedMedia }} mục
+            </p>
+            <p v-if="knownMedia.length" class="cb-muted">
+              Mã Zalo đã xác nhận · {{ knownMedia.map(item => item.remoteId).join(', ') }}
+            </p>
           </div>
           <div class="tb-reconcile-grid">
             <label class="tb-field">
               <span>Kết quả kiểm tra</span>
               <select v-model="resolution">
                 <option value="confirmed">{{ control.pendingAction?.actionType === 'reaction' ? 'Đã thấy cảm xúc trên tin khách' : 'Đã tìm thấy tin đã gửi' }}</option>
-                <option value="not_sent">Đã kiểm tra và xác nhận chưa gửi</option>
+                <option v-if="mediaAction && (mediaAction.expectedMedia ?? 0) > 1" value="partial">Đã gửi một phần</option>
+                <option value="not_sent" :disabled="knownMedia.length > 0">Đã kiểm tra và xác nhận chưa gửi</option>
               </select>
             </label>
-            <label v-if="resolution === 'confirmed' && control.pendingAction?.actionType !== 'reaction'" class="tb-field">
+            <label v-if="!mediaAction && resolution === 'confirmed' && control.pendingAction?.actionType !== 'reaction'" class="tb-field">
               <span>Tin gửi khớp trong CRM</span>
               <select required v-model="proofMessage">
                 <option value="">
@@ -363,6 +430,28 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
                 </option>
               </select>
             </label>
+            <fieldset v-if="mediaAction && resolution !== 'not_sent' && unconfirmedEchoes.length" class="tb-media-evidence">
+              <legend>Chọn thêm tin đã xác minh trên Zalo</legend>
+              <label v-for="receipt in unconfirmedEchoes" :key="receipt.id">
+                <input v-model="mediaMessages" type="checkbox" :value="receipt.id" />
+                {{ dateLabel(receipt.sentAt) }} · {{ receipt.remote }}
+                <span v-if="receipt.albumKey"> · Album {{ receipt.albumKey }}</span>
+              </label>
+            </fieldset>
+            <fieldset v-if="mediaAction && resolution === 'partial' && mediaAction.mediaNames?.length" class="tb-media-evidence">
+              <legend>Mục chắc chắn còn thiếu</legend>
+              <template v-for="(name, index) in mediaAction.mediaNames" :key="index">
+                <label>
+                  <input v-model="missingIndexes" type="checkbox" :value="index" :disabled="knownMedia.some(item => item.index === index)" />
+                  {{ name }}
+                </label>
+                <label v-if="missingIndexes.includes(index)" class="tb-field">
+                  <span>Bằng chứng thiếu {{ name }}</span>
+                  <input v-model.trim="missingEvidence[index]" required maxlength="1000" />
+                </label>
+              </template>
+              <p class="cb-muted">Chỉ chọn nếu đã xác minh được từng mục.</p>
+            </fieldset>
             <label class="tb-field">
               <span>Bằng chứng đối soát</span>
               <input v-model.trim="proofNote" required placeholder="Ghi chú xác minh..." />
@@ -374,6 +463,16 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
             </button>
           </div>
         </form>
+
+        <section v-if="control.recoveryItems?.length" class="tb-card" aria-label="Tư liệu đã xác minh chưa gửi">
+          <div class="tb-card-head"><strong>Tư liệu đã xác minh chưa gửi</strong></div>
+          <div class="tb-card-actions">
+            <button v-for="item in control.recoveryItems" :key="`${item.deliveryId}-${item.index}`"
+              type="button" class="tb-btn" :disabled="busy" @click="recover(item)">
+              Gửi bù {{ item.name }}
+            </button>
+          </div>
+        </section>
 
         <details
           v-for="d in drafts.filter((d) => d.status === 'draft')"
@@ -387,6 +486,7 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
           </summary>
           <DraftPlanEditor v-if="d.replyPlan" :key="d.id + '/' + d.revision + '/' + d.epoch"
             :saved="d.replyPlan" :original="d.originalPlan" :targets="d.targets ?? []" :behavior="d.replyBehavior" :busy
+            :media-base="chatbot + '/drafts/' + pathId(d.id) + '/media'"
             @approve="resolve(d, 'approve', $event)" />
           <textarea v-else-if="d.text != null"
             data-test="draft-text"
@@ -665,6 +765,18 @@ async function resolve(d: Draft, op: 'approve' | 'dismiss', plan?: ReplyPlan) {
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 8px;
   margin-bottom: 8px;
+}
+.tb-media-evidence {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+  border: 1px solid var(--line, #e7eaf0);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.tb-media-evidence label {
+  overflow-wrap: anywhere;
 }
 .tb-field {
   display: grid;

@@ -1,37 +1,66 @@
 <template>
-  <form id="mcp-audit-filters" class="mcp-filters" @submit.prevent="applyFilters">
-    <label for="mcp-audit-tool">Công cụ <input id="mcp-audit-tool" v-model="draft.tool" type="search" maxlength="100"></label>
-    <label for="mcp-audit-outcome">
-      Kết quả
-      <select id="mcp-audit-outcome" v-model="draft.outcome">
-        <option value="">Tất cả</option>
-        <option v-for="(label, value) in auditOutcomes" :key="value" :value="value">{{ label }}</option>
-      </select>
-    </label>
-    <button type="submit">Lọc nhật ký</button>
-    <details class="mcp-advanced">
-      <summary>Bộ lọc khác</summary>
-      <div class="mcp-filters">
-        <label for="mcp-audit-from">Từ ngày <input id="mcp-audit-from" v-model="draft.from" type="date" :max="draft.to || '9999-12-31'"></label>
-        <label for="mcp-audit-to">Đến ngày <input id="mcp-audit-to" v-model="draft.to" type="date" :min="draft.from || undefined" max="9999-12-31"></label>
-        <label v-if="scope === 'workspace'" for="mcp-audit-actor">ID người thực hiện <input id="mcp-audit-actor" v-model="draft.actorId" type="search" maxlength="100"></label>
-        <label for="mcp-audit-client">ID ứng dụng <input id="mcp-audit-client" v-model="draft.clientId" type="search" maxlength="512"></label>
-        <label for="mcp-audit-connection">ID kết nối <input id="mcp-audit-connection" v-model="draft.connectionId" type="search" maxlength="100"></label>
-        <label for="mcp-audit-operation">Thao tác backend <input id="mcp-audit-operation" v-model="draft.operation" type="search" maxlength="200"></label>
-        <label for="mcp-audit-source">
-          Nguồn
-          <select id="mcp-audit-source" v-model="draft.source">
-            <option value="">Tất cả</option>
-            <option v-for="(label, value) in auditSources" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </label>
+  <div class="mcp-filter-card">
+    <form id="mcp-audit-filters" class="mcp-filters" @submit.prevent="applyFilters">
+      <label for="mcp-audit-tool">
+        Công cụ
+        <input id="mcp-audit-tool" v-model="draft.tool" type="search" maxlength="100" placeholder="VD: search_contacts...">
+      </label>
+      <label for="mcp-audit-outcome">
+        Kết quả
+        <select id="mcp-audit-outcome" v-model="draft.outcome">
+          <option value="">Tất cả kết quả</option>
+          <option v-for="(label, value) in auditOutcomes" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </label>
+      <div class="mcp-filter-actions">
+        <button type="submit" class="mcp-primary"><Search :size="14" aria-hidden="true" />Lọc nhật ký</button>
+        <button v-if="activeFilterCount" type="button" class="mcp-btn-ghost mcp-btn-sm" @click="resetAuditFilters">
+          <X :size="13" aria-hidden="true" />Xóa lọc ({{ activeFilterCount }})
+        </button>
       </div>
-    </details>
-  </form>
+      <details class="mcp-advanced">
+        <summary>
+          <SlidersHorizontal :size="13" aria-hidden="true" />
+          Bộ lọc nâng cao{{ advancedFilterCount ? ` (${advancedFilterCount})` : '' }}
+        </summary>
+        <div class="mcp-filters">
+          <label for="mcp-audit-from">Từ ngày <input id="mcp-audit-from" v-model="draft.from" type="date" :max="draft.to || '9999-12-31'"></label>
+          <label for="mcp-audit-to">Đến ngày <input id="mcp-audit-to" v-model="draft.to" type="date" :min="draft.from || undefined" max="9999-12-31"></label>
+          <label v-if="scope === 'workspace'" for="mcp-audit-actor">ID người thực hiện <input id="mcp-audit-actor" v-model="draft.actorId" type="search" maxlength="100" placeholder="ID tài khoản..."></label>
+          <label for="mcp-audit-client">ID ứng dụng <input id="mcp-audit-client" v-model="draft.clientId" type="search" maxlength="512" placeholder="VD: codex..."></label>
+          <label for="mcp-audit-connection">ID kết nối <input id="mcp-audit-connection" v-model="draft.connectionId" type="search" maxlength="100" placeholder="ID kết nối..."></label>
+          <label for="mcp-audit-operation">Thao tác backend <input id="mcp-audit-operation" v-model="draft.operation" type="search" maxlength="200" placeholder="VD: GET /api/v1/contacts"></label>
+          <label for="mcp-audit-source">
+            Nguồn
+            <select id="mcp-audit-source" v-model="draft.source">
+              <option value="">Tất cả nguồn</option>
+              <option v-for="(label, value) in auditSources" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
+        </div>
+      </details>
+    </form>
+    <div class="mcp-pills-bar" role="group" aria-label="Lọc nhanh kết quả nhật ký">
+      <button type="button" class="mcp-pill" :class="{ 'is-active': draft.outcome === '' }" @click="quickOutcome('')">Tất cả</button>
+      <button
+        v-for="(label, value) in auditOutcomes"
+        :key="value"
+        type="button"
+        class="mcp-pill"
+        :class="{ 'is-active': draft.outcome === value }"
+        @click="quickOutcome(value)"
+      >
+        {{ label }}
+      </button>
+    </div>
+  </div>
 
   <form class="mcp-filters mcp-trace-search" @submit.prevent="searchTrace">
-    <label for="mcp-trace-id">Mã truy vết <input id="mcp-trace-id" v-model="traceQuery" type="search" maxlength="36" required></label>
-    <button type="submit">Tra cứu</button>
+    <label for="mcp-trace-id">
+      Tra cứu theo mã truy vết
+      <input id="mcp-trace-id" v-model="traceQuery" type="search" maxlength="36" required placeholder="Nhập traceId...">
+    </label>
+    <button type="submit"><Search :size="14" aria-hidden="true" />Tra cứu</button>
   </form>
 
   <div v-if="traceId" class="mcp-detail">
@@ -122,7 +151,8 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
+import { Search, SlidersHorizontal, X } from 'lucide-vue-next';
 import { mcpSettingsApi, type McpScope } from '@/api/mcp-settings';
 import { useMcpPage, useMcpRead } from '@/composables/use-mcp-settings';
 import { auditOutcomes, auditSources, formatMcpTime } from './mcp-labels';
@@ -133,6 +163,21 @@ const emit = defineEmits<{ select: [id: string | null] }>();
 
 const draft = reactive({ from: '', to: '', actorId: '', clientId: '', connectionId: '', source: '', tool: '', operation: '', outcome: '' });
 const { data, loading, error, reload, filters, page, apply, next, previous } = useMcpPage(props.scope, mcpSettingsApi.audit);
+const advancedFilterCount = computed(() =>
+  [draft.from, draft.to, draft.actorId, draft.clientId, draft.connectionId, draft.operation, draft.source]
+    .filter(Boolean).length,
+);
+const activeFilterCount = computed(() =>
+  Object.values(draft).filter(Boolean).length || Object.keys(filters.value).length,
+);
+function quickOutcome(outcome: string) {
+  draft.outcome = outcome;
+  applyFilters();
+}
+function resetAuditFilters() {
+  Object.assign(draft, { from: '', to: '', actorId: '', clientId: '', connectionId: '', source: '', tool: '', operation: '', outcome: '' });
+  applyFilters();
+}
 const { data: trace, loading: traceLoading, error: traceError, reload: reloadTrace } = useMcpRead(
   () => props.traceId,
   (traceId, signal) => mcpSettingsApi.trace(traceId, props.scope, signal),
