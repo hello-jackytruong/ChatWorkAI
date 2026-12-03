@@ -17,9 +17,10 @@ describe('organization PAT catalog', () => {
 
   it('classifies each new Phase 04 tool once with its actual scope and canonical REST routes', () => {
     // Phase 04 inventory, excluding the existing empty-trash approval.
-    expect(new Set(tools.map(tool => tool.name)).size).toBe(189);
-    expect(tools).toHaveLength(189);
-    const entries = tools.map(tool => `${tool.name} ${tool.scope}`).sort();
+    const baseline = organizationPatGroups.filter(group => !group.id.startsWith('customer-card-profiles-')).flatMap(group => group.tools);
+    expect(new Set(tools.map(tool => tool.name)).size).toBe(194);
+    expect(baseline).toHaveLength(189);
+    const entries = baseline.map(tool => `${tool.name} ${tool.scope}`).sort();
     expect(createHash('sha256').update(entries.join('\n')).digest('hex'))
       .toBe('dc8da171188d87a6e2a3d6f0322b45e986f2422cffbb2e4a68a3b2e3d114b717');
     for (const tool of tools) {

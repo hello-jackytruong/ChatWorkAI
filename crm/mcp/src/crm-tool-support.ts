@@ -79,12 +79,18 @@ export function bindCrmTools(server: McpServer, crm: CrmClient) {
     },
     action<S extends z.ZodRawShape>(name: string, description: string, route: string, method: NonNullable<RestRequest['method']>,
       shape: S, scope: Scope = 'crm:write', destructive = false,
-      body?: (args: z.output<z.ZodObject<S>>) => RestRequest['body']) {
+      body?: (args: z.output<z.ZodObject<S>>) => RestRequest['body'], project?: (response: unknown) => unknown) {
       if (!writesEnabled && scope !== 'crm:read') return;
       tool(server, name, description, shape, async args => {
         const payload = body ? body(args) : undefined;
         const idempotencyKey = 'idempotencyKey' in args && typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined;
-        return crm(path(route, args), { method, ...(payload !== undefined && { body: payload }), ...(idempotencyKey && { idempotencyKey }) });
+        const result = await crm(path(route, args), {
+          method,
+          ...(payload !== undefined && { body: payload }),
+          ...(idempotencyKey && { idempotencyKey }),
+          ...(scope === 'crm:read' && { readOnly: true }),
+        });
+        return project ? project(result) : result;
       }, scope === 'crm:read', destructive, scope);
     },
   };

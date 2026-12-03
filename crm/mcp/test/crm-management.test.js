@@ -3,17 +3,17 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { setToolAuthorization } from '../src/client.ts';
+import { createClient, createToolAttempt, mcpToolAttempt, setToolAuthorization } from '../src/client.ts';
 import { registerCrmManagementTools } from '../src/crm-management.ts';
 
-async function setup(t, scopes) {
+async function setup(t, scopes, respond = () => ({ ok: true })) {
   const calls = [];
   const server = new McpServer({ name: 'crm-test', version: '1' });
   const toolScopes = new Map();
   setToolAuthorization(server, { scopes: new Set(scopes), toolScopes, resourceMetadata: 'https://crm.test/meta' });
   registerCrmManagementTools(server, async (...args) => {
     calls.push(args);
-    return { ok: true };
+    return respond(...args);
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'crm-test', version: '1' });
@@ -60,6 +60,70 @@ test('bounds dates and bulk work before sending a request', async t => {
   assert.deepEqual(calls, []);
 });
 
+test('reads customer profiles through their guarded routes and minimizes list data', async t => {
+  const profile = {
+    id: 'profile-1', contact: { id: 'contact-1', fullName: null, phone: '0900000001', email: 'fixture@example.test' },
+    company: 'Synthetic Company', cccdLast6: '001234', creditLimit: 10_000_000, cardProductId: 'card-1', cardProductName: 'Synthetic Card',
+    status: 'APPROVED', activationStatus: 'PENDING', activationDueOn: '2026-12-18', submittedOn: '2026-11-18',
+  };
+  const counts = { SUBMITTED: 0, NEEDS_INFO: 0, APPROVED: 1, REJECTED: 0 };
+  const products = { items: [{ id: 'card-1', name: 'Synthetic Card', activationDays: 30, annualFeeWaiverMonths: 12 }] };
+  const { call, calls, toolScopes } = await setup(t, ['crm:read'], path => {
+    if (path === '/card-products') return products;
+    if (path === '/customer-profiles/search') return { items: [profile], total: 1, counts, privateMetadata: 'synthetic' };
+    return profile;
+  });
+  const filters = { q: 'Synthetic', cccdLast6: '001234', contactId: 'contact-1', cardProductId: 'card-1', status: 'APPROVED', activationStatus: 'PENDING', page: 2, limit: 10 };
+  assert.deepEqual((await call('list_customer_profiles', filters)).structuredContent, {
+    items: [{ id: 'profile-1', contact: { id: 'contact-1', fullName: null }, cardProductName: 'Synthetic Card',
+      status: 'APPROVED', activationStatus: 'PENDING', activationDueOn: '2026-12-18' }], total: 1, counts,
+  });
+  assert.deepEqual((await call('get_customer_profile', { profileId: 'profile-1' })).structuredContent, profile);
+  assert.deepEqual((await call('list_card_products')).structuredContent, products);
+  assert.deepEqual(calls, [
+    ['/customer-profiles/search', { method: 'POST', body: filters, readOnly: true }], ['/customer-profiles/profile-1', undefined], ['/card-products', undefined],
+  ]);
+  for (const name of ['list_customer_profiles', 'get_customer_profile', 'list_card_products']) assert.equal(toolScopes.get(name), 'crm:read');
+});
+
+test('requires explicit confirmation and valid customer profile fields before CRM writes', async t => {
+  const { call, calls, toolScopes } = await setup(t, ['crm:read', 'crm:write']);
+  const create = { fullName: 'Synthetic Customer', phone: '0900000001' };
+  const update = { profileId: 'profile-1', status: 'APPROVED', approvedOn: '2026-11-18', creditLimit: 10_000_000, company: null };
+  const rejected = [
+    ['create_customer_profile', create],
+    ['create_customer_profile', { ...create, confirm: false }],
+    ['create_customer_profile', { ...create, confirm: true, cccdLast6: '999999001234' }],
+    ['create_customer_profile', { ...create, confirm: true, creditLimit: 100.5 }],
+    ['create_customer_profile', { ...create, confirm: true, submittedOn: '2026-02-29' }],
+    ['update_customer_profile', update],
+    ['update_customer_profile', { ...update, confirm: false }],
+    ['update_customer_profile', { profileId: 'profile-1', confirm: true }],
+    ['update_customer_profile', { ...update, confirm: true, activatedOn: '2026-11-28T00:00:00Z' }],
+    ['list_customer_profiles', { cccdLast6: '999999001234' }],
+  ];
+  for (const [name, input] of rejected) {
+    const error = await call(name, input);
+    assert.equal(error.isError, true, name);
+    assert.ok(!JSON.stringify(error).includes('999999001234'));
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await call('create_customer_profile', { ...create, confirm: true })).structuredContent, { ok: true });
+  assert.deepEqual((await call('update_customer_profile', { ...update, confirm: true })).structuredContent, { ok: true });
+  const { profileId, ...fields } = update;
+  assert.deepEqual(calls, [
+    ['/customer-profiles', { method: 'POST', body: { ...create, confirm: true } }],
+    ['/customer-profiles/' + profileId, { method: 'PATCH', body: { ...fields, confirm: true } }],
+  ]);
+  assert.equal(toolScopes.get('create_customer_profile'), 'crm:write');
+  assert.equal(toolScopes.get('update_customer_profile'), 'crm:write');
+  const readOnly = await setup(t, ['crm:read']);
+  const denied = await readOnly.call('create_customer_profile', { ...create, confirm: true });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /requires the crm:write scope/);
+  assert.deepEqual(readOnly.calls, []);
+});
+
 test('validates inline media and workbook bytes and supports an authenticated web handoff', async t => {
   let payload;
   const server = new McpServer({ name: 'crm-artifact-test', version: '1' });
@@ -98,5 +162,16 @@ test('write flag keeps read-only CRM tools and suppresses new write tools', asyn
   assert.equal(toolScopes.has('send_crm_media_album'), false);
   assert.equal(toolScopes.get('resolve_crm_contact'), 'crm:read');
   await call('resolve_crm_contact', { zaloUid: 'customer' });
-  assert.deepEqual(calls, [['/contacts/resolve-by-keys', { method: 'POST', body: { zaloUid: 'customer' } }]]);
+  assert.deepEqual(calls, [['/contacts/resolve-by-keys', { method: 'POST', body: { zaloUid: 'customer' }, readOnly: true }]]);
+});
+
+test('handles failures from a read-only POST as failed lookups', async () => {
+  const crm = createClient('https://crm.test', 'fixture', async () => { throw new Error('offline'); });
+  const path = '/customer-profiles/search';
+  const attempt = createToolAttempt('list_customer_profiles');
+  await assert.rejects(
+    mcpToolAttempt.run(attempt, () => crm(path, { method: 'POST', body: { cccdLast6: '001234' }, readOnly: true })),
+    /CRM is unreachable or the request timed out/,
+  );
+  assert.deepEqual(attempt.rest, [{ mutating: false, outcome: 'failed', reason: 'rest_unavailable' }]);
 });

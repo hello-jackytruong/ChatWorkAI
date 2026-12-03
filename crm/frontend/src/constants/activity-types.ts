@@ -58,6 +58,8 @@ export const ACTION_META: Record<string, ActionMeta> = {
   customer_assign:         { label: 'Gán phụ trách', icon: '👤' },
   friend_alias_change:     { label: 'Đổi tên gợi nhớ' },
   friend_zalo_name_change: { label: 'Tên Zalo đổi', icon: '🔄' },
+  customer_card_profile_created: { label: 'Tạo hồ sơ mở thẻ', icon: '💳' },
+  customer_card_profile_updated: { label: 'Cập nhật hồ sơ mở thẻ', icon: '💳' },
 
   // tags_crm
   tag_add_crm:    { label: 'Gắn tag', icon: '➕' },
@@ -123,6 +125,7 @@ export function categoryOf(action: string, fallback: ActivityCategory = 'system'
     customer_birthday_change: 'customer_info', customer_gender_change: 'customer_info',
     customer_assign: 'customer_info', friend_alias_change: 'customer_info',
     friend_zalo_name_change: 'customer_info',
+    customer_card_profile_created: 'customer_info', customer_card_profile_updated: 'customer_info',
     tag_add_crm: 'tags_crm', tag_remove_crm: 'tags_crm', tag_replace_crm: 'tags_crm',
     tag_add_zalo: 'tags_zalo', tag_remove_zalo: 'tags_zalo', tag_change_zalo: 'tags_zalo',
     zalo_label_renamed: 'tags_zalo', zalo_label_deleted: 'tags_zalo',

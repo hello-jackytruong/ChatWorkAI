@@ -25,6 +25,7 @@ import { backfillFriendDisplayName } from './backfill-friend-display-name.js';
 import { migrateStatusTable } from './status-migration.js';
 import { computeAggregateDisplay, computeViewerPreview, AGGREGATE_INCLUDE } from './contact-aggregate-display.js';
 import { patCrmNickWhere, patCrmContactPrivacyWhere, patCrmAppointmentSourceWhere } from './pat-crm-scope.js';
+import { assertContactsHaveNoCardProfile, ContactHasCardProfileError, lockProfileContacts } from '../customer-profiles/contact-profile-lifecycle.js';
 import { getContactScope, assertContactVisible, assertContactEditable, contactWriteWhere } from './contact-scope.js';
 import { visibleZaloContentWhere, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { checkAccess, handleError as handleZaloError, requirePatGroupMembership } from '../zalo/zalo-route-helpers.js';
@@ -1117,10 +1118,18 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
         },
         data: updateData, include,
       };
-      const updated = body.assignedUserId === undefined
+      const removesPrimaryPhone = body.phone !== undefined && !normalizePhone(body.phone);
+      const updated = !removesPrimaryPhone && body.assignedUserId === undefined
         ? await prisma.contact.update(update)
         : await tenantTransaction(async tx => {
+          if (removesPrimaryPhone) {
+            await lockProfileContacts(tx, user.orgId, [id]);
+            if (await tx.contact.findFirst({ where: update.where, select: { id: true } })) {
+              await assertContactsHaveNoCardProfile(tx, user.orgId, [id]);
+            }
+          }
           const contact = await tx.contact.update(update);
+          if (body.assignedUserId === undefined) return contact;
           const assignee = contact.assignedUserId;
           await tx.contactAccess.updateMany({
             where: { orgId: user.orgId, contactId: id, role: 'primary', ...(assignee ? { userId: { not: assignee } } : {}) },
@@ -1326,6 +1335,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       };
       return contactWithScopedInteractions(updated);
     } catch (err) {
+      if (err instanceof ContactHasCardProfileError) {
+        return reply.code(409).send({ error: err.message, code: 'CONTACT_HAS_CARD_PROFILE' });
+      }
       logger.error('[contacts] Update error:', err);
       return reply.status(500).send({ error: 'Failed to update contact' });
     }
@@ -1465,12 +1477,19 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       if (!(await canEditContactRecords(request, [id]))) {
         return reply.status(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
       }
-      const removed = await prisma.contact.deleteMany({
-        where: contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id }),
+      const removed = await tenantTransaction(async tx => {
+        const where = contactWriteWhere({ orgId: user.orgId, userId: user.id, legacyRole: user.role, contactId: id });
+        await lockProfileContacts(tx, user.orgId, [id]);
+        if (!await tx.contact.findFirst({ where, select: { id: true } })) return { count: 0 };
+        await assertContactsHaveNoCardProfile(tx, user.orgId, [id]);
+        return tx.contact.deleteMany({ where });
       });
       if (!removed.count) return reply.status(403).send({ error: 'Bạn không có quyền xóa khách hàng này' });
       return { success: true };
     } catch (err) {
+      if (err instanceof ContactHasCardProfileError) {
+        return reply.code(409).send({ error: err.message, code: 'CONTACT_HAS_CARD_PROFILE' });
+      }
       logger.error('[contacts] Delete error:', err);
       return reply.status(500).send({ error: 'Failed to delete contact' });
     }
@@ -1619,6 +1638,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
       return merged;
     } catch (err: any) {
+      if (err instanceof ContactHasCardProfileError) {
+        return reply.code(409).send({ error: err.message, code: 'CONTACT_HAS_CARD_PROFILE' });
+      }
       logger.error('[contacts] Merge error:', err);
       return reply.status(400).send({ error: err.message || 'Failed to merge contacts' });
     }
@@ -2488,6 +2510,9 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
       await mergeContacts(user.orgId, user.id, targetId, [sourceId]);
       return reply.send({ merged: true, sourceId, targetId });
     } catch (err) {
+      if (err instanceof ContactHasCardProfileError) {
+        return reply.code(409).send({ error: err.message, code: 'CONTACT_HAS_CARD_PROFILE' });
+      }
       logger.error('[contacts] merge-into error:', err);
       return reply.status(500).send({ error: 'Merge failed', detail: String(err) });
     }

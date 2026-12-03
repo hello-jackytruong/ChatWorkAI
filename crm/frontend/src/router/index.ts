@@ -92,6 +92,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, resource: 'contact' },
   },
   {
+    path: '/contacts/customer-profiles',
+    name: 'CustomerProfiles',
+    component: () => import('@/views/CustomerProfilesView.vue'),
+    meta: { requiresAuth: true, resource: 'contact' },
+  },
+  {
     path: '/media',
     name: 'Media',
     component: () => import('@/views/MediaView.vue'),
@@ -386,6 +392,7 @@ const ROUTE_TITLES: Record<string, string> = {
   'Chatbot.Sessions': 'Trợ lý · Chat riêng',
   'Chatbot.History': 'Trợ lý · Lịch sử AI',
   Contacts: 'Khách hàng',
+  CustomerProfiles: 'Hồ sơ khách hàng',
   Media: 'Kho phương tiện',
   Profile: 'Hồ sơ cá nhân',
   Appointments: 'Lịch hẹn',

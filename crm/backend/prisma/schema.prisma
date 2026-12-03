@@ -38,6 +38,8 @@ model Organization {
   users                       User[]
   zaloAccounts                ZaloAccount[]
   contacts                    Contact[]
+  customerCardProfiles        CustomerCardProfile[]
+  cardProducts                CardProduct[]
   contactAccess               ContactAccess[]
   conversations               Conversation[]
   appointments                Appointment[]
@@ -742,7 +744,9 @@ model Contact {
   // Phase Tag Taxonomy v2 2026-05-31 (M57) — junction TagContact (Big-Bang Refactor).
   // Chạy song song Contact.tags JSON cho dual-write Wave 3-4.
   tagAssignments ContactTag[]
+  cardProfile    CustomerCardProfile?
 
+  @@unique([orgId, id])
   @@unique([orgId, zaloGlobalId])
   @@index([orgId, phone])
   @@index([orgId, phoneNormalized])
@@ -5007,4 +5011,60 @@ model ChatbotMediaPublicationItem {
   @@id([orgId, revisionId, assetId])
   @@unique([orgId, revisionId, position])
   @@map("chatbot_media_publication_items")
+}
+
+enum CustomerCardStatus {
+  SUBMITTED
+  NEEDS_INFO
+  APPROVED
+  REJECTED
+}
+
+model CardProduct {
+  id                    String   @id @default(uuid())
+  orgId                 String   @map("org_id")
+  name                  String
+  activationDays        Int      @default(30) @map("activation_days")
+  annualFeeWaiverMonths Int      @default(0) @map("annual_fee_waiver_months")
+  active                Boolean  @default(true)
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  org      Organization          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  profiles CustomerCardProfile[]
+
+  @@unique([orgId, id])
+  @@unique([orgId, name])
+  @@map("card_products")
+}
+
+model CustomerCardProfile {
+  id                    String             @id @default(uuid())
+  orgId                 String             @map("org_id")
+  contactId             String             @unique @map("contact_id")
+  company               String?
+  cccdLast6             String?            @map("cccd_last6")
+  cardProductId         String?            @map("card_product_id")
+  creditLimit           BigInt?            @map("credit_limit")
+  submittedOn           DateTime?          @db.Date @map("submitted_on")
+  approvedOn            DateTime?          @db.Date @map("approved_on")
+  issuedOn              DateTime?          @db.Date @map("issued_on")
+  activatedOn           DateTime?          @db.Date @map("activated_on")
+  status                CustomerCardStatus @default(SUBMITTED)
+  activationDays        Int                @default(30) @map("activation_days")
+  annualFeeWaiverMonths Int?               @map("annual_fee_waiver_months")
+  activationDueOn       DateTime?          @default(dbgenerated()) @db.Date @map("activation_due_on")
+  createdAt             DateTime           @default(now()) @map("created_at")
+  updatedAt             DateTime           @updatedAt @map("updated_at")
+
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  contact     Contact      @relation(fields: [orgId, contactId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
+  cardProduct CardProduct? @relation(fields: [orgId, cardProductId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([orgId, contactId])
+  @@index([orgId, cccdLast6])
+  @@index([orgId, cardProductId])
+  @@index([orgId, activationDueOn])
+  @@index([orgId, createdAt, id])
+  @@map("customer_card_profiles")
 }

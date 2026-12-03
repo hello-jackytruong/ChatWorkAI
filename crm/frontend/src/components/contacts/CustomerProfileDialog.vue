@@ -71,6 +71,7 @@
             <button
               v-for="t in tabs" :key="t.key"
               class="cpd-tab" :class="{ active: activeTab === t.key }"
+              :aria-pressed="activeTab === t.key"
               @click="activeTab = t.key"
             >
               {{ t.label }}
@@ -397,6 +398,9 @@
                 <div v-if="notes.length === 0" class="cpd-empty">Chưa có ghi chú nào.</div>
               </template>
             </section>
+            <section v-else-if="activeTab === 'card-profile' && c" class="cpd-pane">
+              <ContactCardProfile :key="c.id" :contact="c" @saved="timeline = []" />
+            </section>
           </div>
 
           <!-- ════════ Footer ════════ -->
@@ -411,7 +415,7 @@
               <button v-else class="btn virtual" @click="goChat">🔒 Mở chat nội bộ</button>
               <button class="btn" @click="$emit('automation', c)">⚡ Marketing</button>
               <span class="spacer"></span>
-              <button class="btn" :disabled="saving" @click="save">{{ saving ? '⏳ Đang lưu…' : '💾 Lưu thay đổi' }}</button>
+              <button v-if="activeTab !== 'card-profile'" class="btn" :disabled="saving" @click="save">{{ saving ? '⏳ Đang lưu…' : '💾 Lưu thay đổi' }}</button>
               <button class="btn" @click="close">✕ Đóng</button>
             </template>
           </footer>
@@ -429,6 +433,7 @@ import { useToast } from '@/composables/use-toast';
 import { formatRecentDateTime, cleanPreview } from '@/composables/use-contacts';
 import PrivateBlur from '@/components/privacy/PrivateBlur.vue';
 import TagCrmBar from '@/components/chat/TagCrmBar.vue';
+import ContactCardProfile from '@/components/customer-profiles/ContactCardProfile.vue';
 import { TEMPLATE_VARIABLES } from '@/constants/template-variables';
 import type { Contact } from '@/composables/use-contacts';
 
@@ -456,7 +461,7 @@ const isCreate = computed(() => props.mode === 'create');
 const router = useRouter();
 const toast = useToast();
 
-type TabKey = 'overview' | 'nicks' | 'timeline' | 'notes';
+type TabKey = 'overview' | 'nicks' | 'timeline' | 'notes' | 'card-profile';
 const activeTab = ref<TabKey>('overview');
 
 const c = ref<Contact | null>(null);
@@ -638,6 +643,8 @@ function describeTimelineItem(x: any, idx: number): { id: string; icon: string; 
     friend_request:  () => ({ icon: '📨', text: `Đã gửi lời mời kết bạn` }),
     alias_change:    () => ({ icon: '✏️', text: `${actor} đổi tên gợi nhớ → "${det.to}"` }),
     score_change:    () => ({ icon: '⭐', text: `Score thay đổi → ${det.to ?? det.score}` }),
+    customer_card_profile_created: () => ({ icon: '💳', text: `${actor} tạo hồ sơ mở thẻ` }),
+    customer_card_profile_updated: () => ({ icon: '💳', text: `${actor} cập nhật hồ sơ mở thẻ` }),
   };
   const built = map[d.action]?.();
   if (built) return { id, icon: built.icon, text: built.text, at };
@@ -793,6 +800,7 @@ const tabs = computed(() => [
   { key: 'nicks' as TabKey, label: 'Nick chăm', count: friends.value.length || (c.value as any)?.childrenCount || 0 },
   { key: 'timeline' as TabKey, label: 'Lịch sử', count: undefined },
   { key: 'notes' as TabKey, label: 'Ghi chú', count: notes.value.length || undefined },
+  { key: 'card-profile' as TabKey, label: 'Mở thẻ', count: undefined },
 ]);
 
 // ── Friend helpers ──

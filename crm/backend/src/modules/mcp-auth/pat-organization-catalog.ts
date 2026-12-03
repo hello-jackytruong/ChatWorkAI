@@ -4,6 +4,7 @@ const read = 'crm:read';
 const write = 'crm:write';
 const admin = 'crm:admin';
 const personal = { personalOnly: true } as const;
+const contactAccess = [['contact', 'access']] as const;
 
 export const organizationPatGroups: readonly PatGroup[] = [
   { id: 'profile-read', label: 'Hồ sơ CRM cá nhân', rollout: 'organization', tools: [
@@ -105,6 +106,15 @@ export const organizationPatGroups: readonly PatGroup[] = [
     webOnlyPatTool('quick_create_crm_contact', write, ['POST /contacts/quick-create'], '/contacts'),
     patTool('edit_crm_contact_profile', write, ['PUT /contacts/:id'], [['contact', 'edit']]),
     webOnlyPatTool('replace_crm_contact_profile_tags', write, ['PUT /contacts/:id/tags'], '/contacts'),
+  ] },
+  { id: 'customer-card-profiles-read', label: 'Đọc hồ sơ mở thẻ và dòng thẻ', rollout: 'organization', tools: [
+    patTool('list_customer_profiles', read, ['POST /customer-profiles/search'], contactAccess),
+    patTool('get_customer_profile', read, ['GET /customer-profiles/:id'], contactAccess),
+    patTool('list_card_products', read, ['GET /card-products'], contactAccess),
+  ] },
+  { id: 'customer-card-profiles-write', label: 'Tạo và cập nhật hồ sơ mở thẻ', rollout: 'organization', tools: [
+    patTool('create_customer_profile', write, ['POST /customer-profiles'], contactAccess, { anyGrant: [['contact', 'create'], ['contact', 'edit']] }),
+    patTool('update_customer_profile', write, ['PATCH /customer-profiles/:id'], [...contactAccess, ['contact', 'edit']]),
   ] },
   { id: 'contact-notes-write', label: 'Chỉnh ghi chú khách hàng', rollout: 'organization', tools: [
     patTool('edit_crm_contact_note', write, ['PATCH /notes/:id'], [['contact', 'edit']]),

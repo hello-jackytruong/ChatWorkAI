@@ -45,6 +45,7 @@ import { deviceRoutes } from './modules/devices/device-routes.js';
 import { configRoutes } from './modules/config/config-routes.js';
 import { mediaRoutes } from './modules/media/media-routes.js';
 import { contactRoutes } from './modules/contacts/contact-routes.js';
+import { customerProfileRoutes } from './modules/customer-profiles/customer-profile-routes.js';
 import { statusRoutes } from './modules/contacts/status-routes.js';
 import { contactSubResourceRoutes } from './modules/contacts/contact-sub-resource-routes.js';
 import { cockpitRoutes } from './modules/contacts/cockpit-routes.js';
@@ -278,6 +279,7 @@ async function bootstrap() {
   await app.register(configRoutes);
   await app.register(mediaRoutes);
   await app.register(contactRoutes);
+  await app.register(customerProfileRoutes);
   await app.register(statusRoutes);
   await app.register(contactSubResourceRoutes);
   await app.register(cockpitRoutes);

@@ -31,6 +31,12 @@ Trong hội thoại nhóm, gõ `@` và chọn thành viên theo tên hoặc UID.
 
 Cấu hình bot theo nick, tạo bản nháp cho nhân viên hoặc trả lời tự động. Mỗi lượt có lịch sử gắn với tài liệu, công cụ và trạng thái giao nhận. [Hướng dẫn thiết lập và kiểm tra câu trả lời](docs/huong-dan-tro-ly-chatbot.md).
 
+### Hồ sơ khách hàng mở thẻ
+
+Mở **Khách hàng → Hồ sơ khách hàng** để tạo, tìm và theo dõi hồ sơ theo trạng thái. Trên điện thoại, có thể mở thẳng từ nút **Hồ sơ** ở cuối thanh menu dưới. Tên và số điện thoại chính là hai trường bắt buộc. CRM gắn hồ sơ vào khách hàng đã có cùng số chuẩn hóa, với tối đa một hồ sơ cho mỗi khách. Tìm theo tên, số điện thoại hoặc đúng sáu số cuối CCCD. Phần **Mở thẻ** cũng có trong chi tiết khách hàng, cùng ghi chú và lịch sử hiện có.
+
+Người có quyền cài đặt quản lý dòng thẻ trong **Cấu hình dòng thẻ**. Khi chọn dòng thẻ, CRM áp dụng số ngày kích hoạt và số tháng miễn phí thường niên cho hồ sơ. Hạn tính từ ngày duyệt, với mặc định 30 ngày để kích hoạt. Hồ sơ cũ giữ cấu hình đã áp dụng. [Tra cứu và chỉnh sửa hồ sơ từ MCP](mcp/README.md#hồ-sơ-khách-hàng-mở-thẻ).
+
 ### Mới trong v3.4
 - **Giao diện mới** — Redesign toàn diện UI: layout, theme sáng/tối, responsive desktop/mobile
 - **Giao diện Dashboard mới** — Trang điều hành thiết kế lại, biểu đồ + KPI trực quan hơn

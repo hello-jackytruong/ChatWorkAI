@@ -11,8 +11,9 @@ export const crmManagementOperations = {
       '/account-folders', '/filter-presets',
       '/media', '/media/uploaders', '/media/folders', '/media/tags', '/media/stats', '/media/favorites',
       '/media/trash', '/media/suggest', '/media/:id/download',
+      '/customer-profiles/:id', '/card-products',
     ],
-    POST: ['/contacts/resolve-by-keys'],
+    POST: ['/contacts/resolve-by-keys', '/customer-profiles/search'],
   },
   'crm:write': {
     POST: [
@@ -28,9 +29,11 @@ export const crmManagementOperations = {
       '/filter-presets', '/filter-presets/:id/use',
       '/media/upload', '/media/save-from-chat', '/media/save-from-chat-batch', '/media/:id/send', '/media/album/send',
       '/media/folders', '/media/:id/favorite', '/media/:id/watermark', '/media/:id/restore',
+      '/customer-profiles',
     ],
     PATCH: [
       '/notes/:id', '/friends/:id', '/zalo-accounts/:id/labels/:id', '/conversations/:id/tab', '/media/:id', '/media/bulk',
+      '/customer-profiles/:id',
     ],
     PUT: ['/contacts/:id/tags', '/account-folders/:id', '/account-folders/:id/members', '/filter-presets/:id'],
     DELETE: [

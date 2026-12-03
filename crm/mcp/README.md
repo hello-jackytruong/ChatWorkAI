@@ -180,6 +180,12 @@ Mỗi yêu cầu dùng danh tính CRM, tenant và quyền hiện tại của nic
 | Vận hành nick, bạn bè và nhóm | `MCP_ZALO_OPERATIONS_ENABLED=false` |
 | Tệp khách hàng | `MCP_MARKETING_ENABLED=false` |
 
+### Hồ sơ khách hàng mở thẻ
+
+Dùng `list_customer_profiles` để tìm theo tên hoặc số điện thoại với `q`, theo đúng sáu số cuối CCCD với `cccdLast6`, hoặc lọc theo trạng thái hồ sơ, dòng thẻ và kích hoạt. Dùng `get_customer_profile` với `profileId` để xem chi tiết. `list_card_products` trả các dòng thẻ đang sử dụng để chọn khi tạo hoặc sửa hồ sơ.
+
+Các tool đọc yêu cầu `crm:read`. `create_customer_profile` và `update_customer_profile` yêu cầu `crm:write`, quyền CRM tương ứng và `confirm: true`. Dữ liệu và phạm vi quyền giống màn **Khách hàng → Hồ sơ khách hàng**. Kết nối PAT chỉ dùng được những công cụ và thao tác đã có trong quyền của token. Hai cờ nhóm CRM và ghi CRM hiện có áp dụng cho các tool này, mặc định bật.
+
 Để bật, chạy migration theo quy trình triển khai CRM, sau đó khởi động backend và tiến trình stdio với thiết lập cùng nhau. Để tắt một nhóm, đặt cờ tương ứng trên cả hai tiến trình và kiểm tra lại `tools/list` sau khi khởi động. Theo dõi các tác vụ đã nhận đến khi hoàn tất trước khi tắt toàn bộ nhóm quản trị.
 
 ## Danh mục tool

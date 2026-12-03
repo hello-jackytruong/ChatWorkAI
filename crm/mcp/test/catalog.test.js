@@ -61,6 +61,48 @@ test('a chatbot run grant cannot discover or invoke general tools', async (t) =>
   assert.equal(denied.isError, true);
 });
 
+test('discovers exactly five customer profile tools with the existing CRM runtime flags', async t => {
+  const flags = ['MCP_CRM_MANAGEMENT_ENABLED', 'MCP_CRM_MANAGEMENT_WRITES_ENABLED'];
+  const original = Object.fromEntries(flags.map(flag => [flag, process.env[flag]]));
+  t.after(() => {
+    for (const flag of flags) {
+      if (original[flag] === undefined) delete process.env[flag];
+      else process.env[flag] = original[flag];
+    }
+  });
+  for (const flag of flags) delete process.env[flag];
+  async function list(allowedTools) {
+    const client = await connect(t, createMcpServer(async () => ({}), {
+      scopes: new Set(['crm:read', 'crm:write']), toolScopes: new Map(), resourceMetadata: '', allowedTools,
+    }));
+    const tools = [];
+    let cursor;
+    do {
+      const page = await client.listTools(cursor ? { cursor } : undefined);
+      tools.push(...page.tools.filter(tool => /customer_profile|card_product/.test(tool.name)));
+      cursor = page.nextCursor;
+    } while (cursor);
+    return new Map(tools.map(tool => [tool.name, tool]));
+  }
+  const reads = ['get_customer_profile', 'list_card_products', 'list_customer_profiles'];
+  const writes = ['create_customer_profile', 'update_customer_profile'];
+  const defaults = await list();
+  assert.deepEqual([...defaults.keys()].sort(), [...reads, ...writes].sort());
+  for (const name of reads) assert.equal(defaults.get(name).annotations.readOnlyHint, true, name);
+  for (const name of writes) {
+    const tool = defaults.get(name);
+    assert.equal(tool.annotations.readOnlyHint, false, name);
+    assert.ok(tool.inputSchema.required.includes('confirm'), name);
+    assert.equal(tool.inputSchema.properties.confirm.const, true, name);
+  }
+  assert.deepEqual([...(await list(new Set(['get_customer_profile']))).keys()], ['get_customer_profile']);
+  assert.equal((await list(new Set(['search_contacts']))).size, 0);
+  process.env.MCP_CRM_MANAGEMENT_WRITES_ENABLED = 'false';
+  assert.deepEqual([...(await list()).keys()].sort(), reads);
+  process.env.MCP_CRM_MANAGEMENT_ENABLED = 'false';
+  assert.equal((await list()).size, 0);
+});
+
 test('expanded tool families default on and can be rolled back independently', async t => {
   const representatives = {
     MCP_CHATBOT_ADMIN_ENABLED: 'list_chatbot_bots',

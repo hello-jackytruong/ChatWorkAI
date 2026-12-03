@@ -16,6 +16,7 @@ type Request = {
   method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: Record<string, unknown> | FormData;
   idempotencyKey?: string;
+  readOnly?: true;
 };
 
 export type CrmOperation = { method: string; url: string; traceId?: string; tool?: string };
@@ -150,12 +151,13 @@ export function createClient(
     return url;
   };
 
-  const call = async (path: string, { query, method, body, idempotencyKey }: Request = {}) => {
+  const call = async (path: string, { query, method, body, idempotencyKey, readOnly }: Request = {}) => {
     const url = crmUrl(path, query);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (method && idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const attempt = mcpToolAttempt.getStore();
-    const observation: RestResult = { mutating: method !== undefined, outcome: 'unknown' };
+    const mutating = method !== undefined && !readOnly;
+    const observation: RestResult = { mutating, outcome: 'unknown' };
     attempt?.rest.push(observation);
     if (typeof authorization === 'string') {
       headers.Authorization = 'Bearer ' + authorization;
@@ -177,27 +179,27 @@ export function createClient(
       redirect: 'error',
       signal: AbortSignal.timeout(multipart ? 120_000 : 30_000),
     }).catch(() => {
-      Object.assign(observation, { outcome: method ? 'unknown' : 'failed', reason: 'rest_unavailable' });
-      throw new Error(method ? 'CRM request failed. Check its outcome before retrying.' : 'CRM is unreachable or the request timed out.');
+      Object.assign(observation, { outcome: mutating ? 'unknown' : 'failed', reason: 'rest_unavailable' });
+      throw new Error(mutating ? 'CRM request failed. Check its outcome before retrying.' : 'CRM is unreachable or the request timed out.');
     });
     observation.httpStatus = response.status;
     const receiptId = response.headers.get('x-mcp-operation-id');
     if (!response.ok) {
       const denied = [401, 403, 404].includes(response.status);
-      Object.assign(observation, { outcome: denied ? 'denied' : method && response.status >= 500 ? 'unknown' : 'failed',
+      Object.assign(observation, { outcome: denied ? 'denied' : mutating && response.status >= 500 ? 'unknown' : 'failed',
         reason: denied ? 'resource_denied' : 'rest_failed' });
       const payload = await response.json().catch(() => null);
       const code = typeof payload?.code === 'string' && /^[\w-]+$/.test(payload.code) ? ' (' + payload.code + ')' : '';
       const outcomeUnknown = payload?.code === 'MCP_WRITE_OUTCOME_UNKNOWN';
       const writeConflict = outcomeUnknown || payload?.code === 'MCP_WRITE_IN_PROGRESS';
-      if (response.status === 409 && writeConflict) {
+      if (mutating && response.status === 409 && writeConflict) {
         observation.outcome = outcomeUnknown ? 'unknown' : 'accepted';
         observation.reason = outcomeUnknown ? 'completion_unconfirmed' : undefined;
         if (typeof payload.operationId === 'string' && uuid.test(payload.operationId)) observation.operationId = payload.operationId;
       }
       const hint = response.status === 401 ? (typeof authorization === 'string'
         ? ' Renew the CRM access token and restart the MCP server.' : ' Reconnect your ZaloCRM account.') :
-        method && (response.status >= 500 || outcomeUnknown) ? ' Check its outcome before retrying.' : '';
+        mutating && (response.status >= 500 || outcomeUnknown) ? ' Check its outcome before retrying.' : '';
       const operation = observation.operationId ? ' Operation ID ' + observation.operationId + '.' : '';
       throw new Error('CRM returned HTTP ' + response.status + code + '.' + operation + hint);
     }
@@ -206,12 +208,12 @@ export function createClient(
       return { ok: true };
     }
     const result = await response.json().catch(error => {
-      Object.assign(observation, { outcome: method ? 'unknown' : 'failed', reason: 'rest_failed' });
+      Object.assign(observation, { outcome: mutating ? 'unknown' : 'failed', reason: 'rest_failed' });
       throw error;
     });
-    const effect = (method && domainOutcome(result)) || { outcome: 'success' as const };
+    const effect = (mutating && domainOutcome(result)) || { outcome: 'success' as const };
     Object.assign(observation, effect, response.status === 202 && effect.outcome === 'success' ? { outcome: 'accepted' } : undefined);
-    if (method && receiptId && uuid.test(receiptId)) observation.operationId ??= receiptId;
+    if (mutating && receiptId && uuid.test(receiptId)) observation.operationId ??= receiptId;
     return result;
   };
   return Object.assign(call, preflight ? {
