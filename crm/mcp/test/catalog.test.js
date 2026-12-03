@@ -19,7 +19,7 @@ async function connect(t, server) {
   return client;
 }
 
-test('preserves the 65 established HTTP tool contracts with optional approval keys on sends', async (t) => {
+test('preserves the 65 established HTTP tool contracts with optional idempotency keys on sends', async (t) => {
   const client = await connect(t, createMcpServer(async () => ({}), {
     scopes: new Set(['crm:read', 'crm:write', 'group:admin']),
     toolScopes: new Map(),
@@ -38,7 +38,7 @@ test('preserves the 65 established HTTP tool contracts with optional approval ke
   };
   for (const tool of baseline) {
     if (!Object.hasOwn(previousSendDescriptions, tool.name)) continue;
-    assert.match(tool.description, /^Request CRM approval/);
+    assert.match(tool.description, /^(Send|Share) /);
     if (tool.name !== 'send_message') {
       assert.equal(tool.inputSchema.properties.idempotencyKey?.type, 'string');
       assert.ok(!tool.inputSchema.required?.includes('idempotencyKey'));

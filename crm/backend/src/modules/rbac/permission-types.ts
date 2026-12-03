@@ -44,7 +44,6 @@ export const RESOURCES = [
   'mcp_workspace',
   'mcp_audit',
   'mcp_token',
-  'mcp_approval',
   // ── Marketing / Tự động hoá (menu Marketing) ──
   'trigger',            // Mục tiêu / Trigger  → /marketing/triggers
   'sequence',           // Sequence            → /marketing/sequences
@@ -85,7 +84,6 @@ export const RESOURCE_ACTIONS: Record<Resource, readonly Action[]> = {
   mcp_workspace: ['access', 'edit'],
   mcp_audit: ['access', 'view_all'],
   mcp_token: ['create', 'edit'],
-  mcp_approval: ['access'],
   broadcast: ['access', 'create', 'edit', 'delete', 'view_all'],
   sequence: ['access', 'create', 'edit', 'delete', 'view_all'],
   trigger: ['access', 'create', 'edit', 'delete', 'view_all'],

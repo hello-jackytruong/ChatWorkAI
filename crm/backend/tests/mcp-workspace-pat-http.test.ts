@@ -42,6 +42,7 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
       vi.stubEnv('MCP_OAUTH_ENABLED', 'false');
       vi.stubEnv('MCP_PAT_ENABLED', 'true');
       vi.stubEnv('MCP_PAT_ISSUE_ENABLED', 'true');
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
       vi.stubEnv('MCP_REPORTS_ENABLED', 'true');
       const redisChild = spawn('redis-server', ['--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no', '--dir', tmp]);
       redis = redisChild;
@@ -133,27 +134,37 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
       expect(denied.isError).toBe(true);
       expect((await database.pool.query('SELECT count(*)::int AS count FROM saved_reports WHERE org_id=$1', [orgId])).rows).toEqual([{ count: 0 }]);
 
+      const { zaloPool } = await import('../src/modules/zalo/zalo-pool.js');
+      let nextMessageId = 100;
+      const sendToZalo = vi.fn(async () => ({ message: { msgId: ++nextMessageId }, attachment: [] }));
+      vi.spyOn(zaloPool, 'getInstance').mockImplementation(accountId => accountId === nick
+        ? { api: { sendMessage: sendToZalo } } as NonNullable<ReturnType<typeof zaloPool.getInstance>> : undefined);
       const chatIssue = await app.inject({ method: 'POST', url: settings + '/tokens', headers, payload: {
-        label: 'Account-bound approval fixture', toolGroups: ['chat_send'], scopes: ['crm:write'], zaloAccountIds: [nick],
+        label: 'Account-bound send fixture', toolGroups: ['chat_send'], scopes: ['crm:write'], zaloAccountIds: [nick],
       } });
       expect(chatIssue.statusCode, chatIssue.body).toBe(201);
       const chatClient = await connect(chatIssue.json().secret);
+      expect((await chatClient.listTools()).tools.map((tool: { name: string }) => tool.name)).not.toContain('get_mcp_approval_status');
+      expect((await exchange(chatIssue.json().secret))?.scopes).toEqual(['crm:write']);
+      expect((await app.inject({ url: settings + '/approvals/' + randomUUID(), headers })).statusCode).toBe(404);
       const send = (conversationId: string) => chatClient.callTool({ name: 'send_message', arguments: {
-        conversationId, content: 'Fixture content before approval', echoId: randomUUID(),
+        conversationId, content: 'Fixture direct send content', echoId: randomUUID(),
       } });
       expect((await send(otherConversation)).isError).toBe(true);
-      const proposed = await send(conversation);
-      expect(proposed.structuredContent).toMatchObject({ status: 'approval_required', operationId: expect.any(String) });
-      const status = await chatClient.callTool({ name: 'get_mcp_approval_status', arguments: { operationId: proposed.structuredContent.operationId } });
-      expect(status.structuredContent).toMatchObject({ status: 'approval_required', operationId: proposed.structuredContent.operationId });
-      expect((await database.pool.query('SELECT count(*)::int AS count FROM messages WHERE conversation_id=$1', [conversation])).rows).toEqual([{ count: 0 }]);
+      expect(sendToZalo).not.toHaveBeenCalled();
+      const sent = await send(conversation);
+      expect(sent.isError, JSON.stringify(sent.content)).not.toBe(true);
+      expect(sendToZalo).toHaveBeenCalledExactlyOnceWith({ msg: 'Fixture direct send content' }, '1234', 0);
+      expect((await database.pool.query('SELECT content FROM messages WHERE conversation_id=$1', [conversation])).rows)
+        .toEqual([{ content: 'Fixture direct send content' }]);
 
       await database.pool.query(`INSERT INTO messages (id, conversation_id, sender_type, content, sent_at)
         VALUES ($1,$2,'contact','In scope',now()),($3,$4,'contact','Out of scope',now())`,
       [randomUUID(), conversation, randomUUID(), otherConversation]);
       const inboxInput = { label: 'Read Inbox', toolGroups: ['inbox_read'], toolNames: ['list_conversations', 'list_conversation_messages'],
         scopes: ['crm:read'], zaloAccountIds: [nick] };
-      const inbox = await connect((await issueSelected(inboxInput)).secret);
+      const inboxIssued = await issueSelected(inboxInput);
+      const inbox = await connect(inboxIssued.secret);
       expect((await inbox.listTools()).tools.map((tool: { name: string }) => tool.name).sort()).toEqual(inboxInput.toolNames.sort());
       const listedInbox = await inbox.callTool({ name: 'list_conversations', arguments: { page: 1, limit: 1 } });
       expect(listedInbox.structuredContent).toMatchObject({ total: 1, conversations: [{ id: conversation }] });
@@ -177,6 +188,71 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
         .toMatchObject({ total: 1, contacts: [{ id: contact }] });
       expect((await crm.callTool({ name: 'list_appointments', arguments: { contactId: contact } })).structuredContent)
         .toMatchObject({ total: 1, appointments: [{ id: appointment }] });
+
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+      const readNick = randomUUID();
+      const readConversation = randomUUID();
+      await prisma.zaloAccount.create({ data: { id: readNick, orgId, ownerUserId: serviceUser,
+        access: { create: { userId, permission: 'read' } } } });
+      await prisma.conversation.create({ data: { id: readConversation, orgId, zaloAccountId: readNick, externalThreadId: 'read-nick' } });
+      const mixedInput = { label: 'Combined CRM and Inbox',
+        selection: { mode: 'custom', groupIds: [], includeTools: ['search_contacts', 'list_conversations', 'send_message'], excludeTools: [] },
+        nickSelection: { mode: 'selected', accountIds: [nick, readNick] }, acceptPartial: true };
+      const ambiguous = await app.inject({ method: 'POST', url: settings + '/tokens/preview', headers,
+        payload: { ...mixedInput, toolNames: ['search_contacts'] } });
+      expect(ambiguous.statusCode).toBe(400);
+      const mixedIssued = await issueSelected(mixedInput);
+      const legacyReader = await prisma.mcpAccessToken.findUniqueOrThrow({
+        where: { id: mixedIssued.token.id }, select: { tools: true, scopes: true, operationGrants: true, operations: true },
+      });
+      expect(legacyReader).toEqual({ tools: [], scopes: [], operationGrants: [], operations: [] });
+      const mixed = await connect(mixedIssued.secret);
+      expect((await mixed.listTools()).tools.map((tool: { name: string }) => tool.name).sort())
+        .toEqual(['list_conversations', 'search_contacts', 'send_message']);
+      expect((await mixed.callTool({ name: 'search_contacts', arguments: { search: 'fixture customer' } })).structuredContent)
+        .toMatchObject({ total: 1, contacts: [{ id: contact }] });
+      const mixedInbox = await mixed.callTool({ name: 'list_conversations', arguments: { limit: 20 } });
+      expect(mixedInbox.structuredContent).toMatchObject({ total: 2, conversations: expect.arrayContaining([{ id: conversation }, { id: readConversation }].map(
+        item => expect.objectContaining(item))) });
+      const args = { content: 'Mixed token fixture', echoId: randomUUID() };
+      const mixedSend = await mixed.callTool({ name: 'send_message', arguments: { conversationId: conversation, ...args } });
+      expect(mixedSend.isError, JSON.stringify(mixedSend.content)).not.toBe(true);
+      expect((await mixed.callTool({ name: 'send_message', arguments: { conversationId: readConversation, ...args } })).isError).toBe(true);
+      await prisma.zaloAccountAccess.updateMany({ where: { zaloAccountId: readNick, userId }, data: { permission: 'chat' } });
+      expect((await mixed.callTool({ name: 'send_message', arguments: { conversationId: readConversation, ...args } })).isError).toBe(true);
+
+      const replacement = { sourceTokenId: mixedIssued.token.id, sourceGeneration: mixedIssued.token.generation,
+        requestId: randomUUID(), mode: 'copy' };
+      const copyInput = { ...mixedInput, label: 'Replacement fixture', replacement };
+      const copyPreview = await app.inject({ method: 'POST', url: settings + '/tokens/preview', headers, payload: copyInput });
+      expect(copyPreview.statusCode, copyPreview.body).toBe(200);
+      expect(copyPreview.json().replacementDiff).toMatchObject({ added: { tools: [], operations: [], nicks: [] } });
+      const copyPayload = { ...copyInput, selectionVersion: copyPreview.json().selectionVersion };
+      const copy = await app.inject({ method: 'POST', url: settings + '/tokens', headers, payload: copyPayload });
+      expect(copy.statusCode, copy.body).toBe(201);
+      const duplicate = await app.inject({ method: 'POST', url: settings + '/tokens', headers, payload: copyPayload });
+      expect(duplicate.statusCode).toBe(409);
+      expect(duplicate.json()).toMatchObject({ code: 'MCP_TOKEN_REPLACEMENT_EXISTS', tokenId: copy.json().token.id });
+      expect(duplicate.json()).not.toHaveProperty('secret');
+      const rotatedCopy = await connect(copy.json().secret);
+      expect((await rotatedCopy.callTool({ name: 'send_message', arguments: { conversationId: readConversation, ...args } })).isError).toBe(true);
+      const legacyCopy = await issueSelected({ ...mixedInput, label: 'Replacement of legacy Inbox', replacement: {
+        sourceTokenId: inboxIssued.token.id, sourceGeneration: inboxIssued.token.generation, requestId: randomUUID(), mode: 'copy',
+      } });
+      const legacySuccessor = await connect(legacyCopy.secret);
+      expect((await legacySuccessor.listTools()).tools.map((tool: { name: string }) => tool.name).sort()).toEqual(inboxInput.toolNames);
+      expect((await legacySuccessor.callTool({ name: 'list_conversations', arguments: { limit: 20 } })).structuredContent)
+        .toMatchObject({ total: 1, conversations: [{ id: conversation }] });
+      await prisma.zaloAccount.delete({ where: { id: readNick } });
+      const reduced = await app.inject({ method: 'POST', url: settings + '/tokens/preview', headers,
+        payload: { ...copyInput, replacement: { ...replacement, requestId: randomUUID() } } });
+      expect(reduced.statusCode, reduced.body).toBe(200);
+      expect(reduced.json()).toMatchObject({ requiresPartialConfirmation: true, replacementDiff: {
+        sourceRestricted: true, removed: { nicks: [{ accountId: readNick, permission: 'read' }] },
+      } });
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+      expect((await authenticateMcpPat(mixedIssued.secret))?.denied ?? true).toBeTruthy();
+      expect((await crm.callTool({ name: 'search_contacts', arguments: { search: 'fixture customer' } })).isError).not.toBe(true);
 
       const catalog = (await app.inject({ url: settings + '/token-catalog', headers })).json();
       function selectTool(name: string) {
@@ -273,6 +349,7 @@ it.runIf(process.env.MCP_OAUTH_E2E === '1' && process.env.CHATBOT_DB_TEST === '1
       await disconnectDb?.();
       await database.close();
       await rm(tmp, { recursive: true, force: true });
+      vi.restoreAllMocks();
       vi.unstubAllEnvs();
     }
   }, 60_000,

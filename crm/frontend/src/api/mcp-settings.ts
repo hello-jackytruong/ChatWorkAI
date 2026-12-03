@@ -15,7 +15,7 @@ export interface McpCapabilities {
   hasOwnTokens?: boolean;
   patEnabled?: boolean;
   patIssuanceEnabled?: boolean;
-  canApproveMcp?: boolean;
+  patCombinedEnabled?: boolean;
   mcpUrl?: string;
   transportStatus?: 'available' | 'unavailable' | 'disabled';
 }
@@ -94,6 +94,12 @@ export interface McpAccessToken {
   revokedAt: string | null;
   revokedReason: string | null;
   generation: number;
+  scopeMode?: McpTokenScopeMode;
+  selection?: McpTokenSelection;
+  nickSelection?: McpTokenNickSelection;
+  granted?: McpTokenGrant;
+  effective?: McpTokenGrant;
+  replacementOf?: string | null;
   status: 'active' | 'paused' | 'access_lost' | 'expired' | 'revoked' | 'disabled';
 }
 
@@ -104,7 +110,6 @@ export interface McpCatalogTool {
   scope: string;
   available: boolean;
   reason?: string;
-  requiresApproval: boolean;
   nickPermission?: McpNickPermission;
   webPath?: string;
   requiredGrants?: string[];
@@ -160,8 +165,108 @@ export interface McpTokenPreview {
   scopes: string[];
   zaloAccountIds: string[];
   expiresAt: string | null;
-  automaticTools?: string[];
   selectionVersion: string;
+}
+
+export interface McpToolSelection {
+  groupIds: string[];
+  includeTools: string[];
+  excludeTools: string[];
+}
+
+export type McpTokenSelection =
+  | { mode: 'full' }
+  | { mode: 'template'; templateId: string; templateVersion: number }
+  | ({ mode: 'custom' } & McpToolSelection);
+
+export type McpTokenNickSelection =
+  | { mode: 'none' | 'allEligible' }
+  | { mode: 'selected'; accountIds: string[] };
+
+export type McpTokenScopeMode = 'workspace' | 'nick' | 'mixed';
+
+export interface McpTokenReplacement {
+  sourceTokenId: string;
+  sourceGeneration: number;
+  requestId: string;
+  mode: 'copy' | 'refresh';
+}
+
+export interface McpCombinedTokenCreate extends McpTokenPrincipal {
+  label: string;
+  selection: McpTokenSelection;
+  nickSelection: McpTokenNickSelection;
+  replacement?: McpTokenReplacement;
+  expiresAt?: string | null;
+  selectionVersion?: string;
+  acceptPartial?: true;
+}
+
+export interface McpGrantedOperation {
+  method: string;
+  path: string;
+}
+
+export interface McpGrantedTool {
+  name: string;
+  groupId: string;
+  scope: string;
+  scopeMode: 'workspace' | 'nick';
+  nickPermission?: McpNickPermission;
+  operations: McpGrantedOperation[];
+}
+
+export interface McpTokenExcluded {
+  code: string;
+  tool?: string;
+  groupId?: string;
+  accountId?: string;
+  operation?: McpGrantedOperation;
+}
+
+export interface McpTokenGrant {
+  tools: McpGrantedTool[];
+  nickGrants: Record<McpNickPermission, string[]>;
+}
+
+export interface McpTokenDiffItems {
+  tools: string[];
+  operations: (McpGrantedOperation & { tool: string })[];
+  nicks: { accountId: string; permission: McpNickPermission }[];
+}
+
+export interface McpTokenReplacementDiff {
+  added: McpTokenDiffItems;
+  removed: McpTokenDiffItems;
+  unchanged: McpTokenDiffItems;
+  sourceRestricted?: boolean;
+  changedTools?: { name: string; before: McpTokenToolScope; after: McpTokenToolScope }[];
+}
+
+export type McpTokenToolScope = Pick<McpGrantedTool, 'scope' | 'scopeMode' | 'nickPermission'> & { groupId?: string };
+
+export interface McpCombinedTokenPreview {
+  scopeMode: McpTokenScopeMode;
+  tools: McpGrantedTool[];
+  nickGrants: Record<McpNickPermission, string[]>;
+  excluded: McpTokenExcluded[];
+  missingRequiredTools: string[];
+  requiresPartialConfirmation: boolean;
+  expiresAt: string | null;
+  selectionVersion: string;
+  replacementDiff?: McpTokenReplacementDiff;
+}
+
+export interface McpTokenTemplateDraft extends McpToolSelection {
+  name: string;
+  description: string;
+  requiredTools: string[];
+}
+
+export interface McpTokenTemplate extends McpTokenTemplateDraft {
+  id: string;
+  version: number;
+  source: 'builtin' | 'workspace';
 }
 
 export interface McpTokenIssued {
@@ -187,53 +292,6 @@ export interface McpTokenPolicyImpact {
   activeCount: number;
   shortenedCount: number;
   revokedCount: number;
-}
-
-export interface McpApproval {
-  approvalId: string;
-  operationId: string;
-  status: 'approval_required' | 'dispatching' | 'success' | 'rejected' | 'expired' | 'denied' | 'unknown';
-  operation: string;
-  targetId: string;
-  createdAt: string;
-  expiresAt: string;
-  canDecide?: boolean;
-  reason?: string | null;
-  tool?: string | null;
-  approvedBy?: string | null;
-  expectedVersion?: string;
-  preview?: {
-    effect: string;
-    recipient: string;
-    text?: string;
-    details?: {
-      sender?: string;
-      accountId?: string;
-      replyMessageId?: string;
-      replyText?: string;
-      mentions?: { label: string }[];
-      sharedContact?: string;
-      owner?: string;
-      ownerId?: string;
-      version?: string;
-      revision?: number;
-      nextRevision?: number;
-      changedFields?: string[];
-      tools?: string[];
-      accountIds?: string[];
-      mode?: string;
-      recipientNick?: string;
-      stickerId?: number;
-      cateId?: number;
-      type?: number;
-      filename?: string;
-      mimeType?: string;
-      size?: number;
-      sha256?: string;
-      count?: number;
-      assetIds?: string[];
-    };
-  } | null;
 }
 
 const root = '/settings/mcp';
@@ -272,7 +330,19 @@ export const mcpSettingsApi = {
   async previewToken(input: McpTokenCreate, signal: AbortSignal) {
     return (await api.post<McpTokenPreview>(`${root}/tokens/preview`, input, { signal })).data;
   },
-  async createToken(input: McpTokenCreate) {
+  async previewCombinedToken(input: McpCombinedTokenCreate, signal: AbortSignal) {
+    return (await api.post<McpCombinedTokenPreview>(`${root}/tokens/preview`, input, { signal })).data;
+  },
+  async tokenTemplates(signal: AbortSignal) {
+    return (await api.get<{ items: McpTokenTemplate[] }>(`${root}/token-templates`, { signal })).data;
+  },
+  async createTokenTemplate(input: McpTokenTemplateDraft) {
+    return (await api.post<{ item: McpTokenTemplate }>(`${root}/token-templates`, input)).data.item;
+  },
+  async changeTokenTemplate(id: string, input: { expectedVersion: number } & (Partial<McpTokenTemplateDraft> | { archived: true })) {
+    return (await api.patch<{ item: McpTokenTemplate }>(`${root}/token-templates/${encodeURIComponent(id)}`, input)).data.item;
+  },
+  async createToken(input: McpTokenCreate | McpCombinedTokenCreate) {
     return (await api.post<McpTokenIssued>(`${root}/tokens`, input)).data;
   },
   async rotateToken(id: string, scope: McpScope, expectedGeneration: number, expiresAt?: string | null) {
@@ -291,14 +361,5 @@ export const mcpSettingsApi = {
   },
   async changeTokenPolicy(input: McpTokenPolicyChange) {
     return (await api.patch<McpTokenAgePolicy & McpTokenPolicyImpact>(`${root}/token-policy`, input)).data;
-  },
-  async approval(id: string, signal: AbortSignal) {
-    return (await api.get<McpApproval>(`${root}/approvals/${encodeURIComponent(id)}`, { signal })).data;
-  },
-  async approve(id: string, expectedVersion: string) {
-    return (await api.post<McpApproval>(`${root}/approvals/${encodeURIComponent(id)}/approve`, { expectedVersion })).data;
-  },
-  async reject(id: string) {
-    return (await api.post<McpApproval>(`${root}/approvals/${encodeURIComponent(id)}/reject`, {})).data;
   },
 };

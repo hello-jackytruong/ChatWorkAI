@@ -14,7 +14,7 @@ import type { Server } from 'socket.io';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
-import { trashEmptyBatch } from '../mcp-auth/approval-operation-policy.js';
+import { trashEmptyBatch } from '../mcp-auth/write-operation-policy.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { buildPrivacyContext, canSeeConversationContent, type PrivacyContext } from '../privacy/redact.js';
@@ -1287,12 +1287,12 @@ export async function mediaRoutes(app: FastifyInstance) {
     async (request: FastifyRequest) => {
       const user = request.user!;
       const userId = (user as any).userId ?? user.id;
-      if (request.mcpApprovalBeforeEffect) {
+      if (request.mcpWriteBeforeEffect) {
         let deleted = 0;
-        await request.mcpApprovalBeforeEffect(undefined, async (tx, targetIds) => {
+        await request.mcpWriteBeforeEffect(undefined, async (tx, targetIds) => {
           const result = await tx.mediaAsset.deleteMany({ where: { orgId: user.orgId, id: { in: targetIds }, archivedAt: { not: null } } });
           deleted = result.count;
-          if (deleted !== targetIds.length) throw new Error('Media trash changed during approved deletion');
+          if (deleted !== targetIds.length) throw new Error('Media trash changed during MCP deletion');
         });
         return { ok: true, deleted, hasMore: deleted === trashEmptyBatch };
       }

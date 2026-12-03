@@ -10,18 +10,19 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const ioToMock = { emit: vi.fn() };
-const ioMock = {
-  to: vi.fn(() => ioToMock),
-  emit: vi.fn(),
+const ioMock = {};
+const emitNickEventMock = vi.fn();
+const updateFriend = vi.fn();
+const prismaMock = { conversation: { findUnique: vi.fn() } };
+const tenantTransaction = vi.fn();
+const contact = {
+  findUnique: vi.fn().mockResolvedValue({ fullName: 'Existing contact', avatarUrl: null }),
+  update: vi.fn(),
 };
 
-const prismaMock = {
-  conversation: { findUnique: vi.fn() },
-  $transaction: vi.fn(),
-};
-
-vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock }));
+vi.mock('../src/shared/database/prisma-client.js', () => ({ prisma: prismaMock, tenantTransaction }));
+vi.mock('../src/shared/realtime/emit-scoped.js', () => ({ emitNickEvent: emitNickEventMock }));
+vi.mock('../src/modules/contacts/contact-scope.js', () => ({ ensureContactCollaborator: vi.fn() }));
 vi.mock('../src/shared/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -59,24 +60,19 @@ const BASE_INPUT = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  ioToMock.emit.mockClear();
-  ioMock.to.mockClear();
 });
 
 describe('applyFriendAggregate — emit friend:updated', () => {
   it('emits when first message creates Friend row', async () => {
     prismaMock.conversation.findUnique.mockResolvedValue(BASE_CONV);
-    // Simulate $transaction callback executing with mock tx
-    prismaMock.$transaction.mockImplementation(async (cb: any) => {
+    tenantTransaction.mockImplementation(async (cb: any) => {
       const tx = {
         friend: {
           findUnique: vi.fn().mockResolvedValue(null), // no existing
           create: vi.fn().mockResolvedValue({}),
-          update: vi.fn(),
+          update: updateFriend,
         },
-        contact: {
-          update: vi.fn(),
-        },
+        contact,
       };
       await cb(tx);
     });
@@ -87,8 +83,9 @@ describe('applyFriendAggregate — emit friend:updated', () => {
       contactZaloAvatarUrl: 'http://a.png',
     });
 
-    expect(ioMock.to).toHaveBeenCalledWith('org:org-1');
-    expect(ioToMock.emit).toHaveBeenCalledWith(
+    expect(emitNickEventMock).toHaveBeenCalledExactlyOnceWith(
+      ioMock,
+      { orgId: 'org-1', accountId: 'za1' },
       'friend:updated',
       expect.objectContaining({
         contactId: 'c1',
@@ -103,7 +100,7 @@ describe('applyFriendAggregate — emit friend:updated', () => {
 
   it('emits with zaloDisplayName patch when KH đổi tên Zalo', async () => {
     prismaMock.conversation.findUnique.mockResolvedValue(BASE_CONV);
-    prismaMock.$transaction.mockImplementation(async (cb: any) => {
+    tenantTransaction.mockImplementation(async (cb: any) => {
       const tx = {
         friend: {
           findUnique: vi.fn().mockResolvedValue({
@@ -117,9 +114,9 @@ describe('applyFriendAggregate — emit friend:updated', () => {
             relationshipKind: 'friend',
             firstMessageAt: new Date('2026-05-19T07:00:00Z'),
           }),
-          update: vi.fn().mockResolvedValue({}),
+          update: updateFriend,
         },
-        contact: { update: vi.fn() },
+        contact,
       };
       await cb(tx);
     });
@@ -130,16 +127,17 @@ describe('applyFriendAggregate — emit friend:updated', () => {
       contactZaloAvatarUrl: null,
     });
 
-    const emittedPayload = ioToMock.emit.mock.calls[0]?.[1] as any;
-    expect(emittedPayload?.patch).toHaveProperty('zaloDisplayName', 'Tên Mới');
-    // KHÔNG emit lastInboundAt / totalInbound (avoid spam mỗi message)
-    expect(emittedPayload?.patch).not.toHaveProperty('lastInboundAt');
-    expect(emittedPayload?.patch).not.toHaveProperty('totalInbound');
+    expect(emitNickEventMock).toHaveBeenCalledExactlyOnceWith(
+      ioMock,
+      { orgId: 'org-1', accountId: 'za1' },
+      'friend:updated',
+      { friendId: 'f-existing', contactId: 'c1', zaloAccountId: 'za1', patch: { zaloDisplayName: 'Tên Mới' } },
+    );
   });
 
   it('SKIPS emit when chỉ counter increment, không identity change', async () => {
     prismaMock.conversation.findUnique.mockResolvedValue(BASE_CONV);
-    prismaMock.$transaction.mockImplementation(async (cb: any) => {
+    tenantTransaction.mockImplementation(async (cb: any) => {
       const tx = {
         friend: {
           findUnique: vi.fn().mockResolvedValue({
@@ -153,9 +151,9 @@ describe('applyFriendAggregate — emit friend:updated', () => {
             relationshipKind: 'friend',
             firstMessageAt: new Date('2026-05-19T07:00:00Z'),
           }),
-          update: vi.fn().mockResolvedValue({}),
+          update: updateFriend,
         },
-        contact: { update: vi.fn() },
+        contact,
       };
       await cb(tx);
     });
@@ -167,6 +165,9 @@ describe('applyFriendAggregate — emit friend:updated', () => {
     });
 
     // Counter incremented nhưng identity không drift → KHÔNG emit
-    expect(ioToMock.emit).not.toHaveBeenCalled();
+    expect(updateFriend).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ totalInbound: { increment: 1 } }),
+    }));
+    expect(emitNickEventMock).not.toHaveBeenCalled();
   });
 });

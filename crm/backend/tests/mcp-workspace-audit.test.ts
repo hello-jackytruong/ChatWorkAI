@@ -36,6 +36,14 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP audit on isol
       .toMatchObject({ outcome: 'accepted', details: { operationId } });
   });
 
+  it('links native send success and uncertain writes to the write receipt', () => {
+    const operationId = randomUUID();
+    expect(audit.classifyWorkspaceMcpOutcome(200, { zaloMsgId: '123', metadata: { mcpOperationId: operationId } }, true))
+      .toMatchObject({ outcome: 'success', details: { operationId } });
+    expect(audit.classifyWorkspaceMcpOutcome(409, { code: 'MCP_WRITE_OUTCOME_UNKNOWN', operationId }, true))
+      .toMatchObject({ outcome: 'unknown', details: { operationId } });
+  });
+
   it('stores only typed metadata, isolates actors and tenants, and updates only a matching start', async () => {
     const traceId = randomUUID();
     const operationId = randomUUID();

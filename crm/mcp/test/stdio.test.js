@@ -164,7 +164,6 @@ test('MCP stdio tools map scoped REST requests and preserve errors', async (t) =
     ['create_group_poll', { accountId: 'a', groupId: 'g', question: 'When?', options: ['Mon', 'Tue'] }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls'],
     ['list_group_polls', { accountId: 'a', groupId: 'g' }, 'GET', '/api/v1/zalo-accounts/a/groups/g/polls?page=1&limit=20'],
     ['get_group_poll', { accountId: 'a', groupId: 'g', pollId: 51 }, 'GET', '/api/v1/zalo-accounts/a/groups/g/polls/51'],
-    ['get_mcp_approval_status', { operationId: 'ef46da9f-af2c-4949-b24c-a3875a619606' }, 'GET', '/api/v1/mcp/approvals/ef46da9f-af2c-4949-b24c-a3875a619606'],
     ['vote_group_poll', { accountId: 'a', groupId: 'g', pollId: 51, optionIds: [1] }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls/51/vote'],
     ['lock_group_poll', { accountId: 'a', groupId: 'g', pollId: 51 }, 'POST', '/api/v1/zalo-accounts/a/groups/g/polls/51/lock'],
     ['search_stickers', { keyword: 'vui vẻ' }, 'GET', '/api/v1/zalo-sticker-list?keyword=vui+v%E1%BA%BB'],

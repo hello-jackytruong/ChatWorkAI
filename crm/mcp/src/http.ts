@@ -49,7 +49,6 @@ type Options = {
   workspaceAudit?: (event: WorkspaceAudit) => Promise<unknown>;
   allowedHosts?: string[];
   allowedOrigins?: string[];
-  approvalStatus?: boolean;
 };
 
 function toolCall(message: unknown): { id: string | number; name?: string } | undefined {
@@ -230,7 +229,7 @@ export function createMcpHttpHandler(options: Options) {
       scopes, toolScopes, resourceMetadata,
       allowedTools: auth.allowedTools && new Set(auth.allowedTools), oauth: auth.actor !== 'pat',
       uploadDirectory: auth.denied ? undefined : await privateUploadDirectory(options.uploadRoot, auth.userId),
-    }, options.approvalStatus);
+    });
     res.once('close', () => { void server.close().catch(() => {}); });
     const knownTool = (name: string) => grant ? grant.tools.includes(name) : toolScopes.has(name);
     const recordDenied = async (call: { name?: string }, reason: string) => {

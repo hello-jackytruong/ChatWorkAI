@@ -2,7 +2,7 @@ import { requireGrant } from '../rbac/rbac-middleware.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend } from '../chatbot/store.js';
-import { approvalEffectFailure } from '../mcp-auth/workspace-approvals.js';
+import { writeEffectFailure } from '../mcp-auth/workspace-writes.js';
 import { validateGroupMentions, storedMentions } from './group-message-mentions.js';
 /**
  * chat-attachment-routes.ts — Upload chat attachments (image/video) and send via Zalo.
@@ -115,7 +115,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       let rawMentions: unknown;
       const files: ParsedFile[] = [];
       try {
-        const staged = request.mcpApprovalAttachment;
+        const staged = request.mcpWriteAttachment;
         if (staged) {
           caption = staged.caption ?? '';
           rawMentions = staged.mentions;
@@ -160,7 +160,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
       }
       const io = (app as any).io as Server;
 
-      const beforeEffect = request.mcpApprovalBeforeEffect;
+      const beforeEffect = request.mcpWriteBeforeEffect;
       const managed = beforeEffect ? true : await beforeManualSend(user.orgId, id, user.id);
       const destination = { accountId: conversation.zaloAccountId, threadId, threadType };
       // Write each file to tmp + upload to MinIO in parallel
@@ -186,7 +186,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
         }));
         const effect = await beforeEffect?.(destination);
         if (effect) {
-          await beforeManualSend(user.orgId, id, user.id, request.mcpProvenance?.approvalId, effect.assertCurrent);
+          await beforeManualSend(user.orgId, id, user.id, request.mcpWriteId, effect.assertCurrent);
           mirrors[0] = await mirror(files[0], effect.assertCurrent);
         }
 
@@ -329,7 +329,7 @@ export async function chatAttachmentRoutes(app: FastifyInstance) {
 
         return { messages: created };
       } catch (err: any) {
-        if (beforeEffect) return approvalEffectFailure(reply, err);
+        if (beforeEffect) return writeEffectFailure(reply, err);
         if (err instanceof BotError) return reply.status(err.statusCode).send({error:err.message});
         logger.error('[chat-attachment] upload error:', err);
         return reply.status(500).send({ error: err?.message ?? 'attachment send failed' });

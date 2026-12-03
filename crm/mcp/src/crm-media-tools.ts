@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { id, type CrmClient } from './client.ts';
+import { id, optionalIdempotencyKey, type CrmClient } from './client.ts';
 import { bindCrmTools, confirmation, crmArtifact, ids, limit, maxInlineBytes, nameList, paging, text, title } from './crm-tool-support.ts';
 
 const kind = z.enum(['image', 'video', 'audio', 'file']);
@@ -90,9 +90,9 @@ export function registerCrmMediaTools(server: McpServer, crm: CrmClient) {
   action('restore_crm_media', 'Restore a media asset from the trash.', media + '/restore', 'POST', asset);
   action('permanently_delete_crm_media', 'Permanently delete a media asset from trash after explicit confirmation.',
     media + '/permanent', 'DELETE', { ...asset, ...confirm }, write, true);
-  action('empty_crm_media_trash', 'Request CRM approval to permanently delete the next batch of assets in authorized trash.',
+  action('empty_crm_media_trash', 'Permanently delete the next batch of assets in authorized trash with confirm set to true.',
     '/media/trash/empty', 'DELETE', {
-      ...confirm, idempotencyKey: id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.'),
+      ...confirm, idempotencyKey: optionalIdempotencyKey,
     }, write, true);
   action('send_crm_media', 'Send an authorized media asset to a Zalo conversation after explicit confirmation.',
     media + '/send', 'POST', { ...asset, conversationId, caption: text(2000).optional(), addTags: nameList(20).optional(), ...confirm },

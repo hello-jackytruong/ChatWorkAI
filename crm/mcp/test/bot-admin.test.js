@@ -21,7 +21,7 @@ async function fixture(t, scopes) {
   return { run, calls, toolScopes, client };
 }
 
-test('bot administration uses settings scope and requests explicit approval before external effects', async t => {
+test('bot administration uses settings scope and requires confirmation fields for external effects', async t => {
   const { run, calls, toolScopes, client } = await fixture(t, ['crm:admin', 'crm:write']);
   const tools = (await client.listTools()).tools;
   assert.equal(toolScopes.get('update_chatbot_assistant'), 'crm:admin');
@@ -30,9 +30,17 @@ test('bot administration uses settings scope and requests explicit approval befo
   assert.equal(tools.find(tool => tool.name === 'approve_chatbot_reply_draft').annotations.readOnlyHint, false);
   assert.equal((await run('approve_chatbot_reply_draft', { draftId: 'd', expectedRevision: 2, expectedEpoch: 1 })).isError, true);
   assert.equal((await run('configure_chatbot_mcp_connection', { connection: { name: 'name', url: 'https://tools.example.test', readOnlyTools: ['lookup'], token: 'secret' } })).isError, true);
+  assert.equal((await run('publish_chatbot_assistant', { assistantId: 'assistant', expectedRevision: 2 })).isError, true);
+  assert.equal((await run('enable_chatbot_bot', { botId: 'bot', expectedRevision: 3 })).isError, true);
   assert.equal(calls.length, 0);
   await run('approve_chatbot_reply_draft', { draftId: 'd', expectedRevision: 2, expectedEpoch: 1, confirmSend: true });
-  assert.deepEqual(calls[0], ['/chatbot/drafts/d/approve', { method: 'POST', body: { expectedRevision: 2, expectedEpoch: 1, confirmSend: true } }]);
+  await run('publish_chatbot_assistant', { assistantId: 'assistant', expectedRevision: 2, confirmPublish: true });
+  await run('enable_chatbot_bot', { botId: 'bot', expectedRevision: 3, confirmRisk: true });
+  assert.deepEqual(calls, [
+    ['/chatbot/drafts/d/approve', { method: 'POST', body: { expectedRevision: 2, expectedEpoch: 1, confirmSend: true } }],
+    ['/chatbot/assistants/assistant/publish', { method: 'POST', body: { expectedRevision: 2, confirmPublish: true } }],
+    ['/chatbot/bots/bot/enable', { method: 'POST', body: { expectedRevision: 3, confirmRisk: true } }],
+  ]);
 });
 
 test('bot policy and versioned dry runs forward typed settings without inventing values', async t => {

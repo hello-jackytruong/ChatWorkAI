@@ -1,6 +1,5 @@
 import axios from 'axios';
 import { router } from '@/router/index';
-import { mcpApprovalLoginLocation, mcpSettingsPath } from '@/router/mcp-approval-link';
 import { useToast } from '@/composables/use-toast';
 import { closeAppSocket } from '@/api/socket';
 
@@ -83,9 +82,7 @@ export function clearAuthAndRedirect() {
   const livePath = (typeof window !== 'undefined' && window.location?.pathname) || current.path;
   if (current.meta?.public || PUBLIC_PREFIXES.some((p) => livePath.startsWith(p))) return;
   if (current.path !== '/login' && current.path !== '/setup') {
-    const target = livePath === mcpSettingsPath && typeof window !== 'undefined'
-      ? router.resolve(livePath + window.location.search) : current;
-    router.replace(mcpApprovalLoginLocation(target));
+    router.replace('/login');
   }
 }
 
@@ -209,9 +206,6 @@ api.interceptors.response.use(
     if (status === 401) {
       clearAuthAndRedirect();
     } else if (status === 403) {
-      if (error.response?.data?.code === 'MCP_APPROVAL_REQUIRES_WEB' && url.startsWith('/settings/mcp/approvals/')) {
-        return Promise.reject(error);
-      }
       if (error.response?.data?.code === 'RBAC_FORBIDDEN' && !url.endsWith('/profile')) {
         window.dispatchEvent(new Event('crm:permissions-changed'));
       }

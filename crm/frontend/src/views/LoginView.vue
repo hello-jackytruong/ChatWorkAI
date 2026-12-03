@@ -66,7 +66,6 @@ import { ref, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { fetchPublicBranding } from '@/api/public-branding';
-import { mcpApprovalLocation, readMcpApprovalId } from '@/router/mcp-approval-link';
 import LoginBrandBanner from '@/components/branding/LoginBrandBanner.vue';
 
 // SĐT mẫu cố định trong gợi ý ô đăng nhập (kèm sau email theo tên miền tổ chức).
@@ -125,9 +124,7 @@ async function handleLogin() {
   error.value = '';
   try {
     await authStore.login(identifier.value, password.value);
-    const approvalId = readMcpApprovalId(route.query.mcpApprovalId);
-    if (approvalId) await router.replace(mcpApprovalLocation(approvalId));
-    else await router.push('/');
+    await router.push('/');
   } catch (err: any) {
     // 2026-06-09 (anh báo lỗi "Unauthorized"): server trả {error:'Unauthorized', message:'...'}
     // cho lỗi 401 — field `error` là tên HTTP status (xấu), `message` mới là câu tiếng Việt.

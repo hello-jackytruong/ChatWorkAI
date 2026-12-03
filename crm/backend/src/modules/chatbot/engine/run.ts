@@ -473,10 +473,10 @@ export async function runAssistant(i: RunInput) {
           if (local && workspace) {
             const action = await workspace.call(call.name, call.args, call.id);
             result = action.output;
-            detail = { workspaceMcp: true, traceId: action.traceId, ...(action.approvalId && { approvalId: action.approvalId }) };
-            if (action.approvalId) {
-              await record('tool', call.name, 'accepted', { ...detail, server: 'workspace', invocationId: call.id, durationMs: Date.now() - at });
-              return await done('reply', 'mcp_approval_required', 'Em đã chuẩn bị thao tác. Anh/chị xem lại và xác nhận trong ZaloCRM.');
+            detail = { workspaceMcp: true, traceId: action.traceId, ...(action.operationId && { operationId: action.operationId }) };
+            if (call.name === 'send_message') {
+              await record('tool', call.name, 'ok', { ...detail, server: 'workspace', invocationId: call.id, durationMs: Date.now() - at });
+              return await done('reply', 'mcp_message_sent', 'Em đã gửi tin nhắn qua Zalo.');
             }
           } else if (remote) {
             const event = {

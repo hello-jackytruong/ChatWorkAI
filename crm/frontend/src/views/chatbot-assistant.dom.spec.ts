@@ -67,11 +67,10 @@ it('pins skill revisions, restores an assistant draft and preserves edits on con
   expect((w.get('[name=prompt]').element as HTMLTextAreaElement).value).toBe('Đã chỉnh nội dung');
 });
 
-it('links a persisted private chat approval to the authenticated settings preview', async () => {
+it('renders legacy private chat messages without approval links', async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/assistants/sessions/:id?', component: Sessions },
     { path: '/assistants/history', component: { template: '<p>History</p>' } },
-    { path: '/settings/dev/mcp', component: { template: '<p>MCP</p>' } },
   ] });
   get.mockImplementation(async (url: string) => ({ data: { items: url.endsWith('/available-assistants')
     ? [{ id: 'a', name: 'Trợ lý', publishedRevisionId: 'rev' }]
@@ -82,8 +81,9 @@ it('links a persisted private chat approval to the authenticated settings previe
   await router.push('/assistants/sessions/s?assistantId=a');
   const wrapper = mount({ template: '<RouterView />' }, { global: { plugins: [router] } });
   await flushPromises();
-  const link = wrapper.findAll('a').find(anchor => anchor.text() === 'Xem yêu cầu phê duyệt MCP');
-  expect(link?.attributes('href')).toBe('/settings/dev/mcp?tab=approvals&approvalId=approval-1');
+  expect(wrapper.get('a[href^="/assistants/history"]').text()).toBe('Xem chi tiết lượt AI');
+  expect(wrapper.text()).toContain('https://untrusted.example/approval');
+  expect(wrapper.find('a[href^="/settings/dev/mcp"]').exists()).toBe(false);
   expect(wrapper.find('a[href^="https://untrusted.example"]').exists()).toBe(false);
   wrapper.unmount();
 });

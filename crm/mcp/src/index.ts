@@ -11,4 +11,4 @@ const crm = createClient(base, async ({ method, url, traceId }) => {
   if (typeof credential !== 'string' || !credential) throw new Error('MCP authorization was denied.');
   return { Authorization: 'McpStdio ' + credential };
 });
-await createMcpServer(crm, undefined, true).connect(new StdioServerTransport());
+await createMcpServer(crm).connect(new StdioServerTransport());

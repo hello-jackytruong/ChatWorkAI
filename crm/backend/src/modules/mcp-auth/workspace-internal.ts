@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
-import { isMcpInternalEnabled } from '../../config/features.js';
+import { isChatbotMcpWritesEnabled, isMcpInternalEnabled } from '../../config/features.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
 import type { ModelTool } from '../ai/providers/openai-compat.js';
 import { loadCurrentPrincipal, type PrincipalClaim } from '../auth/current-principal.js';
@@ -41,8 +41,8 @@ export async function openWorkspaceMcp(
   if (await authorizeMcpDispatch(principal, false)) return null;
   const tools = await Promise.all(internalMcpTools.filter(name => selected.includes(name)).map(async name => {
     const rule: InternalRule = catalog[name];
-    if (name === 'send_message' && !app.workspaceMcpApprovalGuard) return null;
-    if (rule.write && !allowWrites) return null;
+    if (name === 'send_message' && !app.workspaceMcpWriteGuard) return null;
+    if (rule.write && (!allowWrites || !isChatbotMcpWritesEnabled())) return null;
     return await hasToolGrants(rule, actor) ? name : null;
   }));
   const allowed = tools.filter(name => name !== null);
@@ -88,7 +88,7 @@ export async function openWorkspaceMcp(
     tools: registry.tools.map(({ name, description, inputSchema }) => {
       if (name !== 'send_message') return { name, schema: { type: 'function' as const, function: { name, description: description ?? '', parameters: inputSchema } } };
       return { name, schema: { type: 'function' as const, function: { name,
-        description: 'Prepare a Zalo message for the employee to review and confirm in CRM.',
+        description: 'Send a Zalo message now to the selected CRM conversation.',
         parameters: { type: 'object', properties: { conversationId: { type: 'string' }, content: { type: 'string' } },
           required: ['conversationId', 'content'], additionalProperties: false },
       } } };
@@ -106,8 +106,8 @@ export async function openWorkspaceMcp(
       }
       await writeWorkspaceMcpAudit({ ...event, outcome: 'running' });
       const started = Date.now();
-      let outcome: 'success' | 'accepted' | 'failed' | 'unknown' = 'unknown';
-      let approvalId: string | undefined;
+      let outcome: 'success' | 'failed' | 'unknown' = 'unknown';
+      let operationId: string | undefined;
       try {
         const input = name === 'send_message' ? {
           conversationId: args.conversationId,
@@ -120,14 +120,16 @@ export async function openWorkspaceMcp(
           outcome = 'failed';
           throw new Error('tool_failed');
         }
-        if (name === 'send_message' && typeof output.approvalId === 'string' && mcpTraceId.test(output.approvalId)) {
-          approvalId = output.approvalId;
+        if (name === 'send_message') {
+          const metadata = output.metadata as Record<string, unknown> | undefined;
+          const id = output.operationId ?? metadata?.mcpOperationId;
+          if (typeof id === 'string' && mcpTraceId.test(id)) operationId = id;
         }
-        outcome = approvalId ? 'accepted' : 'success';
-        return { output, approvalId, traceId };
+        outcome = 'success';
+        return { output, operationId, traceId };
       } finally {
         await writeWorkspaceMcpAudit({ ...event, phase: 'finish', outcome, durationMs: Date.now() - started,
-          details: { ...event.details, operationId: approvalId } }).catch(() => { /* Keep the start for reconciliation. */ });
+          details: { ...event.details, operationId } }).catch(() => { /* Keep the start for reconciliation. */ });
       }
     },
     close: registry.close,

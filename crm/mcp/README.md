@@ -98,11 +98,15 @@ Client stdio hiện tại tự xin credential dùng một lần cho mỗi REST o
 
 ### Token MCP cho Codex và workflow
 
-Trong **Cài đặt → MCP → Token**, chọn danh tính, phạm vi workspace hoặc nick, rồi tìm và chọn từng công cụ. Ví dụ, chọn **Tìm hội thoại và đọc tin nhắn** và đúng nick cho tích hợp chỉ cần đọc Inbox. **Xem trước quyền** hiển thị công cụ, scope và nick trước khi cấp. Máy chủ kiểm lại lựa chọn tại thời điểm cấp, cố định từng cặp công cụ và API, rồi kiểm quyền hiện hành và tài nguyên mỗi lần gọi. Token cũ giữ danh sách ban đầu. Để cấp token workflow, dùng tài khoản CRM chuyên dụng có quyền cần thiết trong cùng workspace.
+Trong **Cài đặt → MCP → Token**, chọn danh tính và xem trước quyền trước khi cấp. Theo mặc định, một token có thể kết hợp công cụ Workspace và công cụ từ các nick được chọn. Đặt `MCP_PAT_COMBINED_ENABLED=false` để tắt chế độ kết hợp. Chọn **Toàn bộ quyền khả dụng**, **Chọn theo mẫu** hoặc **Tùy chỉnh** theo nhóm và từng công cụ. Mẫu tích hợp gồm **CSKH chỉ đọc**, **CSKH trả lời**, **Báo cáo CRM** và **Vận hành nick Zalo**. Người có quyền quản lý MCP của workspace có thể lưu, sao chép, chỉnh sửa và lưu trữ mẫu dùng chung.
+
+Màn xem trước hiển thị quyền còn thiếu và danh sách nick theo mức đọc, gửi và quản trị. Công cụ Workspace dùng phạm vi dữ liệu CRM của danh tính được cấp. Chọn nick chỉ giới hạn công cụ theo nick. `Tất cả nick đủ điều kiện` lấy danh sách nick tại thời điểm cấp. Máy chủ kiểm lại quyền trước khi cấp và lưu cụ thể công cụ, đường dẫn API và trần quyền nick. Việc thêm công cụ vào danh mục hoặc sửa mẫu chỉ có hiệu lực đối với lần cấp mới. Khi tắt chế độ kết hợp, form cấp token tách riêng Workspace và nick. Để cấp token workflow, dùng tài khoản CRM chuyên dụng có quyền cần thiết trong cùng workspace.
+
+Dùng **Tạo token thay thế** trong danh sách để cấp secret mới theo quyền cũ hoặc cập nhật theo mẫu/danh mục. Xem phần quyền thay đổi, chuyển cấu hình client, thử một công cụ đọc rồi thu hồi token cũ. Dùng **Xoay token** khi chỉ cần đổi secret và thời hạn trên cùng token.
 
 - Các nhóm bổ sung gồm tìm khách và lịch hẹn, Inbox và lịch sử tin nhắn, quản lý hội thoại CRM, nhãn CRM/Zalo, sticker, sức khỏe nick và giới hạn SDK của tổ chức. Chọn đúng nick cho các truy vấn danh sách, đếm, lọc và xem tin. Tool sửa nội dung tin nhắn chỉ chỉnh bản text gửi đi trong CRM.
 - Danh mục còn bao gồm Trợ lý, AI nội bộ, chatbot, kiến thức, truy vết, quản trị tổ chức, Inbox, phương tiện, nick và nhóm Zalo, cùng tệp khách hàng Marketing. Tìm theo tên tool để xem quyền cần có và màn hình CRM tương ứng cho thao tác chỉ dùng trên web.
-- Danh mục bao phủ 432 tên MCP. Trong cấu hình mặc định, 263 công cụ có thể cấp theo quyền và phạm vi, 168 công cụ dẫn đến màn CRM, và `get_mcp_approval_status` xuất hiện tự động khi token có công cụ cần duyệt.
+- Danh mục bao phủ 431 tên MCP. Trong cấu hình mặc định, 263 công cụ có thể cấp theo quyền và phạm vi, còn 168 công cụ dẫn đến màn CRM.
 - Với các nhóm mới, quyền cấp hộ thuộc quản trị tổ chức có quyền quản lý tương ứng. Người cấp và người được cấp cần có đủ quyền nghiệp vụ và cùng được truy cập nick đã chọn. Khi quyền của người cấp thay đổi, token cấp hộ được kiểm lại.
 - Công cụ gắn với phiên trợ lý, tùy chọn, thư mục hoặc dữ liệu cá nhân hiển thị **Chỉ tự cấp token**. Người sở hữu tự cấp và xoay vòng các token này.
 - Gửi thẻ liên hệ và xóa một báo cáo đã lưu đi qua bước xác nhận trên web CRM. Tương tác Zalo như ghim, chuyển tiếp, thu hồi và reaction có liên kết đến màn nghiệp vụ.
@@ -119,21 +123,23 @@ Nạp secret vào biến `ZALOCRM_MCP_TOKEN` trong môi trường chạy Codex, 
 codex mcp add zalocrm --url https://crm.example.com/mcp --bearer-token-env-var ZALOCRM_MCP_TOKEN
 ```
 
-### Công cụ CRM trong Trợ lý và xác nhận thao tác
+Để thử local, dùng URL `http://127.0.0.1:3080/mcp` với backend dev và PAT từ biến môi trường `ZALOCRM_MCP_TOKEN`. Mẫu **CSKH chỉ đọc** với một nick thử cho phép dùng cùng kết nối để gọi `search_contacts` và `list_conversations`.
 
-Chọn công cụ CRM trong cấu hình đã xuất bản của Trợ lý. Chat riêng dùng danh tính phiên CRM của người đang thao tác. Các công cụ đọc kiểm tra cả quyền nghiệp vụ và phạm vi dữ liệu. Với Trợ lý có quyền ghi, thao tác gửi tin chỉ tạo yêu cầu để nhân viên mở bản xem trước và xác nhận trong CRM.
+### Thực thi thao tác ghi
 
-MCP trả `approval_required`, `operationId` và liên kết CRM cho thao tác thuộc danh mục xác nhận. Phiên web cần cookie xác nhận cấp khi đăng nhập hoặc gia hạn phiên, quyền `mcp_approval.access` và quyền hiện hành trên đối tượng. Yêu cầu từ workflow có thể do người đủ quyền cùng workspace duyệt. Bản xem trước giữ tối đa 10 phút và được xóa khi hết hạn hoặc xử lý xong. Kiểm tra trạng thái bằng `get_mcp_approval_status` dưới đúng kết nối ban đầu. Khi kết quả **Chưa xác định**, tra mã thao tác và đối chiếu lịch sử hội thoại trước khi tạo yêu cầu mới.
+Một lệnh MCP hợp lệ thực thi trực tiếp và trả kết quả CRM. Hệ thống kiểm quyền workspace, token hoặc kết nối, nick và bản ghi tại thời điểm thực thi. Chat riêng của Trợ lý dùng danh tính CRM của người đang thao tác. Quyền ghi trong bản trợ lý đã xuất bản và các cấu hình `CHATBOT_LIVE_SEND_ENABLED`, `CHATBOT_MCP_WRITES` chi phối việc gửi từ Trợ lý.
 
-Luồng xác nhận tệp nhận một tệp JPEG, PNG, WebP hoặc PDF tối đa 512 KiB mỗi lượt. Với thao tác cũ phụ thuộc danh sách đích hoặc nội dung có thể đổi như chuyển tiếp và gửi block, CRM yêu cầu thực hiện từ màn nghiệp vụ tương ứng. Để lặp lại một ý định có chủ đích, dùng `echoId` hoặc `idempotencyKey` mới theo tool. Dùng lại cùng mã để kiểm lần yêu cầu cũ.
+Dùng một `echoId` cho mỗi tin nhắn và giữ nguyên mã khi thử lại. Với công cụ nhận `idempotencyKey`, dùng lại mã và tham số để đối chiếu lần gọi trước. Lệnh đã hoàn tất trả `duplicate: true` cùng `operationId`. Khi nhận `MCP_WRITE_OUTCOME_UNKNOWN`, tra mã thao tác trong nhật ký và đối chiếu hội thoại hoặc dữ liệu đích trước khi gửi với mã mới.
+
+Gửi tệp hỗ trợ một tệp JPEG, PNG, WebP hoặc PDF tối đa 512 KiB mỗi lượt. Các thao tác như chuyển tiếp và gửi block thực hiện từ màn nghiệp vụ CRM tương ứng.
 
 ### Vận hành và kiểm thử
 
 - Thu hồi token qua endpoint trong `revocation_endpoint` của issuer. Với kết nối người dùng, thu hồi refresh token để vô hiệu grant. Khi cần khóa toàn bộ kết nối của một người, khóa tài khoản hoặc dùng luồng CRM đặt lại mật khẩu. Để khóa workflow, gỡ client khỏi cấu hình trên mọi replica và khởi động lại hoặc khóa tài khoản CRM chuyên dụng. Client secret của workflow có vòng đời riêng với mật khẩu CRM, nên thu hồi hoặc đổi secret tại đăng ký workflow khi cần.
 - Log MCP ghi tool, kết quả, actor, client và tổ chức. Khi thử ghi, chọn nick, hội thoại và dữ liệu thử riêng. Kiểm tra một ca đọc, một ca ghi đủ quyền và một ca bị từ chối trước khi thêm người dùng khác.
 - Chỉ bật `send_attachments` qua HTTP khi gateway có `MCP_UPLOAD_ROOT` và một thư mục thật `<MCP_UPLOAD_ROOT>/<crm-user-id>` cho danh tính gọi tool. Cấp quyền đọc thư mục cho tiến trình gateway, rồi truyền tên tệp tương đối qua tool.
-- `MCP_PAT_ISSUE_ENABLED=false` dừng cấp và xoay vòng. `MCP_PAT_ENABLED=false` dừng nhận token. `MCP_INTERNAL_ENABLED=false` dừng adapter của chat riêng. `MCP_APPROVALS_ENABLED=false` dừng thực thi các thao tác cần duyệt. Muốn dừng toàn bộ HTTP MCP, tắt cả OAuth và PAT. Để dừng stdio, đặt `MCP_STDIO_ENABLED=false`. Khởi động lại backend và kiểm tra CRM `/health`.
-- Các nhóm PAT mở rộng bật mặc định. Đặt `false` cho `MCP_PAT_INBOX_ENABLED`, `MCP_PAT_ASSISTANT_ENABLED`, `MCP_PAT_ORGANIZATION_ENABLED` hoặc `MCP_PAT_ZALO_ENABLED` để dừng cấp và thực thi nhóm tương ứng, kể cả yêu cầu duyệt đang chờ. Khi cập nhật nhiều replica, tạm tắt nhóm mở rộng và dừng cấp/xoay vòng trước khi chạy migration, rồi mở lại sau khi gateway, REST và worker đều dùng bản mới. Giữ migration cộng thêm khi quay image. Replica cũ từ chối token mới có snapshot theo từng cặp tool và API. Token được phát trước thay đổi này vẫn dùng quyền ban đầu.
+- `MCP_PAT_ISSUE_ENABLED=false` dừng cấp và xoay vòng. `MCP_PAT_ENABLED=false` dừng nhận token. `MCP_INTERNAL_ENABLED=false` dừng adapter của chat riêng. Muốn dừng toàn bộ HTTP MCP, tắt cả OAuth và PAT. Để dừng stdio, đặt `MCP_STDIO_ENABLED=false`. Khởi động lại backend và kiểm tra CRM `/health`.
+- Các nhóm PAT mở rộng bật mặc định. Đặt `false` cho `MCP_PAT_INBOX_ENABLED`, `MCP_PAT_ASSISTANT_ENABLED`, `MCP_PAT_ORGANIZATION_ENABLED` hoặc `MCP_PAT_ZALO_ENABLED` để dừng cấp và thực thi nhóm tương ứng. Khi cập nhật nhiều replica, tạm tắt nhóm mở rộng và dừng cấp/xoay vòng trước khi chạy migration, rồi mở lại sau khi gateway, REST và worker đều dùng bản mới. Giữ migration cộng thêm khi quay image. Replica cũ từ chối token mới có snapshot theo từng cặp tool và API. Token được phát trước thay đổi này vẫn dùng quyền ban đầu. Migration đóng các yêu cầu duyệt cũ chưa thực hiện và giữ mã của các thao tác đã thực hiện để chống lặp.
 - Kiểm tra discovery tại `/.well-known/oauth-protected-resource/mcp`. `/.well-known/oauth-authorization-server` có mặt khi OAuth bật. Chế độ chỉ dùng PAT vẫn cần Redis để xác thực yêu cầu nội bộ dùng một lần. POST `/mcp` thiếu token phải trả 401 kèm `WWW-Authenticate`.
 - Kiểm thử tích hợp local cần cài npm dependencies của cả backend lẫn MCP và có `redis-server` trong PATH. Chạy `MCP_OAUTH_E2E=1 npm --prefix backend test -- tests/mcp-auth.test.ts tests/mcp-oauth-provider.test.ts`. Test dùng Redis riêng, tài khoản mô phỏng và REST fixture. ChatGPT, Codex, Claude Code và Cursor cần nghiệm thu trên HTTPS staging bằng client thật.
 

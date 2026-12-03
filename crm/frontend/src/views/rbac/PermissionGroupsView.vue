@@ -360,7 +360,6 @@ const RESOURCE_LABELS: Record<string, { icon: string; label: string }> = {
   mcp_workspace: { icon: '🔌', label: 'Kết nối và chính sách MCP' },
   mcp_audit: { icon: '📜', label: 'Nhật ký MCP' },
   mcp_token: { icon: '🔑', label: 'Cấp và xoay token MCP' },
-  mcp_approval: { icon: '✅', label: 'Phê duyệt thao tác MCP' },
   friend: { icon: '🫂', label: 'Friends Zalo' },
   customer_list: { icon: '📋', label: 'Tệp khách hàng' },
   broadcast: { icon: '📢', label: 'Chiến dịch' },

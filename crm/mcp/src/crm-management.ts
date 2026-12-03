@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { id, type CrmClient } from './client.ts';
+import { id, optionalIdempotencyKey, type CrmClient } from './client.ts';
 import { registerCrmSettingsTools } from './crm-settings-tools.ts';
 import { registerCrmMediaTools } from './crm-media-tools.ts';
 
@@ -215,10 +215,10 @@ export function registerCrmManagementTools(server: McpServer, crm: CrmClient) {
     { ...conversation, messageId: id, onlyMe: z.boolean(), ...confirm }, 'crm:write', true, ({ onlyMe }) => ({ onlyMe }));
   action('send_crm_conversation_block', 'Send a configured message block to a Zalo conversation. Requires explicit confirmation.',
     conversations + '/send-block', 'POST', { ...conversation, blockId: id, ...confirm }, 'crm:write', true, ({ blockId }) => ({ blockId }));
-  action('send_crm_handoff_notice', 'Request CRM approval for a Zalo notice to a CRM teammate whose nick is already a friend of the sending nick.',
+  action('send_crm_handoff_notice', 'Send a Zalo notice to a CRM teammate whose nick is already a friend of the sending nick. Set confirm to true.',
     '/chat/send-handoff', 'POST', {
       senderZaloAccountId: id, targetUserId: id, content: text(2000), ...confirm,
-      idempotencyKey: id.optional().describe('Use a unique key for a new approval request and reuse it to check a retry.'),
+      idempotencyKey: optionalIdempotencyKey,
     }, 'crm:write', true, ({ confirm, idempotencyKey, ...body }) => body);
 
   read('list_crm_inbox_account_folders', 'List your personal Inbox account folders.', '/account-folders',

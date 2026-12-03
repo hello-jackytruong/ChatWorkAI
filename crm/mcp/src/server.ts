@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { id, mcpScopes, page, segment, setToolAuthorization, tool } from './client.ts';
+import { id, page, segment, setToolAuthorization, tool } from './client.ts';
 import type { CrmClient, ToolAuthorization } from './client.ts';
 import { registerChatTools } from './chat.ts';
 import { registerGroupTools } from './groups.ts';
@@ -16,16 +16,12 @@ import { registerZaloOperationsTools } from './zalo-operations.ts';
 import { registerCustomerListTools } from './customer-lists.ts';
 import { listDetail, listSummary } from './list-summary.ts';
 
-export function createMcpServer(crm: CrmClient, authorization?: ToolAuthorization, approvalStatus = false) {
+export function createMcpServer(crm: CrmClient, authorization?: ToolAuthorization) {
   const server = new McpServer({ name: 'zalocrm', version: '0.1.0' });
   if (authorization) setToolAuthorization(server, authorization);
   const search = z.string().max(300).optional();
   const status = z.string().max(100).optional();
   const date = z.union([z.iso.date(), z.iso.datetime({ offset: true })]).optional();
-  if (approvalStatus) tool(server, 'get_mcp_approval_status', 'Check the status of a previously requested CRM approval without attempting the action again.', {
-    operationId: z.uuid(),
-  }, ({ operationId }) => crm('/mcp/approvals/' + segment(operationId)), true, false,
-  mcpScopes.find(scope => authorization?.scopes.has(scope)) ?? 'crm:read');
 
   tool(server, 'search_contacts', 'Find CRM contacts. Use detail: summary for matches, IDs and statuses; use full for other fields.', {
     ...page, search, status, detail: listDetail,

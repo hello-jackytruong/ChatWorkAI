@@ -22,7 +22,7 @@ import { createOAuthProvider, scopes, type CimdClient, type PilotClient } from '
 import { authenticateMcpPat, isMcpPatBearer } from './workspace-tokens.js';
 import { patAllowsOperation } from './token-catalog.js';
 import { mountMcpWorkspaceTokens } from './workspace-token-routes.js';
-import { mountWorkspaceApprovalRuntime } from './approval-runtime.js';
+import { mountWorkspaceWriteRuntime } from './write-runtime.js';
 
 function required(name: string) {
   const value = process.env[name];
@@ -132,9 +132,7 @@ export function createRestExchange(exchange: (token: string) => Promise<OAuthExc
     const chatbot = !pat && auth.chatbot;
     const connectionId = auth.connectionId;
     const generation = auth.generation;
-    const approvalStatus = pat && auth.tools.includes('get_mcp_approval_status');
-    const effectiveScopes = approvalStatus ? [...new Set([...scopes, 'crm:read'])] : scopes;
-    const result = { scopes: effectiveScopes, actor, clientId, userId: identity.id, orgId: identity.orgId,
+    const result = { scopes, actor, clientId, userId: identity.id, orgId: identity.orgId,
       connectionId, ...(chatbot && { chatbot: true }), ...(pat && { allowedTools: auth.tools }) };
     if (pat && 'denied' in auth && typeof auth.denied === 'string') return operation ? null : { ...result, denied: auth.denied };
     const denial = await mcpWorkspaceDenial(identity.orgId, identity.id);
@@ -144,13 +142,9 @@ export function createRestExchange(exchange: (token: string) => Promise<OAuthExc
     }
     if (!operation || !rule) return result;
     const canonical = rule.method + ' ' + rule.path;
-    const statusOperation = canonical === 'GET /api/v1/mcp/approvals/:id';
-    if ((statusOperation ? !effectiveScopes.length : !scopes.includes(rule.scope)) ||
-        (chatbot && !rule.chatbot) || (pat && (statusOperation
-          ? !approvalStatus || operation.tool !== 'get_mcp_approval_status'
-          : !patAllowsOperation({
-            ...auth, zaloAccountIds: auth.nickAccountsByTool.get(operation.tool ?? '') ?? [],
-          }, canonical, operation.tool, operation.url)))) return null;
+    if (!scopes.includes(rule.scope) || (chatbot && !rule.chatbot) || (pat && !patAllowsOperation({
+      ...auth, zaloAccountIds: auth.nickAccountsByTool.get(operation.tool ?? '') ?? [],
+    }, canonical, operation.tool, operation.url))) return null;
     if (preflight) return { ...result, operation: canonical };
     return { ...result, operation: canonical,
       crmToken: issueCredential(restSecrets.key, identity, operation, actor, clientId, {
@@ -260,7 +254,7 @@ export async function registerMcpAuth(app: FastifyInstance, oauthEnabled = isMcp
           if (isMcpPatBearer(token)) return isMcpPatEnabled() ? authenticateMcpPat(token) : null;
           return await candidate?.exchange(token) ?? null;
         }),
-        chatbotGrant: resolveRunGrant, approvalStatus: true,
+        chatbotGrant: resolveRunGrant,
         audit: (event: object) => logger.info('mcp_tool_call', event),
         workspaceAudit: writeWorkspaceMcpAudit,
       });
@@ -324,7 +318,7 @@ export async function registerMcpWorkspaceRuntime(app: FastifyInstance) {
       return !!await privateUploadDirectory(process.env.MCP_UPLOAD_ROOT, userId);
     },
   });
-  mountWorkspaceApprovalRuntime(app);
+  mountWorkspaceWriteRuntime(app);
   if (isMcpOAuthEnabled() || isMcpPatEnabled()) return registerMcpAuth(app);
   const connections = createWorkspaceConnections({
     findIdentity: findWorkspaceIdentity,

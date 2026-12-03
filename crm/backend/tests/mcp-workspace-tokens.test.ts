@@ -76,6 +76,235 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('workspace MCP access token 
     return response.json();
   }
 
+  it('issues mixed rights using per-tool nick ceilings and freezes authority across ACL changes and rotation', async () => {
+    vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+    const actor = { orgId, id: owner };
+    const nickGrants = { read: [firstNick, secondNick].sort(), chat: [secondNick], admin: [] };
+    const grants = { ...workspaceGrants, contact: { access: true }, conversation: { access: true, edit: true } };
+    const conversations = [randomUUID(), randomUUID()];
+    const payload = {
+      label: 'Mixed workflow', principalType: 'service', userId: member,
+      selection: { mode: 'custom', groupIds: [], includeTools: ['search_contacts', 'list_conversations', 'send_message', report.tool], excludeTools: [] },
+      nickSelection: { mode: 'selected', accountIds: [firstNick, secondNick] },
+    } as const;
+    await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(grants)]);
+    await database.pool.query(`INSERT INTO zalo_account_access(id,zalo_account_id,user_id,permission)
+      VALUES ($1,$3,$5,'read'),($2,$4,$5,'chat')`, [randomUUID(), randomUUID(), firstNick, secondNick, member]);
+    await database.pool.query(`INSERT INTO conversations(id,org_id,zalo_account_id,external_thread_id)
+      VALUES ($1,$3,$4,$1),($2,$3,$5,$2)`, [...conversations, orgId, firstNick, secondNick]);
+    try {
+      const preview = await service.previewCombinedMcpToken(actor, payload, () => true);
+      expect(preview).toMatchObject({ scopeMode: 'mixed', nickGrants,
+        requiresPartialConfirmation: true,
+        excluded: [expect.objectContaining({ tool: 'send_message', accountId: firstNick })] });
+      expect(preview.tools).toContainEqual(expect.objectContaining({ name: 'send_message', nickPermission: 'chat',
+        operations: [{ method: 'POST', path: '/api/v1/conversations/:id/messages' }] }));
+      const mint = { ...payload, selectionVersion: preview.selectionVersion };
+      await expect(service.issueCombinedMcpToken(actor, mint, () => true)).rejects.toMatchObject({ statusCode: 400 });
+      const { token, secret } = await service.issueCombinedMcpToken(actor, { ...mint, acceptPartial: true }, () => true);
+      const stored = (await database.pool.query(`SELECT tools, scopes, operations, operation_grants, combined_snapshot
+        FROM mcp_access_tokens WHERE id=$1`, [token.id])).rows[0];
+      expect(stored).toMatchObject({ tools: [], scopes: [], operations: [], operation_grants: [],
+        combined_snapshot: { version: 2, nickGrants } });
+      const previousSnapshot = { ...stored.combined_snapshot, version: 1, tools: preview.tools.map(tool => ({ ...tool,
+        operations: tool.operations.map(operation => ({ ...operation, requiresApproval: tool.name === 'send_message' })),
+      })) };
+      await database.pool.query('UPDATE mcp_access_tokens SET combined_snapshot=$2 WHERE id=$1', [token.id, JSON.stringify(previousSnapshot)]);
+      expect(await service.authenticateMcpPat(secret)).toMatchObject({ tools: preview.tools.map(tool => tool.name) });
+      const dispatch = { orgId, actorId: member, connectionId: token.id, generation: 0 };
+      const search = { ...dispatch, tool: 'search_contacts', operation: 'GET /api/v1/contacts', url: '/api/v1/contacts' };
+      const inbox = { ...dispatch, tool: 'list_conversations', operation: 'GET /api/v1/conversations', url: '/api/v1/conversations' };
+      const send = (index: number) => ({ ...dispatch, tool: 'send_message', operation: 'POST /api/v1/conversations/:id/messages',
+        url: '/api/v1/conversations/' + conversations[index] + '/messages' });
+      const workspaceScope = vi.fn();
+      const inboxScope = vi.fn();
+      expect(await service.validateMcpPatDispatch(search, undefined, workspaceScope)).toBe(true);
+      expect(workspaceScope).not.toHaveBeenCalled();
+      expect(await service.validateMcpPatDispatch(inbox, undefined, inboxScope)).toBe(true);
+      expect(inboxScope).toHaveBeenCalledWith(nickGrants.read);
+      expect(await service.validateMcpPatDispatch(send(0))).toBe(false);
+      expect(await service.validateMcpPatDispatch(send(1))).toBe(true);
+      const { patToolDefinition } = await import('../src/modules/mcp-auth/token-catalog.js');
+      const searchDefinition = patToolDefinition('search_contacts')!;
+      const originalOperations = searchDefinition.operations;
+      const addedOperation = 'GET /api/v1/contacts/:id';
+      try {
+        searchDefinition.operations = [...originalOperations, addedOperation];
+        const refreshed = await service.previewCombinedMcpToken(actor, payload, () => true);
+        expect(refreshed.tools.find(tool => tool.name === 'search_contacts')?.operations).toContainEqual({
+          method: 'GET', path: '/api/v1/contacts/:id',
+        });
+        expect(await service.validateMcpPatDispatch({ ...search, operation: addedOperation, url: '/api/v1/contacts/fixture' })).toBe(false);
+        searchDefinition.nick = { permission: 'read' };
+        expect(await service.validateMcpPatDispatch(search)).toBe(false);
+        expect(await service.validateMcpPatDispatch(inbox)).toBe(true);
+      } finally {
+        searchDefinition.operations = originalOperations;
+        delete searchDefinition.nick;
+      }
+      await database.pool.query(`UPDATE zalo_account_access SET permission='chat' WHERE zalo_account_id=$1 AND user_id=$2`, [firstNick, member]);
+      expect(await service.validateMcpPatDispatch(send(0))).toBe(false);
+      const rotated = await service.rotateMcpToken(actor, 'workspace', token.id, { expectedGeneration: 0 }, () => true);
+      expect(await service.authenticateMcpPat(secret)).toBeNull();
+      expect((await service.authenticateMcpPat(rotated.secret))?.nickAccountsByTool.get('send_message')).toEqual([secondNick]);
+      const workerSend = { ...send(1), generation: 1, source: 'pat' as const, scope: 'crm:write' as const };
+      const workerScope = vi.fn();
+      expect(await policy.authorizeMcpDispatch(workerSend, true, workerScope)).toBeNull();
+      expect(workerScope).toHaveBeenCalledWith([secondNick]);
+      await database.pool.query('DELETE FROM zalo_account_access WHERE zalo_account_id=$1 AND user_id=$2', [secondNick, member]);
+      expect(await policy.authorizeMcpDispatch(workerSend)).toBe('MCP_CONNECTION_REVOKED');
+      const narrowed = await service.authenticateMcpPat(rotated.secret);
+      expect(narrowed?.tools).toEqual(expect.arrayContaining(['search_contacts', 'list_conversations']));
+      expect(narrowed?.tools).not.toEqual(expect.arrayContaining([report.tool]));
+      expect(narrowed?.tools).not.toEqual(expect.arrayContaining(['send_message']));
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+      await expect(service.previewCombinedMcpToken(actor, payload, () => true)).rejects.toMatchObject({
+        statusCode: 403, code: 'MCP_TOKEN_ISSUANCE_DISABLED',
+      });
+      expect(await service.authenticateMcpPat(rotated.secret)).toMatchObject({ denied: 'mcp_access_denied' });
+      expect(await policy.authorizeMcpDispatch({ ...search, generation: 1, source: 'pat', scope: 'crm:read' }))
+        .toBe('MCP_CONNECTION_REVOKED');
+      expect(await service.getMcpToken({ orgId }, token.id, true)).toMatchObject({ status: 'disabled', granted: { nickGrants } });
+      await expect(service.rotateMcpToken(actor, 'workspace', token.id, { expectedGeneration: 1 }, () => true))
+        .rejects.toMatchObject({ statusCode: 403 });
+      await service.revokeMcpToken(actor, 'workspace', token.id);
+    } finally {
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+      await database.pool.query('DELETE FROM conversations WHERE id=ANY($1)', [conversations]);
+      await database.pool.query('DELETE FROM zalo_account_access WHERE user_id=$1 AND zalo_account_id=ANY($2)', [member, [firstNick, secondNick]]);
+      await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(workspaceGrants)]);
+    }
+  });
+
+  it('recomputes all eligible nicks at issuance and rejects a foreign selected nick', async () => {
+    vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+    const actor = { orgId, id: owner };
+    const payload = { label: 'All eligible', principalType: 'personal', selection: {
+      mode: 'custom', groupIds: ['inbox_read'], includeTools: [], excludeTools: ['list_conversation_messages'],
+    }, nickSelection: { mode: 'allEligible' } } as const;
+    const added = randomUUID();
+    try {
+      const preview = await service.previewCombinedMcpToken(actor, payload, () => true);
+      expect(preview.tools.map(item => item.name)).toEqual(['list_conversations']);
+      await database.pool.query('INSERT INTO zalo_accounts(id,org_id,owner_user_id) VALUES ($1,$2,$3)', [added, orgId, owner]);
+      await expect(service.issueCombinedMcpToken(actor, { ...payload, selectionVersion: preview.selectionVersion }, () => true))
+        .rejects.toMatchObject({ statusCode: 409, code: 'MCP_TOKEN_SELECTION_CHANGED' });
+      await expect(service.previewCombinedMcpToken(actor, { ...payload,
+        nickSelection: { mode: 'selected', accountIds: [outsiderNick] } }, () => true)).rejects.toMatchObject({ statusCode: 403 });
+      const selectedPayload = { ...payload, nickSelection: { mode: 'selected', accountIds: [added] } } as const;
+      const selectedPreview = await service.previewCombinedMcpToken(actor, selectedPayload, () => true);
+      await database.pool.query('DELETE FROM zalo_accounts WHERE id=$1', [added]);
+      await expect(service.issueCombinedMcpToken(actor, { ...selectedPayload, selectionVersion: selectedPreview.selectionVersion }, () => true))
+        .rejects.toMatchObject({ statusCode: 409, code: 'MCP_TOKEN_SELECTION_CHANGED' });
+    } finally {
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+      await database.pool.query('DELETE FROM zalo_accounts WHERE id=$1', [added]);
+    }
+  });
+
+  it('resolves Full on the server and fails closed on an unknown or malformed snapshot', async () => {
+    vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+    const actor = { orgId, id: owner };
+    const payload = { label: 'Full PAT', principalType: 'personal', selection: { mode: 'full' },
+      nickSelection: { mode: 'allEligible' } } as const;
+    try {
+      const preview = await service.previewCombinedMcpToken(actor, payload, () => true);
+      expect(preview.scopeMode).toBe('mixed');
+      expect(preview.tools.map(item => item.name)).toEqual(expect.arrayContaining([
+        'list_zalo_accounts', 'get_my_crm_profile', 'list_saved_reports', 'search_contacts',
+      ]));
+      expect(preview.excluded).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool: 'send_attachments', code: 'tool_unavailable' }),
+        expect.objectContaining({ tool: 'forward_message', code: 'web_only' }),
+      ]));
+      const { token, secret } = await service.issueCombinedMcpToken(actor, {
+        ...payload, selectionVersion: preview.selectionVersion, acceptPartial: true,
+      }, () => true);
+      const auth = await service.authenticateMcpPat(secret);
+      expect(auth?.tools).toEqual(preview.tools.map(tool => tool.name));
+      const dispatch = { orgId, actorId: owner, connectionId: token.id, generation: 0, ...report };
+      expect(await service.validateMcpPatDispatch(dispatch)).toBe(true);
+      for (const mutation of [
+        "jsonb_set(combined_snapshot, '{version}', '99')",
+        "jsonb_set(combined_snapshot, '{version}', '1') - 'nickGrants'",
+      ]) {
+        await database.pool.query(`UPDATE mcp_access_tokens SET combined_snapshot=${mutation} WHERE id=$1`, [token.id]);
+        expect(await service.authenticateMcpPat(secret)).toMatchObject({ denied: 'mcp_access_denied' });
+        expect(await service.validateMcpPatDispatch(dispatch)).toBe(false);
+      }
+      await service.revokeMcpToken(actor, 'mine', token.id);
+    } finally {
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+    }
+  });
+
+  it('keeps restricted delegation limited to eligible nick tools in Full and refuses a mixed custom delegation', async () => {
+    vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+    const actor = { orgId, id: member };
+    const target = randomUUID();
+    const grants = { ...workspaceGrants, mcp_workspace: { access: true, edit: true }, mcp_token: { create: true },
+      contact: { access: true }, conversation: { access: true } };
+    await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(grants)]);
+    await database.pool.query(`INSERT INTO users(id,org_id,password_hash,full_name,role,permission_group_id,password_changed_at,updated_at)
+      VALUES ($1,$2,'test',$1,'member',$3,now(),now())`, [target, orgId, memberGroup]);
+    await database.pool.query(`INSERT INTO zalo_account_access(id,zalo_account_id,user_id,permission)
+      VALUES ($1,$3,$4,'read'),($2,$3,$5,'read')`, [randomUUID(), randomUUID(), firstNick, member, target]);
+    const payload = { label: 'Restricted delegation', principalType: 'service', userId: target,
+      nickSelection: { mode: 'selected', accountIds: [firstNick] } } as const;
+    try {
+      const full = await service.previewCombinedMcpToken(actor, { ...payload, selection: { mode: 'full' } }, () => true);
+      expect(full.scopeMode).toBe('nick');
+      expect(full.tools.map(item => item.name)).toContain('get_conversation');
+      expect(full.excluded).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool: 'search_contacts', code: 'missing_permission' }),
+        expect.objectContaining({ tool: 'get_my_crm_profile', code: 'personal_only' }),
+      ]));
+      await expect(service.previewCombinedMcpToken(actor, { ...payload, selection: { mode: 'custom',
+        groupIds: [], includeTools: ['get_conversation', 'search_contacts'], excludeTools: [],
+      } }, () => true)).rejects.toMatchObject({ statusCode: 403, code: 'RBAC_FORBIDDEN' });
+    } finally {
+      await database.pool.query('DELETE FROM zalo_account_access WHERE user_id=ANY($1) AND zalo_account_id=$2', [[member, target], firstNick]);
+      await database.pool.query('DELETE FROM users WHERE id=$1', [target]);
+      await database.pool.query('UPDATE permission_groups SET grants=$2 WHERE id=$1', [memberGroup, JSON.stringify(workspaceGrants)]);
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+    }
+  });
+
+  it('previews the remaining rights of a saved template after tools and groups leave the catalog', async () => {
+    vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'true');
+    const actor = { orgId, id: owner };
+    const templateId = randomUUID();
+    await database.pool.query(`INSERT INTO mcp_token_templates (id,org_id,name,normalized_name,description,
+      group_ids,include_tools,exclude_tools,required_tools,created_by,updated_by,updated_at)
+      VALUES ($1,$2,'Older support','older support','',ARRAY['retired_group'],
+        ARRAY['search_contacts','retired_tool'],ARRAY['retired_exclusion'],ARRAY['retired_tool','retired_required'],$3,$3,now())`,
+    [templateId, orgId, owner]);
+    const payload = { label: 'Older support PAT', principalType: 'personal',
+      selection: { mode: 'template', templateId, templateVersion: 1 }, nickSelection: { mode: 'none' } } as const;
+    try {
+      const preview = await service.previewCombinedMcpToken(actor, payload, () => true);
+      expect(preview.tools.map(tool => tool.name)).toEqual(['search_contacts']);
+      expect(preview.missingRequiredTools).toEqual(['retired_tool', 'retired_required']);
+      expect(preview.excluded).toEqual(expect.arrayContaining([
+        { groupId: 'retired_group', code: 'tool_unavailable' },
+        { tool: 'retired_tool', code: 'tool_unavailable' },
+        { tool: 'retired_required', code: 'tool_unavailable' },
+      ]));
+      expect(preview.requiresPartialConfirmation).toBe(true);
+      await expect(service.previewCombinedMcpToken(actor, { ...payload, selection: {
+        mode: 'custom', groupIds: ['retired_group'], includeTools: ['search_contacts'], excludeTools: [],
+      } }, () => true)).rejects.toMatchObject({ statusCode: 400, code: 'MCP_TOKEN_SCOPE_UNAVAILABLE' });
+      const issued = await service.issueCombinedMcpToken(actor, {
+        ...payload, selectionVersion: preview.selectionVersion, acceptPartial: true,
+      }, () => true);
+      expect((await service.authenticateMcpPat(issued.secret))?.tools).toEqual(['search_contacts']);
+      await service.revokeMcpToken(actor, 'mine', issued.token.id);
+    } finally {
+      vi.stubEnv('MCP_PAT_COMBINED_ENABLED', 'false');
+      await database.pool.query('DELETE FROM mcp_token_templates WHERE id=$1', [templateId]);
+    }
+  });
+
   it('previews and issues only explicit tools, preserving the selection when catalog or token state changes', async () => {
     const selection = { ...input, toolNames: [report.tool] };
     expect((await request(ownerJwt, '/tokens', 'POST', selection)).statusCode).toBe(400);

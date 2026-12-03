@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
-import { isMcpPatEnabled, isMcpPatIssuanceEnabled } from '../../config/features.js';
+import { isMcpPatCombinedEnabled, isMcpPatEnabled, isMcpPatIssuanceEnabled } from '../../config/features.js';
 import { AdministrationError, requireCurrentGrant, withAdministration } from '../rbac/administration-policy.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { mcpTraceId } from './credential.js';
@@ -64,17 +64,17 @@ export function mountMcpWorkspaceSettings(app: FastifyInstance,
 
     settings.get(base + '/capabilities', async request => {
       const { orgId, id } = request.user;
-      const [canViewWorkspace, canViewAudit, policy, own, ownToken, canCreateToken, canRotateToken, canApproveMcp, canUseMcp] = await Promise.all([
+      const [canViewWorkspace, canViewAudit, policy, own, ownToken, canCreateToken, canRotateToken, canUseMcp] = await Promise.all([
         canWorkspaceRead(request), userHasGrant(id, 'mcp_audit', 'access'),
         readMcpWorkspacePolicy(orgId), prisma.mcpOAuthConnection.findFirst({ where: { orgId, userId: id }, select: { id: true } }),
         prisma.mcpAccessToken.findFirst({ where: { orgId, userId: id }, select: { id: true } }),
-        userHasGrant(id, 'mcp_token', 'create'), userHasGrant(id, 'mcp_token', 'edit'), userHasGrant(id, 'mcp_approval', 'access'),
+        userHasGrant(id, 'mcp_token', 'create'), userHasGrant(id, 'mcp_token', 'edit'),
         userHasGrant(id, 'mcp', 'access'),
       ]);
       return {
         canViewWorkspace, canViewAudit, hasOwnConnections: !!own,
-        canCreateToken: canUseMcp && canCreateToken, canRotateToken: canUseMcp && canRotateToken, hasOwnTokens: !!ownToken, canApproveMcp,
-        patEnabled: isMcpPatEnabled(), patIssuanceEnabled: isMcpPatIssuanceEnabled(), mcpUrl,
+        canCreateToken: canUseMcp && canCreateToken, canRotateToken: canUseMcp && canRotateToken, hasOwnTokens: !!ownToken,
+        patEnabled: isMcpPatEnabled(), patIssuanceEnabled: isMcpPatIssuanceEnabled(), patCombinedEnabled: isMcpPatCombinedEnabled(), mcpUrl,
         canManage: canViewWorkspace && await userHasGrant(id, 'mcp_workspace', 'edit'),
         canViewAllAudit: canViewAudit && await userHasGrant(id, 'mcp_audit', 'view_all'),
         workspaceEnabled: policy.enabled, transportStatus: transportStatus(),

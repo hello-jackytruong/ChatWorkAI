@@ -1,5 +1,5 @@
-import { isChatbotEnabled, isEnabledByDefault, isMcpApprovalsEnabled, isMcpPatRolloutEnabled } from '../../config/features.js';
-import { approvalDisposition, enableBotOperation } from './approval-operation-policy.js';
+import { isChatbotEnabled, isEnabledByDefault, isMcpPatRolloutEnabled } from '../../config/features.js';
+import { enableBotOperation, writeDisposition } from './write-operation-policy.js';
 import { getMcpOperation } from './operation-policy.js';
 import { assistantPatGroups } from './pat-assistant-catalog.js';
 import { organizationPatGroups } from './pat-organization-catalog.js';
@@ -33,7 +33,6 @@ const senderNick = { nick: { segment: 4, permission: 'chat', viaConversation: tr
 const chatEdit = [['conversation', 'access'], ['conversation', 'edit']] as const;
 
 export const patScopes: readonly McpScope[] = [read, write, groupAdmin, admin];
-export const approvalStatusTool = 'get_mcp_approval_status';
 
 // A group is a menu of existing tools. Issuance stores concrete names and operation templates.
 const legacyGroups: readonly Group[] = [
@@ -182,47 +181,32 @@ export function legacyPatOperationGrants(tools: readonly string[], operations: r
     ? tool.operations.filter(operation => operations.includes(operation)).map(operation => patOperationGrant(tool.name, operation)) : []));
 }
 
-function operationApproval(operation: string) {
-  const [method = '', path = ''] = operation.split(' ');
-  return approvalDisposition(method, path, 'pat');
-}
-
 export function isPatOperationAvailable(operation: string, scope?: McpScope) {
   const [method = '', path = ''] = operation.split(' ');
   const rule = getMcpOperation({ method, url: path.replaceAll(':id', 'pat-check') });
-  const disposition = operationApproval(operation);
   if (method === 'POST' && path.startsWith('/api/v1/chatbot/')) {
     const replay = path.endsWith('/replay-operations');
     if (replay && !isEnabledByDefault(process.env.MCP_CHATBOT_REPLAY_ENABLED)) return false;
     if ((replay || path.endsWith('/draft-replay-operations') || path === enableBotOperation) && !isChatbotEnabled()) return false;
   }
   return !!rule && (!scope || scope === rule.scope) && `${rule.method} ${rule.path}` === operation &&
-    (disposition === 'allow' || (disposition === 'approval' && isMcpApprovalsEnabled()));
+    writeDisposition(method, path, 'pat') !== 'deny';
 }
 
-type AvailabilityReason = 'web_only' | 'rollout_disabled' | 'approval_disabled' | 'tool_unavailable';
+type AvailabilityReason = 'web_only' | 'rollout_disabled' | 'tool_unavailable';
 function availability(name: string): AvailabilityReason | undefined {
   const definition = definitions.get(name);
   if (!definition) return 'tool_unavailable';
   if (definition.webPath) return 'web_only';
   if (definition.rollout && !isMcpPatRolloutEnabled(definition.rollout)) return 'rollout_disabled';
   if (definition.operations.some(operation => isPatOperationAvailable(operation, definition.scope))) return;
-  return !isMcpApprovalsEnabled() && definition.operations.some(operation => operationApproval(operation) === 'approval')
-    ? 'approval_disabled' : 'tool_unavailable';
+  return 'tool_unavailable';
 }
 
 export function availablePatOperations(name: string) {
   const definition = definitions.get(name);
   return !definition || availability(name) ? []
     : definition.operations.filter(operation => isPatOperationAvailable(operation, definition.scope));
-}
-
-export function canRequestPatApproval(operationGrants: readonly string[]) {
-  return operationGrants.some(grant => {
-    const [name] = grant.split(' ', 1);
-    const operation = grant.slice(name!.length + 1);
-    return availablePatOperations(name!).includes(operation) && operationApproval(operation) === 'approval';
-  });
 }
 
 export type PatAllowlist = {
@@ -259,7 +243,6 @@ export function publicPatCatalog(restriction?: (tool: Definition, groupId: strin
       const reason = availability(tool.name) ?? restriction?.(tool, id);
       return {
         name: tool.name, scope: tool.scope, available: reason === undefined, reason,
-        requiresApproval: tool.operations.some(operation => operationApproval(operation) === 'approval'),
         nickPermission: tool.nick?.permission, webPath: tool.webPath,
         requiredGrants: tool.grants.map(grant => grant.join('.')),
         anyGrants: tool.anyGrant?.map(grant => grant.join('.')),

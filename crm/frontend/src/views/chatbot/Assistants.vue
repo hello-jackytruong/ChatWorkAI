@@ -171,7 +171,7 @@ const toolLabels: Record<string, string> = {
   get_crm_report: 'Xem báo cáo CRM',
   add_contact_note: 'Thêm ghi chú khách qua MCP CRM',
   create_appointment: 'Tạo lịch hẹn qua MCP CRM',
-  send_message: 'Gửi tin nhắn Zalo qua MCP CRM (cần phê duyệt)',
+  send_message: 'Gửi tin nhắn Zalo qua MCP CRM',
 };
 const internalReadTools = new Set(['search_contacts', 'list_conversations', 'list_conversation_messages', 'list_appointments', 'get_crm_report']);
 const internalWriteTools = new Set(['add_contact_note', 'create_appointment', 'send_message']);
@@ -617,7 +617,7 @@ function archive() {
               <span><strong>{{ toolLabels[tool] || tool }}</strong></span>
             </label>
             <small v-if="model.tools.some(tool => internalReadTools.has(tool))" class="cb-muted">
-              Khi chat riêng, các công cụ CRM áp dụng quyền của người đang đăng nhập. Gửi tin nhắn Zalo cần phê duyệt trong CRM.
+              Khi chat riêng, các công cụ CRM áp dụng quyền của người đang đăng nhập.
             </small>
           </fieldset>
 

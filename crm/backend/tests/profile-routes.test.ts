@@ -8,6 +8,9 @@ import { mockUser, mockZaloOps } from './test-helpers.js';
 
 // ── Hoisted mock state ────────────────────────────────────────────────────────
 const zaloOpsMock = mockZaloOps();
+const getPresence = vi.fn();
+
+vi.mock('../src/modules/zalo/presence-service.js', () => ({ getPresence }));
 
 vi.mock('../src/shared/database/prisma-client.js', () => ({
   prisma: {
@@ -30,7 +33,8 @@ vi.mock('../src/shared/utils/logger.js', () => ({
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
-vi.mock('../src/modules/zalo/zalo-route-helpers.js', () => ({
+vi.mock('../src/modules/zalo/zalo-route-helpers.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/modules/zalo/zalo-route-helpers.js')>(),
   resolveAccount: vi.fn().mockResolvedValue({ id: 'za-1', orgId: 'org-1' }),
   checkAccess: vi.fn().mockResolvedValue(true),
   handleError: vi.fn().mockImplementation((reply: any, err: any) => {
@@ -55,7 +59,7 @@ describe('GET /profile', () => {
   it('happy path — returns account profile', async () => {
     zaloOpsMock.getAccountInfo.mockResolvedValue({ name: 'Test User', uid: 'uid-1' });
     const res = await buildApp().inject({ method: 'GET', url: BASE });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode, res.body).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ profile: { name: 'Test User', uid: 'uid-1' } });
     expect(zaloOpsMock.getAccountInfo).toHaveBeenCalledWith('za-1');
   });
@@ -68,19 +72,26 @@ describe('GET /profile', () => {
   });
 });
 
-// ── GET last-online ───────────────────────────────────────────────────────────
+// ── GET last-online ─────────────────────────────────────────────────────────
 describe('GET /profile/last-online/:userId', () => {
-  it('happy path — returns last online timestamp', async () => {
-    const ts = 1700000000000;
-    zaloOpsMock.getLastOnline.mockResolvedValue({ lastOnline: ts });
+  it('returns presence from the scoped nick', async () => {
+    const ts = Date.now() - 1000;
+    getPresence.mockResolvedValue({ lastOnline: ts, showStatus: true, fetchedAt: ts });
     const res = await buildApp().inject({ method: 'GET', url: `${BASE}/last-online/u1` });
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toMatchObject({ lastOnline: { lastOnline: ts } });
-    expect(zaloOpsMock.getLastOnline).toHaveBeenCalledWith('za-1', 'u1');
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ lastOnline: ts, showStatus: true, isOnline: true, fetchedAt: ts });
+    expect(getPresence).toHaveBeenCalledWith('za-1', 'u1');
   });
 
-  it('returns 500 when zaloOps throws', async () => {
-    zaloOpsMock.getLastOnline.mockRejectedValue(new Error('lookup failed'));
+  it('returns no last-online timestamp when presence is unavailable', async () => {
+    getPresence.mockResolvedValue(null);
+    const res = await buildApp().inject({ method: 'GET', url: `${BASE}/last-online/u1` });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ lastOnline: null, showStatus: false, isOnline: false, fetchedAt: expect.any(Number) });
+  });
+
+  it('returns 500 on an unexpected presence error', async () => {
+    getPresence.mockRejectedValue(new Error('lookup failed'));
     const res = await buildApp().inject({ method: 'GET', url: `${BASE}/last-online/u1` });
     expect(res.statusCode).toBe(500);
   });
@@ -94,7 +105,7 @@ describe('PATCH /profile/avatar', () => {
       method: 'PATCH', url: `${BASE}/avatar`,
       payload: { filePath: '/tmp/avatar.jpg' },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode, res.body).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true });
     expect(zaloOpsMock.changeAccountAvatar).toHaveBeenCalledWith('za-1', '/tmp/avatar.jpg');
   });
@@ -117,7 +128,7 @@ describe('PUT /profile/status', () => {
       method: 'PUT', url: `${BASE}/status`,
       payload: { status: 'online' },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode, res.body).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true });
     expect(zaloOpsMock.setOnlineStatus).toHaveBeenCalledWith('za-1', true);
   });
@@ -128,7 +139,7 @@ describe('PUT /profile/status', () => {
       method: 'PUT', url: `${BASE}/status`,
       payload: { status: 'offline' },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode, res.body).toBe(200);
     expect(zaloOpsMock.setOnlineStatus).toHaveBeenCalledWith('za-1', false);
   });
 

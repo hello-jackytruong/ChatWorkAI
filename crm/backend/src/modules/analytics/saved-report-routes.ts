@@ -7,7 +7,7 @@ import { prisma, tenantTransaction } from '../../shared/database/prisma-client.j
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { requireGrant } from '../rbac/rbac-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import { approvalEffectFailure, WorkspaceApprovalError } from '../mcp-auth/workspace-approvals.js';
+import { writeEffectFailure, WorkspaceWriteError } from '../mcp-auth/workspace-writes.js';
 import { getConversionFunnel, getTeamPerformance, getResponseTimeAnalysis, executeCustomReport } from './analytics-service.js';
 import { canFilterReportUser, invalidReportConfig, reportUserForbidden } from './analytics-routes.js';
 import { authorizedReportScope, savedReportOwnerWhere } from './report-access.js';
@@ -128,15 +128,15 @@ export async function savedReportRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/api/v1/saved-reports/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     if (request.mcpProvenance) {
-      if (!request.mcpApprovalBeforeEffect) return reply.code(403).send({ code: 'MCP_APPROVAL_OPERATION_BLOCKED' });
+      if (!request.mcpWriteBeforeEffect) return reply.code(403).send({ code: 'MCP_WRITE_OPERATION_BLOCKED' });
       try {
-        await request.mcpApprovalBeforeEffect(undefined, async (tx, ids) => {
-          if (ids.length !== 1 || ids[0] !== id) throw new WorkspaceApprovalError(403, 'MCP_APPROVAL_SCOPE_DENIED');
+        await request.mcpWriteBeforeEffect(undefined, async (tx, ids) => {
+          if (ids.length !== 1 || ids[0] !== id) throw new WorkspaceWriteError(403, 'MCP_WRITE_SCOPE_DENIED');
           await tx.savedReport.delete({ where: { id, orgId: request.user.orgId } });
         });
         return { success: true };
       } catch (err) {
-        return approvalEffectFailure(reply, err);
+        return writeEffectFailure(reply, err);
       }
     }
     try {

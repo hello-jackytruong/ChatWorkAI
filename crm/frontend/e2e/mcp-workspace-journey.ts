@@ -18,7 +18,6 @@ const dist = fileURLToPath(new URL('../dist', import.meta.url));
 const settingsPath = '/settings/dev/mcp';
 const crmPublicOrigin = 'https://crm.fixture.invalid';
 const apiPath = '/api/v1/settings/mcp';
-const approvalApiPath = apiPath + '/approvals';
 const date = new Date();
 const org = randomUUID();
 const otherOrg = randomUUID();
@@ -35,7 +34,8 @@ const omittedAccountId = randomUUID();
 const conversationId = randomUUID();
 const omittedConversationId = randomUUID();
 const fixtureRecipient = 'Nhóm thử nghiệm MCP';
-const fixtureMessage = 'Chỉ gửi bằng SDK cục bộ';
+const fixtureMessage = 'Gửi bằng OAuth qua SDK cục bộ';
+const patMessage = 'Gửi bằng token MCP qua SDK cục bộ';
 const timeoutMessage = 'Thử theo dõi sau khi SDK mất phản hồi';
 const assistantMessage = 'Yêu cầu từ cuộc trò chuyện riêng';
 
@@ -141,7 +141,7 @@ async function run() {
           finish_reason: call ? 'tool_calls' : 'stop',
           message: call ? { role: 'assistant', content: null, tool_calls: [{ id: 'fixture-send', type: 'function', function: {
             name: 'send_message', arguments: JSON.stringify({ conversationId, content: assistantMessage }),
-          } }] } : { role: 'assistant', content: JSON.stringify({ decision: 'reply', text: 'Đã chuẩn bị yêu cầu gửi.' }) },
+          } }] } : { role: 'assistant', content: JSON.stringify({ decision: 'reply', text: 'Đã xử lý yêu cầu gửi.' }) },
         }],
       };
     });
@@ -151,9 +151,9 @@ async function run() {
       NODE_ENV: 'test', DOTENV_CONFIG_PATH: '/dev/null', DATABASE_URL: db.url,
       APP_URL: crmPublicOrigin,
       REDIS_URL: redisFixture.socket, JWT_SECRET: randomUUID(), MCP_OAUTH_ENABLED: 'true',
-      MCP_PAT_ENABLED: 'true', MCP_PAT_ISSUE_ENABLED: 'true', MCP_APPROVALS_ENABLED: 'true',
-      MCP_PAT_INBOX_ENABLED: 'true',
-      MCP_INTERNAL_ENABLED: 'true', CHATBOT_ENABLED: 'true', CHATBOT_LIVE_SEND_ENABLED: 'false',
+      MCP_PAT_ENABLED: 'true', MCP_PAT_ISSUE_ENABLED: 'true',
+      MCP_PAT_INBOX_ENABLED: 'true', MCP_PAT_COMBINED_ENABLED: 'false',
+      MCP_INTERNAL_ENABLED: 'true', CHATBOT_ENABLED: 'true', CHATBOT_LIVE_SEND_ENABLED: 'true',
       OPENAI_BASE_URL: modelOrigin, OPENAI_AUTH_TOKEN: 'local-fixture',
       ANTHROPIC_AUTH_TOKEN: '', GEMINI_AUTH_TOKEN: '', QWEN_AUTH_TOKEN: '', KIMI_AUTH_TOKEN: '',
     });
@@ -191,7 +191,7 @@ async function run() {
       const { createRestExchange } = await import('../../backend/src/modules/mcp-auth/routes.js');
       const { authenticateMcpPat, isMcpPatBearer } = await import('../../backend/src/modules/mcp-auth/workspace-tokens.js');
       const { mountMcpWorkspaceTokens } = await import('../../backend/src/modules/mcp-auth/workspace-token-routes.js');
-      const { mountWorkspaceApprovalRuntime } = await import('../../backend/src/modules/mcp-auth/approval-runtime.js');
+      const { mountWorkspaceWriteRuntime } = await import('../../backend/src/modules/mcp-auth/write-runtime.js');
       const { zaloPool } = await import('../../backend/src/modules/zalo/zalo-pool.js');
       const effects: { text: string; thread: string }[] = [];
       const fakeInstance = { api: { async sendMessage(input: { msg: string }, thread: string) {
@@ -275,7 +275,7 @@ async function run() {
         const { chatRoutes } = await import('../../backend/src/modules/chat/chat-routes.js');
         const { registerCatalogRoutes } = await import('../../backend/src/modules/chatbot/catalog/routes.js');
         const { registerEngineRoutes } = await import('../../backend/src/modules/chatbot/engine/routes.js');
-        mountWorkspaceApprovalRuntime(app);
+        mountWorkspaceWriteRuntime(app);
         await app.register(authRoutes);
         await app.register(contactRoutes);
         await app.register(chatRoutes);
@@ -291,7 +291,7 @@ async function run() {
         mcp = createMcpHttpHandler({
           resource, issuer, crmUrl: origin, bridgeSecret: restSecrets.peer,
           exchange: createRestExchange(token => isMcpPatBearer(token) ? authenticateMcpPat(token) : provider.exchange(token)),
-          workspaceAudit: writeWorkspaceMcpAudit, approvalStatus: true,
+          workspaceAudit: writeWorkspaceMcpAudit,
         });
         const [ownerToken, memberToken] = await Promise.all([owner, member].map(user => signFixtureAccess(app, db.pool, user.id, user.orgId)));
         const browser = await chromium.launch();
@@ -342,6 +342,13 @@ async function run() {
           }
           const deniedAudit = await staff.page.request.get(origin + apiPath + '/audit/' + traceId + '?scope=workspace', { headers: memberHeaders });
           assert.equal(deniedAudit.status(), 403);
+
+          const legacyLink = await visit(ownerToken, '?tab=approvals&approvalId=' + randomUUID());
+          await legacyLink.page.waitForURL(origin + settingsPath);
+          const legacyMain = legacyLink.page.locator('.mcp-settings');
+          await legacyMain.getByRole('tab', { name: 'Kết nối', selected: true }).waitFor();
+          assert.equal(await legacyMain.getByRole('tab', { name: 'Phê duyệt', exact: true }).count(), 0);
+          await legacyLink.context.close();
 
           const admin = await visit(ownerToken, '?scope=workspace');
           const adminMain = admin.page.locator('.mcp-settings');
@@ -434,6 +441,11 @@ async function run() {
           const unselectedTool = await callMcp(issuer, personalToken, 'get_conversation', { conversationId });
           assert.equal(unselectedTool.status, 403);
           assert.equal((await unselectedTool.json()).code, 'MCP_TOOL_NOT_ALLOWED');
+          const writeWithReadOnlyPat = await callMcp(issuer, personalToken, 'send_message', {
+            conversationId, content: patMessage, echoId: randomUUID(),
+          });
+          assert.equal(writeWithReadOnlyPat.status, 403);
+          assert.equal(effects.length, 0);
           await adminMain.getByRole('button', { name: 'Đóng', exact: true }).click();
           await secretBox.waitFor({ state: 'detached' });
           await admin.page.setViewportSize({ width: 1280, height: 720 });
@@ -459,113 +471,171 @@ async function run() {
           assert.equal((await callMcp(issuer, replacement, 'list_conversations', readArgs)).status, 401);
           assert.equal((await callMcp(issuer, tokens.access_token)).status, 200);
 
-          const requestApproval = async (args: { conversationId: string; content: string; echoId: string }) => {
-            const request = await callMcp(issuer, tokens.access_token, 'send_message', args);
-            assert.equal(request.status, 200);
-            const { result } = await request.json();
-            assert.ok(result?.structuredContent, JSON.stringify(result?.content));
-            return result.structuredContent as { approvalId: string; approvalUrl: string; status: string };
+          delete process.env.MCP_PAT_COMBINED_ENABLED;
+          const combinedBrowser = await visit(ownerToken, '?tab=tokens');
+          try {
+            const main = combinedBrowser.page.locator('.mcp-settings');
+            await main.getByRole('tab', { name: 'Token', exact: true }).click();
+            await main.getByRole('button', { name: 'Tạo token', exact: true }).click();
+            await main.locator('#mcp-token-issuance-mode').selectOption('template');
+            await main.locator('#mcp-token-template').selectOption('customer-support-read');
+            await main.getByLabel('Tên token').fill('CSKH kết hợp');
+            await main.locator('#mcp-token-nick-mode').selectOption('selected');
+            await main.getByRole('checkbox', { name: /Nick giả lập/ }).check();
+            const combinedPreview = combinedBrowser.page.waitForResponse(response =>
+              response.url() === origin + apiPath + '/tokens/preview' && response.request().method() === 'POST');
+            await main.getByRole('button', { name: 'Xem trước quyền cấp', exact: true }).click();
+            const preview = await combinedPreview;
+            assert.equal(preview.status(), 200);
+            const selection = await preview.json();
+            assert.equal(selection.scopeMode, 'mixed');
+            assert.deepEqual(selection.nickGrants.read, [accountId]);
+            assert.ok(selection.tools.some((tool: { name: string }) => tool.name === 'search_contacts'));
+            assert.ok(selection.tools.some((tool: { name: string }) => tool.name === 'list_conversations'));
+            const previewPanel = main.locator('#mcp-token-review');
+            await previewPanel.getByRole('button', { name: 'Cấp token', exact: true }).click();
+            const revealed = main.locator('#mcp-token-secret');
+            const combinedSecret = await revealed.innerText();
+            assert.match(combinedSecret, /^zcrm_mcp_/);
+            assert.ok(JSON.stringify((await (await callMcp(issuer, combinedSecret)).json()).result).includes(searchText));
+            const inbox = await callMcp(issuer, combinedSecret, 'list_conversations', readArgs);
+            assert.deepEqual((await inbox.json()).result.structuredContent.conversations.map((row: { id: string }) => row.id), [conversationId]);
+            await main.getByRole('button', { name: 'Đóng', exact: true }).click();
+
+            await main.getByRole('button', { name: /Tạo token thay thế.*CSKH kết hợp/ }).click();
+            await main.getByLabel('Tên token').fill('CSKH thay thế');
+            await main.getByRole('button', { name: 'Xem trước quyền cấp', exact: true }).click();
+            await previewPanel.getByRole('button', { name: 'Cấp token', exact: true }).click();
+            const successor = await revealed.innerText();
+            assert.match(successor, /^zcrm_mcp_/);
+            assert.notEqual(successor, combinedSecret);
+            assert.equal((await callMcp(issuer, combinedSecret, 'list_conversations', readArgs)).status, 200);
+            assert.equal((await callMcp(issuer, successor, 'list_conversations', readArgs)).status, 200);
+            await main.getByRole('button', { name: 'Đóng', exact: true }).click();
+            await main.getByRole('button', { name: 'Thu hồi token CSKH kết hợp', exact: true }).click();
+            await confirm(combinedBrowser.page, 'Thu hồi token');
+            await main.getByRole('status').filter({ hasText: 'Đã thu hồi' }).waitFor();
+            assert.equal((await callMcp(issuer, combinedSecret, 'list_conversations', readArgs)).status, 401);
+            assert.equal((await callMcp(issuer, successor, 'list_conversations', readArgs)).status, 200);
+
+            const templates = main.locator('#mcp-token-templates');
+            const templateDetails = templates.locator('details').first();
+            const expandTemplates = async () => {
+              if (await templateDetails.getAttribute('open') === null) await templateDetails.locator('summary').click();
+            };
+            await expandTemplates();
+            await templates.getByRole('button', { name: 'Tạo bản sao CSKH chỉ đọc', exact: true }).click();
+            await templates.getByLabel('Tên mẫu').fill('Mẫu Inbox fixture');
+            await templates.getByRole('button', { name: 'Lưu mẫu', exact: true }).click();
+            await templates.getByRole('status').filter({ hasText: 'Đã lưu mẫu quyền' }).waitFor();
+            const savedTemplate = templates.getByText('Mẫu Inbox fixture', { exact: true });
+            await savedTemplate.waitFor({ state: 'attached' });
+            await expandTemplates();
+            await templates.getByRole('button', { name: 'Chỉnh sửa Mẫu Inbox fixture', exact: true }).click();
+            await templates.getByLabel('Mô tả').fill('Chỉ đọc cho fixture');
+            await templates.getByRole('button', { name: 'Lưu mẫu', exact: true }).click();
+            await templates.getByText('Chỉ đọc cho fixture', { exact: true }).waitFor({ state: 'attached' });
+            await expandTemplates();
+            await templates.getByRole('button', { name: 'Lưu trữ Mẫu Inbox fixture', exact: true }).click();
+            await confirm(combinedBrowser.page, 'Lưu trữ mẫu');
+            await savedTemplate.waitFor({ state: 'detached' });
+          } finally {
+            process.env.MCP_PAT_COMBINED_ENABLED = 'false';
+            await combinedBrowser.context.close();
+          }
+
+          const ownerHeaders = { authorization: 'Bearer ' + ownerToken };
+          const retiredApprovalApi = apiPath + '/approvals/' + randomUUID();
+          const retiredPreview = await app.inject({ method: 'GET', url: retiredApprovalApi, headers: ownerHeaders });
+          assert.equal(retiredPreview.statusCode, 404);
+          const retiredDecision = await app.inject({ method: 'POST', url: retiredApprovalApi + '/approve', headers: ownerHeaders, payload: {} });
+          assert.equal(retiredDecision.statusCode, 404);
+
+          const sendMessage = async (token: string, args: { conversationId: string; content: string; echoId: string }) => {
+            const response = await callMcp(issuer, token, 'send_message', args);
+            assert.equal(response.status, 200);
+            const { result } = await response.json();
+            assert.ok(result);
+            return result;
           };
           const firstSend = { conversationId, content: fixtureMessage, echoId: randomUUID() };
-          const pending = await requestApproval(firstSend);
-          assert.equal(pending.status, 'approval_required');
-          const approvalQuery = (request: typeof pending) => {
-            const url = new URL(request.approvalUrl);
-            assert.equal(url.origin, crmPublicOrigin);
-            assert.equal(url.pathname + url.search, settingsPath + '?tab=approvals&approvalId=' + request.approvalId);
-            return url.search;
-          };
-          const loginForApproval = async (page: Page, email: string) => {
-            await page.waitForURL(url => url.pathname === '/login');
-            assert.equal(new URL(page.url()).searchParams.get('mcpApprovalId'), pending.approvalId);
-            await page.getByLabel('Email hoặc số điện thoại').fill(email);
-            await page.getByLabel('Mật khẩu', { exact: true }).fill(password);
-            await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-            await page.waitForURL(url => url.pathname === settingsPath && url.searchParams.get('approvalId') === pending.approvalId);
-          };
-          const pendingQuery = approvalQuery(pending);
-          assert.equal(effects.length, 0);
-          const crossOrg = await visit(undefined, pendingQuery);
-          await loginForApproval(crossOrg.page, outsider.email);
-          await crossOrg.page.locator('.mcp-settings').getByRole('alert').filter({ hasText: 'không có quyền xem' }).waitFor();
-          assert.equal(await crossOrg.page.getByText(fixtureMessage, { exact: true }).count(), 0);
-          await crossOrg.context.close();
-          const oldSession = await visit(ownerToken, pendingQuery);
-          const reauthenticate = oldSession.page.getByRole('link', { name: 'Đăng nhập lại', exact: true });
-          await reauthenticate.waitFor();
-          assert.equal(await oldSession.page.getByText(fixtureMessage, { exact: true }).count(), 0);
-          assert.equal(await reauthenticate.getAttribute('href'), '/login?mcpApprovalId=' + pending.approvalId);
-          await reauthenticate.click();
-          await oldSession.page.waitForURL(url => url.pathname === '/login' && url.searchParams.get('mcpApprovalId') === pending.approvalId);
-          await oldSession.context.close();
-          const approvalBrowser = await visit(undefined, pendingQuery);
-          const approvalPage = approvalBrowser.page;
-          await loginForApproval(approvalPage, owner.email);
-          const approvalUrl = approvalApiPath + '/' + pending.approvalId;
-          const proofCookie = (await approvalBrowser.context.cookies(origin + approvalUrl)).find(cookie => cookie.name === 'zcrm_mcp_web_proof');
-          assert.ok(proofCookie && proofCookie.httpOnly && proofCookie.sameSite === 'Strict' && proofCookie.path === approvalApiPath);
-          const sessionToken = await approvalPage.evaluate(() => localStorage.getItem('token'));
-          assert.ok(sessionToken);
-          const headers = { authorization: 'Bearer ' + sessionToken };
-          const preview = await approvalBrowser.context.request.get(origin + approvalUrl, { headers });
-          assert.equal(preview.status(), 200);
-          const { expectedVersion } = await preview.json();
-          assert.equal(typeof expectedVersion, 'string');
-          const noProof = await app.inject({ method: 'GET', url: approvalUrl, headers });
-          assert.equal(noProof.statusCode, 403);
-          assert.deepEqual(noProof.json(), { code: 'MCP_APPROVAL_REQUIRES_WEB' });
-          const bareApproval = await app.inject({ method: 'POST', url: approvalUrl + '/approve', headers, payload: { expectedVersion } });
-          assert.equal(bareApproval.statusCode, 403);
-          assert.deepEqual(bareApproval.json(), { code: 'MCP_APPROVAL_REQUIRES_WEB' });
-          const mismatchedSession = await app.inject({ method: 'POST', url: approvalUrl + '/approve',
-            headers: { authorization: 'Bearer ' + ownerToken, cookie: proofCookie.name + '=' + proofCookie.value }, payload: { expectedVersion } });
-          assert.equal(mismatchedSession.statusCode, 403);
-          assert.deepEqual(mismatchedSession.json(), { code: 'MCP_APPROVAL_REQUIRES_WEB' });
-          assert.equal(effects.length, 0);
-          const signedInApproval = approvalPage.locator('.mcp-settings');
-          await signedInApproval.getByText(fixtureRecipient, { exact: true }).waitFor();
-          await signedInApproval.getByText(fixtureMessage, { exact: true }).waitFor();
-          await signedInApproval.getByRole('button', { name: 'Phê duyệt', exact: true }).click();
-          await signedInApproval.getByRole('status').filter({ hasText: 'Đã thực hiện' }).waitFor();
+          const sent = await sendMessage(tokens.access_token, firstSend);
+          assert.equal(sent.isError, undefined);
+          assert.equal(sent.structuredContent.content, fixtureMessage);
+          assert.match(sent.structuredContent.echoId, mcpTraceId);
           assert.deepEqual(effects, [{ text: fixtureMessage, thread: 'fixture-group' }]);
-          assert.equal((await requestApproval(firstSend)).status, 'success');
+          const replay = await sendMessage(tokens.access_token, firstSend);
+          assert.equal(replay.isError, undefined);
+          assert.equal(replay.structuredContent.duplicate, true);
+          assert.equal(replay.structuredContent.operationId, sent.structuredContent.echoId);
           assert.equal(effects.length, 1);
 
-          const secondSend = { conversationId, content: timeoutMessage, echoId: randomUUID() };
-          const secondPending = await requestApproval(secondSend);
-          await approvalPage.goto(origin + settingsPath + approvalQuery(secondPending));
-          await signedInApproval.getByRole('button', { name: 'Phê duyệt', exact: true }).click();
-          await signedInApproval.getByRole('status').filter({ hasText: 'Chưa xác định kết quả' }).waitFor();
-          await signedInApproval.getByRole('button', { name: 'Làm mới trạng thái' }).click();
-          await signedInApproval.getByRole('status').filter({ hasText: 'Chưa xác định kết quả' }).waitFor();
-          assert.equal((await requestApproval(secondSend)).status, 'unknown');
+          const uncertainSend = { conversationId, content: timeoutMessage, echoId: randomUUID() };
+          assert.equal((await sendMessage(tokens.access_token, uncertainSend)).isError, true);
+          const uncertainReplay = await sendMessage(tokens.access_token, uncertainSend);
+          assert.equal(uncertainReplay.isError, true);
+          assert.match(uncertainReplay.content[0].text, /MCP_WRITE_OUTCOME_UNKNOWN/);
+          assert.deepEqual(effects.at(-1), { text: timeoutMessage, thread: 'fixture-group' });
           assert.equal(effects.length, 2);
 
-          await approvalPage.goto(origin + '/assistants/profiles');
-          await approvalPage.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
-          await approvalPage.getByLabel('Tên trợ lý').fill('Trợ lý MCP thử nghiệm');
-          await approvalPage.getByLabel('Vai trò').fill('Trợ lý nội bộ');
-          await approvalPage.getByLabel('Chỉ dẫn', { exact: true }).fill('Chuẩn bị tin nhắn theo yêu cầu trong CRM.');
-          await approvalPage.getByLabel('Nhà cung cấp').selectOption('openai');
-          await approvalPage.getByLabel('Mô hình').selectOption('gpt-4.1-mini');
-          await approvalPage.getByLabel('Mức quyền').selectOption('write');
-          await approvalPage.getByRole('checkbox', { name: /Gửi tin nhắn Zalo qua MCP CRM/ }).check();
-          await approvalPage.getByRole('button', { name: 'Lưu và xuất bản' }).click();
-          await approvalPage.getByText('Đã xuất bản trợ lý.').waitFor();
-          await approvalPage.goto(origin + '/assistants/sessions');
-          await approvalPage.getByRole('textbox', { name: 'Nhập tin nhắn cho trợ lý' }).fill('Chuẩn bị yêu cầu gửi cho nhóm thử nghiệm.');
-          await approvalPage.getByRole('button', { name: 'Gửi tin nhắn', exact: true }).click();
-          const assistantLink = approvalPage.getByRole('link', { name: 'Xem yêu cầu phê duyệt MCP' });
-          await assistantLink.waitFor();
-          await approvalPage.reload();
-          await assistantLink.click();
-          await signedInApproval.getByText(assistantMessage, { exact: true }).waitFor();
+          const writeSelection = {
+            label: 'Tin nhắn cục bộ', toolGroups: ['chat_send'], toolNames: ['send_message'],
+            scopes: ['crm:write'], zaloAccountIds: [accountId],
+          };
+          const writePreview = await app.inject({ method: 'POST', url: apiPath + '/tokens/preview',
+            headers: ownerHeaders, payload: writeSelection });
+          assert.equal(writePreview.statusCode, 200, writePreview.json().code);
+          const writePat = await app.inject({ method: 'POST', url: apiPath + '/tokens', headers: ownerHeaders,
+            payload: { ...writeSelection, selectionVersion: writePreview.json().selectionVersion } });
+          assert.equal(writePat.statusCode, 201, writePat.json().code);
+          const { secret: writeToken } = writePat.json();
+          const patSend = { conversationId, content: patMessage, echoId: randomUUID() };
+          const outOfScope = await sendMessage(writeToken, { ...patSend, conversationId: omittedConversationId });
+          assert.equal(outOfScope.isError, true);
           assert.equal(effects.length, 2);
-          await signedInApproval.getByRole('button', { name: 'Phê duyệt', exact: true }).click();
-          await signedInApproval.getByRole('status').filter({ hasText: 'Đã thực hiện' }).waitFor();
-          assert.deepEqual(effects.at(-1), { text: assistantMessage, thread: 'fixture-group' });
+          const sentWithPat = await sendMessage(writeToken, patSend);
+          assert.equal(sentWithPat.isError, undefined);
+          assert.equal(sentWithPat.structuredContent.content, patMessage);
+          assert.match(sentWithPat.structuredContent.echoId, mcpTraceId);
+          const patReplay = await sendMessage(writeToken, patSend);
+          assert.equal(patReplay.isError, undefined);
+          assert.equal(patReplay.structuredContent.duplicate, true);
+          assert.equal(patReplay.structuredContent.operationId, sentWithPat.structuredContent.echoId);
+          assert.deepEqual(effects.at(-1), { text: patMessage, thread: 'fixture-group' });
           assert.equal(effects.length, 3);
-          await approvalBrowser.context.close();
+
+          const assistantPage = admin.page;
+          await assistantPage.goto(origin + '/assistants/profiles');
+          await assistantPage.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
+          await assistantPage.getByLabel('Tên trợ lý').fill('Trợ lý MCP thử nghiệm');
+          await assistantPage.getByLabel('Vai trò').fill('Trợ lý nội bộ');
+          await assistantPage.getByLabel('Chỉ dẫn', { exact: true }).fill('Gửi tin nhắn theo yêu cầu trong CRM.');
+          await assistantPage.getByLabel('Nhà cung cấp').selectOption('openai');
+          await assistantPage.getByLabel('Mô hình').selectOption('gpt-4.1-mini');
+          await assistantPage.getByLabel('Mức quyền').selectOption('write');
+          await assistantPage.getByRole('checkbox', { name: 'Gửi tin nhắn Zalo qua MCP CRM', exact: true }).check();
+          await assistantPage.getByRole('button', { name: 'Lưu và xuất bản' }).click();
+          await assistantPage.getByText('Đã xuất bản trợ lý.').waitFor();
+          await assistantPage.goto(origin + '/assistants/sessions');
+          await assistantPage.getByRole('textbox', { name: 'Nhập tin nhắn cho trợ lý' }).fill('Gửi tin nhắn cho nhóm thử nghiệm.');
+          await assistantPage.getByRole('button', { name: 'Gửi tin nhắn', exact: true }).click();
+          await assistantPage.getByRole('link', { name: 'Xem chi tiết lượt AI', exact: true }).waitFor();
+          assert.deepEqual(effects.at(-1), { text: assistantMessage, thread: 'fixture-group' });
+          assert.equal(effects.length, 4);
+          await assistantPage.reload();
+          await assistantPage.getByRole('link', { name: 'Xem chi tiết lượt AI', exact: true }).waitFor();
+          assert.equal(await assistantPage.getByRole('link', { name: 'Xem yêu cầu phê duyệt MCP', exact: true }).count(), 0);
+          assert.equal(effects.length, 4);
+
+          process.env.CHATBOT_LIVE_SEND_ENABLED = 'false';
+          try {
+            await assistantPage.getByRole('textbox', { name: 'Nhập tin nhắn cho trợ lý' }).fill('Thử gửi khi đã tắt gửi tự động.');
+            await assistantPage.getByRole('button', { name: 'Gửi tin nhắn', exact: true }).click();
+            await assistantPage.getByText('Đã xử lý yêu cầu gửi.', { exact: true }).waitFor();
+            assert.equal(effects.length, 4);
+          } finally {
+            process.env.CHATBOT_LIVE_SEND_ENABLED = 'true';
+          }
 
           await admin.page.goto(origin + settingsPath + '?tab=audit&scope=workspace&traceId=' + traceId);
           const traceList = adminMain.getByRole('list', { name: 'Chi tiết truy vết' });
@@ -590,10 +660,11 @@ async function run() {
           await adminMain.getByRole('tab', { name: 'Nhật ký' }).click();
           const adminAudit = adminMain.getByRole('list', { name: 'Nhật ký MCP' });
           await adminMain.getByText('Bộ lọc khác', { exact: true }).click();
-          for (const operation of ['workspace_pause', 'workspace_resume', 'oauth_revoke', 'token_issue', 'token_rotate', 'token_revoke']) {
+          for (const operation of ['workspace_pause', 'workspace_resume', 'oauth_revoke', 'token_issue', 'token_rotate', 'token_revoke',
+            'token_replace', 'token_template_create', 'token_template_update', 'token_template_archive']) {
             await adminMain.getByLabel('Thao tác backend').fill(operation);
             await adminMain.getByRole('button', { name: 'Lọc nhật ký' }).click();
-            await adminAudit.getByRole('heading', { name: operation, exact: true }).waitFor();
+            await adminAudit.getByRole('heading', { name: operation, exact: true }).first().waitFor();
           }
           await admin.context.close();
 

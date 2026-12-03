@@ -33,7 +33,6 @@
       <div><dt>Công cụ MCP</dt><dd>Cho phép ứng dụng dùng công cụ MCP theo quyền của người dùng.</dd></div>
       <div><dt>Kết nối và chính sách MCP</dt><dd>Cho phép xem kết nối toàn workspace. Quyền chỉnh sửa cho phép thu hồi và đổi chính sách.</dd></div>
       <div><dt>Token MCP</dt><dd>Cấp hoặc xoay token theo phạm vi công cụ của người được cấp.</dd></div>
-      <div><dt>Phê duyệt thao tác MCP</dt><dd>Cho phép phê duyệt thao tác trong phạm vi tài nguyên được cấp.</dd></div>
       <div><dt>Nhật ký MCP</dt><dd>Cho phép đọc nhật ký của mình hoặc toàn workspace theo quyền được cấp.</dd></div>
     </dl>
     <RouterLink v-if="auth.canAccess('permission_group')" to="/settings/rbac/permission-groups">Mở nhóm quyền</RouterLink>

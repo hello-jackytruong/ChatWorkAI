@@ -17,9 +17,9 @@ export const deleteSavedReportOperation = base + '/saved-reports/:id';
 export const publishAssistantOperation = base + '/chatbot/assistants/:id/publish';
 export const enableBotOperation = base + '/chatbot/bots/:id/enable';
 export const disableBotOperation = base + '/chatbot/bots/:id/disable';
-export const chatbotPatApprovals: ReadonlySet<string> = new Set([publishAssistantOperation, enableBotOperation, disableBotOperation]);
+export const chatbotPatWrites: ReadonlySet<string> = new Set([publishAssistantOperation, enableBotOperation, disableBotOperation]);
 export const trashEmptyBatch = 500;
-const reviewedSends = new Set([textOperation, attachmentsOperation, stickerOperation, linkOperation, cardOperation, handoffOperation]);
+const outgoingWrites = new Set([textOperation, attachmentsOperation, stickerOperation, linkOperation, cardOperation, handoffOperation]);
 const destructiveExceptions = new Set(['/me/preferences/:id', '/filter-presets/:id', '/contacts/:id/crm-tags/:id',
   '/friends/:id/alias', '/friends/:id/tags/:id'].map(path => base + path));
 // These handlers constrain PAT inputs and verify the affected CRM rows before changing them.
@@ -52,10 +52,10 @@ const impactWrites = [
   /^\/api\/v1\/scoring\/(?:seed-defaults|recompute-all)$/,
 ];
 
-export function approvalDisposition(method: string, operation: string, source?: string): 'allow' | 'approval' | 'deny' {
-  if ((method === 'POST' && (reviewedSends.has(operation) || (source === 'pat' && chatbotPatApprovals.has(operation)))) ||
+export function writeDisposition(method: string, operation: string, source?: string): 'allow' | 'direct' | 'deny' {
+  if ((method === 'POST' && (outgoingWrites.has(operation) || (source === 'pat' && chatbotPatWrites.has(operation)))) ||
       (method === 'DELETE' && (operation === mediaTrashOperation ||
-        (source === 'pat' && operation === deleteSavedReportOperation)))) return 'approval';
+        (source === 'pat' && operation === deleteSavedReportOperation)))) return 'direct';
   if (method === 'GET') return 'allow';
   if (source === 'pat' && boundedPatWrites.has(method + ' ' + operation)) return 'allow';
   if (impactWrites.some(pattern => pattern.test(operation))) return 'deny';
@@ -72,7 +72,7 @@ const record = (input: unknown): Record<string, unknown> | undefined =>
 const hasOnly = (input: Record<string, unknown>, keys: string[]) =>
   Object.keys(input).every(key => key === 'confirm' || keys.includes(key));
 
-export function approvalHash(value: unknown): string {
+export function writeHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value, (_key, item) => {
     const object = record(item);
     return object ? Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]])) : item;
@@ -99,7 +99,7 @@ function mentionsFor(text: string, raw: unknown): JsonObject[] | undefined {
 }
 
 const attachmentMax = 512 * 1024;
-export type ApprovalAttachment = {
+export type WriteAttachment = {
   filename: string;
   mimeType: string;
   size: number;
@@ -113,7 +113,7 @@ const attachmentFileTypes: Record<string, { extension: RegExp; matches(buffer: B
   'application/pdf': { extension: /\.pdf$/i, matches: buffer => buffer.toString('ascii', 0, 5) === '%PDF-' },
 };
 
-function attachmentFile(filename: unknown, mimeType: unknown, buffer: Buffer): ApprovalAttachment | undefined {
+function attachmentFile(filename: unknown, mimeType: unknown, buffer: Buffer): WriteAttachment | undefined {
   if (!cleanText(filename, 180) || !filename || /[\/\\\p{Cc}]/u.test(filename) ||
       typeof mimeType !== 'string' || !Object.hasOwn(attachmentFileTypes, mimeType)) return;
   const type = attachmentFileTypes[mimeType];
@@ -121,10 +121,10 @@ function attachmentFile(filename: unknown, mimeType: unknown, buffer: Buffer): A
   return { filename, mimeType, size: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex'), data: buffer.toString('base64') };
 }
 
-export async function readApprovalAttachment(request: FastifyRequest): Promise<JsonObject | undefined> {
+export async function readWriteAttachment(request: FastifyRequest): Promise<JsonObject | undefined> {
   if (!request.isMultipart?.()) return;
   const body: Record<string, unknown> = {};
-  let file: ApprovalAttachment | undefined;
+  let file: WriteAttachment | undefined;
   try {
     for await (const part of request.parts({ limits: { files: 1, fields: 2, parts: 4, fileSize: attachmentMax + 1, fieldSize: 40_000 } })) {
       if (part.type === 'file') {
@@ -139,11 +139,11 @@ export async function readApprovalAttachment(request: FastifyRequest): Promise<J
   } catch {
     return;
   }
-  if (file) return normalizeApprovalInput(attachmentsOperation, { ...file, ...body })?.payload;
+  if (file) return normalizeWriteInput(attachmentsOperation, { ...file, ...body })?.payload;
 }
 
-export function normalizeApprovalInput(operation: string, input: unknown): { payload: JsonObject; echoId?: string } | undefined {
-  if (chatbotPatApprovals.has(operation)) {
+export function normalizeWriteInput(operation: string, input: unknown): { payload: JsonObject; echoId?: string } | undefined {
+  if (chatbotPatWrites.has(operation)) {
     const body = record(input);
     const expectedRevision = body?.expectedRevision;
     if (!body || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) return;
@@ -213,26 +213,24 @@ const accountCanChat = (userId: string) => ({
   OR: [{ ownerUserId: userId }, { access: { some: { userId, permission: { in: ['chat', 'admin'] } } } }],
 });
 
-export type ApprovalDestination = { accountId: string; threadId: string; threadType: number };
-export type ApprovalResource = {
+export type WriteDestination = { accountId: string; threadId: string; threadType: number };
+export type WriteResource = {
   version: string;
-  preview: JsonObject;
   targetIds?: string[];
-  destination?: ApprovalDestination;
+  destination?: WriteDestination;
   accountIds?: string[];
   handoffNickName?: string | null;
 };
 type Grants = (userId: string, resource: 'conversation' | 'media' | 'friend', action: 'access' | 'edit' | 'delete' | 'view_all') => Promise<boolean>;
 
 async function readHandoffResource(
-  tx: TxClient, orgId: string, senderId: string, actors: string[], payload: JsonObject | undefined,
-): Promise<ApprovalResource | undefined> {
+  tx: TxClient, orgId: string, senderId: string, actorId: string, payload: JsonObject,
+): Promise<WriteResource | undefined> {
   const sender = await tx.zaloAccount.findFirst({
-    where: { id: senderId, orgId, archivedAt: null, privacyMode: 'sub', AND: actors.map(accountCanChat) },
+    where: { id: senderId, orgId, archivedAt: null, privacyMode: 'sub', ...accountCanChat(actorId) },
     select: { id: true, displayName: true, ownerUserId: true, zaloUid: true, lastConnectedAt: true },
   });
   if (!sender) return;
-  if (!payload) return { version: approvalHash(sender), preview: { effect: 'send_handoff' } };
   if (senderId !== payload.senderZaloAccountId || typeof payload.targetUserId !== 'string') return;
   const recipient = await tx.user.findFirst({
     where: { id: payload.targetUserId, orgId, isActive: true },
@@ -253,33 +251,24 @@ async function readHandoffResource(
   const [friend] = friends;
   if (friends.length !== 1 || !friend.zaloUidInNick) return;
   return {
-    version: approvalHash([sender, recipient, nick, friend]),
-    preview: { effect: 'send_handoff', recipient: recipient.fullName, text: payload.content,
-      details: { ...(sender.displayName && { sender: sender.displayName }), ...(nick.displayName && { recipientNick: nick.displayName }) } },
+    version: writeHash([sender, recipient, nick, friend]),
     destination: { accountId: senderId, threadId: friend.zaloUidInNick, threadType: 0 }, handoffNickName: nick.displayName,
   };
 }
 
-export async function readApprovalResource(
+export async function readWriteResource(
   tx: TxClient,
   grant: Grants,
   orgId: string,
   actorId: string,
   operation: string,
   targetId: string,
-  payload: JsonObject | undefined,
-  approverId = actorId,
-): Promise<ApprovalResource | undefined> {
-  const actors = [...new Set([actorId, approverId])];
+  payload: JsonObject,
+): Promise<WriteResource | undefined> {
   if (operation === mediaTrashOperation) {
-    for (const id of actors) {
-      if (!await grant(id, 'media', 'access') || !await grant(id, 'media', 'delete')) return;
-    }
+    if (!await grant(actorId, 'media', 'access') || !await grant(actorId, 'media', 'delete')) return;
     const actorViewAll = await grant(actorId, 'media', 'view_all');
-    const approverViewAll = approverId === actorId || await grant(approverId, 'media', 'view_all');
-    if (!actorViewAll && approverId !== actorId && !approverViewAll) return;
-    if (actorViewAll && !approverViewAll) return;
-    // Keep private-source file names and versions outside MCP, even for workspace-wide approvers.
+    // Keep private-source file names and versions outside MCP, even for workspace-wide MCP access.
     const assets = await tx.mediaAsset.findMany({
       where: {
         orgId, archivedAt: { not: null }, ...(actorViewAll ? {} : { ownerUserId: actorId }),
@@ -291,21 +280,17 @@ export async function readApprovalResource(
       select: { id: true, updatedAt: true, archivedAt: true, ownerUserId: true },
     });
     return {
-      version: approvalHash([actorViewAll, assets]),
+      version: writeHash([actorViewAll, assets]),
       targetIds: assets.map(asset => asset.id),
-      preview: { effect: 'empty_media_trash', recipient: actorViewAll ? 'Workspace media trash' : 'Requester media trash',
-        details: { count: assets.length, assetIds: assets.map(asset => asset.id) } },
     };
   }
-  if (!reviewedSends.has(operation)) return;
-  for (const id of actors) {
-    if (!await grant(id, 'conversation', 'access') || !await grant(id, 'conversation', 'edit')) return;
-  }
-  if (operation === handoffOperation) return readHandoffResource(tx, orgId, targetId, actors, payload);
+  if (!outgoingWrites.has(operation)) return;
+  if (!await grant(actorId, 'conversation', 'access') || !await grant(actorId, 'conversation', 'edit')) return;
+  if (operation === handoffOperation) return readHandoffResource(tx, orgId, targetId, actorId, payload);
   const conversation = await tx.conversation.findFirst({
     where: {
       id: targetId, orgId, deletedAt: null, isVirtual: false, externalThreadId: { not: null }, threadType: { in: ['user', 'group'] },
-      zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub', AND: actors.map(accountCanChat) },
+      zaloAccount: { orgId, archivedAt: null, privacyMode: 'sub', ...accountCanChat(actorId) },
     },
     select: {
       id: true, externalThreadId: true, threadType: true, groupName: true, contactId: true, zaloAccountId: true,
@@ -316,8 +301,6 @@ export async function readApprovalResource(
   if (!conversation?.externalThreadId || (conversation.contact && conversation.contact.orgId !== orgId)) return;
   const destination = { accountId: conversation.zaloAccountId, threadId: conversation.externalThreadId,
     threadType: conversation.threadType === 'group' ? 1 : 0 };
-  const recipient = conversation.threadType === 'group' ? conversation.groupName : conversation.contact?.crmName || conversation.contact?.fullName;
-  const details: JsonObject = { accountId: conversation.zaloAccountId, ...(conversation.zaloAccount.displayName && { sender: conversation.zaloAccount.displayName }) };
   let quote;
   if (typeof payload?.replyMessageId === 'string') {
     quote = await tx.message.findFirst({
@@ -325,8 +308,6 @@ export async function readApprovalResource(
       select: { id: true, zaloMsgId: true, senderUid: true, content: true, contentType: true, sentAt: true, editedAt: true },
     });
     if (!quote?.zaloMsgId || !quote.senderUid) return;
-    details.replyMessageId = quote.id;
-    details.replyText = (quote.content ?? '').slice(0, 500);
   }
   const mentions = Array.isArray(payload?.mentions) ? payload.mentions as JsonObject[] : [];
   if (mentions.length && destination.threadType !== 1) return;
@@ -337,23 +318,8 @@ export async function readApprovalResource(
     select: { memberUid: true, displayName: true, zaloName: true, globalId: true },
   }) : [];
   if (members.length !== memberIds.length) return;
-  if (mentions.length) details.mentions = mentions.map(span => {
-    if (span.uid === '-1') return { label: '@all' };
-    const member = members.find(person => person.memberUid === span.uid);
-    return { label: member?.displayName || member?.zaloName || String(span.uid) };
-  });
-  if (operation === attachmentsOperation && payload) {
-    const { filename, mimeType, size, sha256 } = payload;
-    Object.assign(details, { filename, mimeType, size, sha256 });
-  }
-  if (operation === stickerOperation && payload) {
-    const { stickerId, cateId, type } = payload;
-    Object.assign(details, { stickerId, cateId, type });
-  }
   let card;
-  if (operation === cardOperation) {
-    for (const id of actors) if (!await grant(id, 'friend', 'access')) return;
-  }
+  if (operation === cardOperation && !await grant(actorId, 'friend', 'access')) return;
   if (operation === cardOperation && payload) {
     if (typeof payload.contactId !== 'string') return;
     card = await tx.friend.findFirst({
@@ -362,14 +328,6 @@ export async function readApprovalResource(
       select: { id: true, zaloUidInNick: true, zaloDisplayName: true, aliasInNick: true },
     });
     if (!card) return;
-    details.sharedContact = card.aliasInNick || card.zaloDisplayName || card.zaloUidInNick;
   }
-  const text = payload?.content ?? payload?.caption ?? payload?.url;
-  const effect = operation === attachmentsOperation ? 'send_attachment' : operation === stickerOperation ? 'send_sticker'
-    : operation === linkOperation ? 'send_link' : operation === cardOperation ? 'send_contact_card' : 'send_message';
-  return {
-    version: approvalHash([conversation, quote, members, card]),
-    preview: { effect, recipient: recipient || conversation.id, details, ...(typeof text === 'string' && { text }) },
-    destination,
-  };
+  return { version: writeHash([conversation, quote, members, card]), destination };
 }
