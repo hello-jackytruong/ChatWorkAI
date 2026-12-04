@@ -17,8 +17,15 @@ export const activationStatusLabels = {
   ACTIVATED: 'Đã kích hoạt',
 } as const;
 
+export const spendingStatusLabels = {
+  UNKNOWN: 'Chưa có dữ liệu',
+  NOT_SPENT: 'Chưa chi tiêu',
+  SPENT: 'Đã chi tiêu',
+} as const;
+
 export type ProfileStatus = keyof typeof profileStatusLabels;
 export type ActivationStatus = keyof typeof activationStatusLabels;
+export type SpendingStatus = keyof typeof spendingStatusLabels;
 
 export interface CardProduct {
   id: string;
@@ -45,11 +52,13 @@ export interface ProfileFields {
   issuedOn: string | null;
   activatedOn: string | null;
   status: ProfileStatus;
+  spendingStatus?: SpendingStatus;
 }
 
 export interface CustomerProfile extends ProfileFields {
   id: string;
   canEdit?: boolean;
+  spendingConfirmedAt?: string | null;
   contact: ProfileContact;
   cardProductName: string | null;
   activationDays: number;
@@ -67,6 +76,7 @@ interface ProfileQuery {
   status?: ProfileStatus;
   cardProductId?: string;
   activationStatus?: ActivationStatus;
+  spendingStatus?: SpendingStatus;
   page?: number;
   limit?: number;
 }
@@ -75,6 +85,7 @@ export interface ProfileList {
   items: CustomerProfile[];
   total: number;
   counts: Record<ProfileStatus, number>;
+  spendingCounts?: Record<SpendingStatus, number>;
   canEditContact?: boolean;
 }
 

@@ -54,6 +54,22 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('customer card profiles on i
     }
   });
 
+  it('records spending explicitly and filters unknown separately from not spent', async () => {
+    const created = await request('POST', profiles, { fullName: 'Chi tiêu thử', phone: '0902220991' });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ spendingStatus: 'UNKNOWN', spendingConfirmedAt: null });
+    const id = created.json().id;
+    const before = await request('POST', profiles + '/search', { q: '0902220991', spendingStatus: 'NOT_SPENT' });
+    expect(before.json().total).toBe(0);
+    const changed = await request('PATCH', profiles + '/' + id, { spendingStatus: 'NOT_SPENT' });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json()).toMatchObject({ spendingStatus: 'NOT_SPENT', spendingConfirmedAt: expect.any(String) });
+    const after = await request('POST', profiles + '/search', { q: '0902220991', spendingStatus: 'NOT_SPENT' });
+    expect(after.json().total).toBe(1);
+    const invalid = await request('PATCH', profiles + '/' + id, { spendingStatus: 'OTHER' });
+    expect(invalid.statusCode).toBe(400);
+  });
+
   it('creates with only name and phone, derives default deadlines, and rejects private/invalid input', async () => {
     const created = await request('POST', profiles, { fullName: 'First Test', phone: '090 222 0001' });
     expect(created.statusCode, created.body).toBe(201);

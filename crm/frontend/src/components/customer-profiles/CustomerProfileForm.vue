@@ -62,6 +62,12 @@
               <option v-for="(label, value) in profileStatusLabels" :key="value" :value="value">{{ label }}</option>
             </select>
           </label>
+          <label class="profile-field">
+            Ghi nhận chi tiêu
+            <select v-model="draft.spendingStatus" name="spendingStatus">
+              <option v-for="(label, value) in spendingStatusLabels" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
           <label v-for="(label, key) in dateLabels" :key="key" class="profile-field">
             {{ label }}
             <input v-model="draft[key]" :name="key" type="date" :required="key === 'approvedOn' && draft.status === 'APPROVED'" />
@@ -92,7 +98,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import {
-  createCustomerProfile, customerProfilesPath, formatProfileDate, profileApiError, profileStatusLabels, updateCustomerProfile,
+  createCustomerProfile, customerProfilesPath, formatProfileDate, profileApiError, profileStatusLabels,
+  spendingStatusLabels, updateCustomerProfile,
   type CardProduct, type CustomerProfile, type ProfileContact, type ProfileFields, type ProfileStatus,
 } from '@/api/customer-profiles';
 import './customer-profiles.css';
@@ -125,6 +132,7 @@ const draft = reactive({
   cardProductId: existing?.cardProductId ?? '',
   creditLimit: existing?.creditLimit ?? '' as number | '',
   status: existing?.status ?? 'SUBMITTED' as ProfileStatus,
+  spendingStatus: existing?.spendingStatus ?? 'UNKNOWN',
   submittedOn: existing?.submittedOn ?? '',
   approvedOn: existing?.approvedOn ?? '',
   issuedOn: existing?.issuedOn ?? '',
@@ -190,6 +198,9 @@ async function submit() {
     issuedOn: draft.issuedOn || null,
     activatedOn: draft.activatedOn || null,
   };
+  if (draft.spendingStatus !== (existing?.spendingStatus ?? 'UNKNOWN')) {
+    fields.spendingStatus = draft.spendingStatus;
+  }
 
   if (!existing && (!draft.fullName || !draft.phone)) {
     error.value = { message: 'Vui lòng nhập họ tên và số điện thoại.', existingProfileId: undefined };

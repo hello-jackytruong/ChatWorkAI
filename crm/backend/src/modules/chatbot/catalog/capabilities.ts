@@ -58,11 +58,12 @@ export async function capabilities(orgId: string) {
 }
 export async function validateCapability(
   orgId: string,
-  config: { provider: string; model: string; reasoning: string; toolAllowlist: string[] },
+  config: { provider: string; model: string; reasoning: string; toolAllowlist: string[]; customerProfiles?: boolean },
   pinned = false,
 ) {
   const { apiKey: key } = await resolveProviderConnection(orgId, config.provider);
   check(key, 'Chưa cấu hình API key cho nhà cung cấp.');
+  check(!config.customerProfiles || config.provider === 'openai', 'Công cụ hồ sơ cần model hỗ trợ gọi công cụ.');
   // A published revision already verified membership in this tenant's provider model list.
   // Recheck credentials and the adapter's supported protocol without another network call during a turn.
   if (pinned && config.provider !== 'openai') {
@@ -87,6 +88,7 @@ export async function validateCapability(
   check(
     model &&
       model.reasoning.includes(config.reasoning) &&
+      (!config.customerProfiles || model.tools.length > 0) &&
       config.toolAllowlist.every((t) => model.tools.includes(t)),
     'Nhà cung cấp hoặc model không hỗ trợ mức suy luận/công cụ này.',
   );

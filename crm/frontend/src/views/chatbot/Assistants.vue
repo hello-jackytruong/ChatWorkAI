@@ -48,6 +48,9 @@ const blank = () => ({
   reasoning: '',
   skillRevisionIds: [] as string[],
   toolAllowlist: [] as string[],
+  customerProfiles: false,
+  maxModelCalls: null as number | null,
+  maxToolCalls: null as number | null,
   permission: 'read_docs' as Permission,
   documentIds: [] as string[],
   mcpToolIds: [] as string[],
@@ -310,6 +313,9 @@ function applyForm(a?: Assistant) {
         reasoning: a.reasoning || '',
         skillRevisionIds: [...a.skillRevisionIds],
         toolAllowlist: [...a.toolAllowlist],
+        customerProfiles: a.customerProfiles ?? false,
+        maxModelCalls: a.maxModelCalls ?? null,
+        maxToolCalls: a.maxToolCalls ?? null,
         permission: a.permission ?? 'read_docs',
         documentIds: [...(a.documentIds ?? [])],
         mcpToolIds: [...(a.mcpToolIds ?? [])],
@@ -353,6 +359,7 @@ watch(routeTargetId, syncFromRoute);
 function chooseModel() {
   form.value.reasoning = '';
   form.value.toolAllowlist = [];
+  form.value.customerProfiles = false;
 }
 function chooseProvider() {
   form.value.model = '';
@@ -703,6 +710,14 @@ function archive() {
           </fieldset>
           <fieldset v-if="model?.tools.length" class="cb-stack">
             <legend>Công cụ được phép</legend>
+            <label class="bot-option-row">
+              <input v-model="form.customerProfiles" type="checkbox" name="customerProfiles" />
+              <span><strong>Thao tác hồ sơ khách hàng</strong></span>
+            </label>
+            <small v-if="form.customerProfiles" class="cb-muted">
+              Bot dùng quyền CRM chung. Nếu chọn Mọi người, bất kỳ ai nhắn riêng đều có thể xem hồ sơ và xác nhận thay đổi.
+              Nhóm được chọn chỉ nhận số liệu tổng hợp khi gọi bot.
+            </small>
             <label v-for="tool in model.tools" :key="tool" class="bot-option-row">
               <input v-model="form.toolAllowlist" type="checkbox" :value="tool" :disabled="!canSelectTool(tool)" />
               <span><strong>{{ toolLabels[tool] || tool }}</strong></span>
@@ -710,6 +725,27 @@ function archive() {
             <small v-if="model.tools.some(tool => internalReadTools.has(tool))" class="cb-muted">
               Khi chat riêng, các công cụ CRM áp dụng quyền của người đang đăng nhập.
             </small>
+          </fieldset>
+
+          <fieldset class="cb-stack">
+            <legend>Giới hạn mỗi lượt xử lý</legend>
+            <label>
+              Số lần gọi AI tối đa
+              <select name="maxModelCalls" v-model="form.maxModelCalls">
+                <option :value="null">Mặc định hệ thống</option>
+                <option v-for="count in 6" :key="count" :value="count">{{ count }}</option>
+              </select>
+            </label>
+            <small class="cb-muted">Tính cả tự đánh giá trong nhóm và gọi lại để sửa phản hồi.</small>
+            <label>
+              Số lần gọi công cụ tối đa
+              <select name="maxToolCalls" v-model="form.maxToolCalls">
+                <option :value="null">Mặc định hệ thống</option>
+                <option :value="0">0 · Tắt gọi công cụ</option>
+                <option v-for="count in 20" :key="count" :value="count">{{ count }}</option>
+              </select>
+            </label>
+            <small class="cb-muted">Tính tổng công cụ tích hợp và MCP do AI gọi.</small>
           </fieldset>
 
           <AssistantAccessPicker

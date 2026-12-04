@@ -31,6 +31,7 @@ export interface RunInput {
   mode?: 'human' | 'draft' | 'auto';
   recheck?: () => Promise<boolean>;
   onCompose?: () => void;
+  profileChannel?: { senderId: string; group: boolean; mentioned: boolean; selectedGroup: boolean; confirmationText?: string };
   sessionId?: string;
   workspaceMcp?: {
     tv: number;

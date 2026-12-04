@@ -4,6 +4,7 @@ export const DEFAULT_ACTIVATION_DAYS = 30;
 export const MAX_ACTIVATION_DAYS = 3650;
 export const MAX_WAIVER_MONTHS = 1200;
 
+export const SPENDING_STATUSES = ['UNKNOWN', 'NOT_SPENT', 'SPENT'] as const;
 export const PROFILE_STATUSES = ['SUBMITTED', 'NEEDS_INFO', 'APPROVED', 'REJECTED'] as const;
 export const ACTIVATION_STATUSES = ['NO_DEADLINE', 'PENDING', 'OVERDUE', 'ACTIVATED'] as const;
 export type ActivationStatus = typeof ACTIVATION_STATUSES[number];

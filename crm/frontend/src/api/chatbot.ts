@@ -55,6 +55,9 @@ export interface Assistant {
   reasoning: string;
   skillRevisionIds: string[];
   toolAllowlist: string[];
+  customerProfiles?: boolean;
+  maxModelCalls?: number | null;
+  maxToolCalls?: number | null;
   permission?: Permission | null;
   documentIds?: string[] | null;
   mcpToolIds?: string[] | null;

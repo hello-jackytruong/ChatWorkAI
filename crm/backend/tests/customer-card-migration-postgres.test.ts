@@ -41,7 +41,10 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')(
       const previous = (await db.pool.query(contactRows)).rows;
       await db.pool.query(await readFile(join(backend, 'prisma/rls/tenant-rls.sql'), 'utf8'));
 
-      await db.migrate();
+      for (const name of [priorVersion, '20261203000600_customer_card_profiles']) {
+        await cp(join(originalMigrations, name), join(priorMigrations, name), { recursive: true });
+      }
+      await db.migrate(priorConfig);
       expect((await db.pool.query(contactRows)).rows).toEqual(previous);
       const flags = await db.pool.query(`
         SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
@@ -59,6 +62,9 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')(
         CREATE ROLE profile_fixture_actor;
         GRANT SELECT, INSERT, UPDATE, DELETE ON contacts, customer_card_profiles, card_products TO profile_fixture_actor;
       `);
+      await db.migrate();
+      expect((await db.pool.query('SELECT spending_status, spending_confirmed_at FROM customer_card_profiles ORDER BY id')).rows)
+        .toEqual(Array.from({ length: 2 }, () => ({ spending_status: 'UNKNOWN', spending_confirmed_at: null })));
       const restricted = await db.pool.connect();
       try {
         await restricted.query("BEGIN; SET LOCAL ROLE profile_fixture_actor; SELECT set_config('app.current_org', 'a', true)");

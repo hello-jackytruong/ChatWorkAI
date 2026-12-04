@@ -1,7 +1,7 @@
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { isBlurContaminated } from '../privacy/redact.js';
 import {
-  ACTIVATION_STATUSES, businessDate, CustomerProfileError, MAX_ACTIVATION_DAYS, MAX_WAIVER_MONTHS, PROFILE_STATUSES,
+  ACTIVATION_STATUSES, businessDate, CustomerProfileError, MAX_ACTIVATION_DAYS, MAX_WAIVER_MONTHS, PROFILE_STATUSES, SPENDING_STATUSES,
 } from './customer-card-rules.js';
 
 function invalid(field: string): never {
@@ -98,6 +98,7 @@ const dossier = {
   issuedOn: nullable(date),
   activatedOn: nullable(date),
   status: oneOf(PROFILE_STATUSES),
+  spendingStatus: oneOf(SPENDING_STATUSES),
 };
 
 export function createProfileInput(input: unknown) {
@@ -115,12 +116,18 @@ export function updateProfileInput(input: unknown) {
   return { confirm, data };
 }
 
+export function contactInfoInput(input: unknown) {
+  const data = fields(input, { fullName: name, phone, email: nullable(email) });
+  if (Object.keys(data).length === 0) invalid('object');
+  return data;
+}
+
 export type ProfileData = ReturnType<typeof createProfileInput>['data'];
 
 export function profileListInput(input: unknown, search: boolean) {
   const { page = 1, limit = 50, ...filters } = fields(input, {
     ...(search ? { q: text(240), cccdLast6: suffix } : {}), contactId: id, status: oneOf(PROFILE_STATUSES),
-    cardProductId: id, activationStatus: oneOf(ACTIVATION_STATUSES),
+    cardProductId: id, activationStatus: oneOf(ACTIVATION_STATUSES), spendingStatus: oneOf(SPENDING_STATUSES),
     page: (search ? integer : queryInteger)(1, 1000), limit: (search ? integer : queryInteger)(1, 100),
   });
   return { ...filters, page, limit };
