@@ -27,6 +27,7 @@ type Event = {
     name: string;
     mentionIds: string[];
     quoteOwner: string | null;
+    quoteRemoteId?: string;
   };
 };
 
@@ -89,12 +90,11 @@ async function claimBatch(org: string, account: string) {
       Event[]
     >`SELECT i.message_id AS id,i.seq,m.content AS text,i.metadata FROM chatbot_ingress i JOIN messages m ON m.id=i.message_id
       WHERE i.thread_id=${row.id} AND i.org_id=${org} AND NOT i.covered ORDER BY i.seq LIMIT ${maxRunInputs}`;
-    const confirmationIndex = bot.customerProfiles && !ctx.group
-      ? pending.findIndex(event => !!event.text && parseProfileConfirmation(event.text) !== null) : -1;
-    const events = confirmationIndex >= 0 ? (confirmationIndex === 0 ? pending.slice(0, 1) : pending.slice(0, confirmationIndex)) :
-      ctx.group && pending.length
-        ? pending.filter((e) => e.metadata.senderId === pending[0].metadata.senderId)
-        : pending;
+    const nextSender = ctx.group ? pending.findIndex(event => event.metadata.senderId !== pending[0].metadata.senderId) : -1;
+    const batch = nextSender < 0 ? pending : pending.slice(0, nextSender);
+    const confirmationIndex = bot.customerProfiles
+      ? batch.findIndex(event => !!event.text && parseProfileConfirmation(event.text, event.metadata.quoteRemoteId) !== null) : -1;
+    const events = confirmationIndex < 0 ? batch : batch.slice(0, Math.max(1, confirmationIndex));
     if (!events.length) {
       await tx.$executeRaw`UPDATE chatbot_threads SET ready_at=NULL,batch_started_at=NULL,claim=NULL,lease_until=NULL WHERE org_id=${org} AND id=${thread.id}`;
       return;
@@ -138,7 +138,7 @@ async function claimBatch(org: string, account: string) {
       mode,
       hold: false,
     };
-    const policy = evaluatePolicy(bot.config, policyContext);
+    const policy = evaluatePolicy(bot.config, policyContext, bot.customerProfiles);
     if (policy.reason === 'group_not_allowed' || policy.reason === 'person_not_allowed') {
       const count = !ctx.group || mentioned ? 1 : 0;
       await tx.$executeRaw`INSERT INTO chatbot_pending_chats(org_id,bot_id,account_id,chat_id,is_group,name,call_count)
@@ -170,7 +170,7 @@ export async function processNext(org: string, account: string, generate = runAs
       labels,
       now: new Date(),
       mode: current.override ?? active.mode,
-    });
+    }, active.customerProfiles);
     if (fresh.decision === 'silent' && policy.decision !== 'silent') return false;
     const [busy] = await scopedSql.$queryRaw<
       { id: string }[]
@@ -217,9 +217,9 @@ export async function processNext(org: string, account: string, generate = runAs
     profileChannel: {
       senderId: events[0].metadata.senderId,
       group: ctx.group,
-      mentioned: !!ctx.uid && events.some(event => event.metadata.mentionIds.includes(ctx.uid!)),
       selectedGroup: bot.config.groups.some(group => group.accountId === account && group.chatId === ctx.external),
-      confirmationText: events.length === 1 ? events[0].text ?? undefined : undefined,
+      confirmation: events.length === 1 && events[0].text
+        ? parseProfileConfirmation(events[0].text, events[0].metadata.quoteRemoteId) : null,
     },
   }).finally(() => typing?.stop());
   await transaction(org, async (tx) => {

@@ -17,6 +17,7 @@ export interface ChannelEvent {
   self: boolean;
   mentionIds: string[];
   quoteOwner: string | null;
+  quoteRemoteId?: string;
 }
 
 export const capabilities = {
@@ -42,7 +43,10 @@ export function normalizeInbound(event: ChannelEvent, source: { authenticated: b
 }
 
 export function personalZaloEvent(message: IncomingMessage) {
-  const quote = message.quote as { ownerId?: unknown; owner?: unknown } | undefined;
+  const quote = message.quote as { ownerId?: unknown; owner?: unknown; globalMsgId?: unknown; msgId?: unknown; msg_id?: unknown } | undefined;
+  const quoteRemoteId = [quote?.globalMsgId, quote?.msgId, quote?.msg_id]
+    .filter(id => typeof id === 'string' || (typeof id === 'number' && Number.isSafeInteger(id)))
+    .map(String).find(id => /^\d{1,32}$/.test(id) && id !== '0');
   return normalizeInbound(
     {
       kind: 'zalo_personal',
@@ -61,6 +65,7 @@ export function personalZaloEvent(message: IncomingMessage) {
       albumTotal: message.albumTotal,
       mentionIds: message.mentions?.map((m) => String(m.uid)) ?? [],
       quoteOwner: String(quote?.ownerId ?? quote?.owner ?? '') || null,
+      ...(quoteRemoteId && { quoteRemoteId }),
     },
     { authenticated: true, backfill: !!message.isBackfill },
   );

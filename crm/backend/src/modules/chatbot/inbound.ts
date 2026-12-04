@@ -72,6 +72,7 @@ export async function observeChannelEvent(
     name: event.name,
     mentionIds: event.mentionIds,
     quoteOwner: event.quoteOwner,
+    ...(event.quoteRemoteId && { quoteRemoteId: event.quoteRemoteId }),
     ...(preference !== undefined && { mediaTextOnly: preference }),
   };
   const inserted =

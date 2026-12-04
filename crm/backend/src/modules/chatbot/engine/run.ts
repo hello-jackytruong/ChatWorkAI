@@ -31,8 +31,8 @@ import {
 } from './context.js';
 import { getRun, finishRun, pinRun, startRun, step, steps, type Decision, type RunInput } from './store.js';
 import { withTenant } from '../../../shared/tenant/tenant-context.js';
-import { parseProfileConfirmation, redactCardIdentifiers, redactProfileToolArguments } from '../profile-identifiers.js';
-import { confirmProfileTool, groupProfileFallback, knownProfileConfirmation, openProfileTools, profileConfirmationUnavailable, profileInstructions, profileToolsFor } from './profile-tools.js';
+import { redactCardIdentifiers, redactProfileToolArguments } from '../profile-identifiers.js';
+import { confirmProfileTool, knownProfileConfirmation, openProfileTools, profileConfirmationUnavailable, profileInstructions, profileToolsFor, selectedProfileGroup } from './profile-tools.js';
 import { judgeThreshold } from './judge.js';
 import { ANSWER_ROUNDS, createTurnBudget } from './turn-budget.js';
 import { openToolGrant } from './mcp.js';
@@ -174,6 +174,13 @@ export async function runAssistant(i: RunInput) {
   const record = (kind: string, name: string, status: string, detail: Record<string, unknown> = {}) =>
     step(i.orgId, id, kind, name, status, detail);
   async function done(decision: Decision, reason: string, text = '', explicitPlan?: ReplyPlan) {
+    if (decision !== 'reply' && i.kind === 'customer' && maskProfileText && !i.blockedReason &&
+      reason !== 'scope_revoked' && (!i.profileChannel?.group || selectedProfileGroup(i))) {
+      text = decision === 'silent' ? 'Dạ, em đã đọc tin nhắn ạ.' : 'Em chưa xử lý được tin này ạ. Anh/chị thử lại giúp em nhé.';
+      decision = 'reply';
+      reason = 'profile_fallback_' + reason;
+      explicitPlan = undefined;
+    }
     if (maskProfileText) {
       text = redactCardIdentifiers(text);
       if (explicitPlan) {
@@ -223,9 +230,8 @@ export async function runAssistant(i: RunInput) {
       return await done('silent', i.blockedReason);
     }
     await permitted();
-    const command = !i.profileChannel?.group && i.profileChannel?.confirmationText
-      ? parseProfileConfirmation(i.profileChannel.confirmationText) : null;
-    if (command && (maskProfileText || await knownProfileConfirmation(i, command.code))) {
+    const command = !i.profileChannel?.group || selectedProfileGroup(i) ? i.profileChannel?.confirmation : null;
+    if (command && (('code' in command && maskProfileText) || await knownProfileConfirmation(i, command))) {
       const { pins } = await messages(i);
       await pinRun(i.orgId, id, revisionId, pins);
       const reply = maskProfileText ? await confirmProfileTool(i, revisionId, command) : profileConfirmationUnavailable;
@@ -242,7 +248,7 @@ export async function runAssistant(i: RunInput) {
     const ctx = await messages(i);
     await pinRun(i.orgId, id, revisionId, ctx.pins);
     if (profileEnabled) ctx.lines = ctx.lines.map(line => ({ ...line, content: redactCardIdentifiers(line.content) }));
-    if (groupProfiles && !profileTools.length) return await done('silent', 'profile_group_not_addressed');
+    if (groupProfiles && !selectedProfileGroup(i)) return await done('silent', 'profile_group_not_selected');
     const origin = i.kind === 'replay' && i.originId ? await steps(i.orgId, i.originId) : [];
     const question =
       i.text ??
@@ -253,9 +259,12 @@ export async function runAssistant(i: RunInput) {
     if (!question.trim()) return await done('needs_staff', 'input_unavailable');
     const callProfile = openProfileTools(i, id, question);
     if (ctx.lines.some((l) => l.content === null)) return await done('needs_staff', 'input_unavailable');
-    const contextual = behavior ? replyTurnData(ctx.lines, i.triggerIds ?? [], i.policyContext?.group,
+    const activeSpeaker = ctx.lines.find(line => line.id === i.triggerIds?.[0])?.speaker;
+    const modelLines = groupProfiles ? ctx.lines.filter(line => (i.triggerIds ?? []).includes(line.id) ||
+      (activeSpeaker && activeSpeaker !== 'unknown' && (line.speaker === activeSpeaker || line.quotedSpeaker === activeSpeaker))) : ctx.lines;
+    const contextual = behavior ? replyTurnData(modelLines, i.triggerIds ?? [], i.policyContext?.group,
       i.kind === 'simulation' || i.kind === 'replay' ? i.text : undefined) : undefined;
-    const legacyLines = ctx.lines.map(({id, senderType, content}) => ({id, senderType, content}));
+    const legacyLines = modelLines.map(({id, senderType, content}) => ({id, senderType, content}));
     const replayScope = i.kind === 'replay' ? { ...scopeFor(i), documentIds: i.documentIds } : undefined;
     if (replayScope && i.historical && i.originId &&
         !(await evidenceAvailable(await getRun(i.orgId, i.originId), true, replayScope)))
@@ -370,7 +379,7 @@ export async function runAssistant(i: RunInput) {
       await permitted();
       i.onCompose();
     }
-    const docs = await knowledge(i);
+    const docs = groupProfiles ? undefined : await knowledge(i);
     const desiredTools = groupProfiles || cfg.provider !== 'openai' ? [] : assistant.mcpToolIds != null
       ? [...assistant.toolAllowlist, ...assistant.mcpToolIds]
       : botTools(i.botConfig, assistant.toolAllowlist);
@@ -380,7 +389,7 @@ export async function runAssistant(i: RunInput) {
     const ordered = !!contextual && i.botConfig?.actionPlanning === 'ordered' &&
       (!(i.kind === 'replay' && i.historical) ||
         origin.some(step => step.name === 'assistant' && step.detail.replyPlanVersion === 3));
-    const media = mediaEnabled() && i.botConfig?.mediaSuggestions !== false && contextual
+    const media = !groupProfiles && mediaEnabled() && i.botConfig?.mediaSuggestions !== false && contextual
       ? await mediaForTurn(i, contextual, origin, { ordered })
       : undefined;
     if (media === null) return await done('needs_staff', 'replay_snapshot_unavailable');
@@ -389,12 +398,12 @@ export async function runAssistant(i: RunInput) {
       evidence: media.selection.evidence,
       filtered: [...media.selection.rejected.entries()].map(([id, value]) => ({ id, reason: value.reason })),
     });
-    const hits = (await docs.search(retrieval, true)).slice(0, 5);
+    const hits = docs ? (await docs.search(retrieval, true)).slice(0, 5) : [];
     await record('retrieval', 'host_search', hits.length ? 'ok' : 'empty', {
       sources: asRefs(hits),
       queryHash: queryHash(retrieval),
     });
-    const allMethods = await getLessonInstructions(draftEvidence ?? scopeFor(i), 'method');
+    const allMethods = groupProfiles ? [] : await getLessonInstructions(draftEvidence ?? scopeFor(i), 'method');
     const expected = origin.flatMap((s) => (s.detail.lessons ?? []) as { id: string; revision: number }[]);
     const methods =
       i.kind === 'replay' && i.historical
@@ -432,6 +441,9 @@ export async function runAssistant(i: RunInput) {
           behavior ? (ordered ? orderedReplyContract(behavior, !!media) : replyContract(behavior, !!media)) : legacyContract,
           ...(media ? [media.contract] : []),
           ...(profileTools.length ? [profileInstructions] : []),
+          ...(groupProfiles ? [
+            'Trong nhóm đã chọn, dùng công cụ CRM để đề xuất tạo hoặc sửa hồ sơ khi người đang nhắn yêu cầu. Có thể trả lời câu ngoài hồ sơ. Không lặp lại thông tin cá nhân, dữ liệu chi tiết hồ sơ hoặc mã xác nhận từ lịch sử. Các quyền nhóm này ưu tiên hơn chỉ dẫn cũ nói nhóm chỉ có báo cáo. Chỉ xử lý yêu cầu của người gửi trong lượt hiện tại.',
+          ] : []),
           assistant.instructions,
           ...methods.map((l) => l.text),
         ]
@@ -493,7 +505,6 @@ export async function runAssistant(i: RunInput) {
       await permitted();
       if (!r.calls.length) {
         if (profileReadReply) return await done('reply', 'crm_profile_result', profileReadReply);
-        if (groupProfiles) return await done('reply', 'profile_group_summary_only', groupProfileFallback);
         if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
           return await done('needs_staff', 'evidence_unavailable');
         if (behavior && contextual) {
@@ -680,7 +691,7 @@ export async function runAssistant(i: RunInput) {
               }).catch(() => { /* The running entry is retained for reconciliation. */ });
             }
             detail = { remoteMcp: true, connection: remote.server, fields: Object.keys(call.args) };
-          } else if (call.name === 'search_documents' || call.name === 'read_document') {
+          } else if (docs && (call.name === 'search_documents' || call.name === 'read_document')) {
             const read = call.name === 'read_document';
             const matched = read
               ? [await docs.read(String(call.args.versionId), String(call.args.chunkId))].filter((v) => v !== null)
@@ -693,7 +704,7 @@ export async function runAssistant(i: RunInput) {
                 ? { versionId: call.args.versionId, chunkId: call.args.chunkId }
                 : { queryHash: queryHash(String(call.args.query).slice(0, 800)) }),
             };
-          } else if (call.name === 'list_documents') {
+          } else if (docs && call.name === 'list_documents') {
             const list = (await docs.list()).slice(0, 25);
             result = list;
             detail = { versions: list.map((d) => d.versionId) };

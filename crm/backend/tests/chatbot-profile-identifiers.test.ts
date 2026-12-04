@@ -39,5 +39,8 @@ describe('Zalo profile identifiers', () => {
     expect(parseProfileConfirmation('Xác nhận A1B2C3D4')).toEqual({ approve: true, code: 'a1b2c3d4' });
     expect(parseProfileConfirmation('hủy a1b2c3d4')).toEqual({ approve: false, code: 'a1b2c3d4' });
     expect(parseProfileConfirmation('Tôi chưa xác nhận A1B2C3D4')).toBeNull();
+    expect(parseProfileConfirmation(' OK ', '93001')).toEqual({ approve: true, quoteRemoteId: '93001' });
+    expect(parseProfileConfirmation('OK')).toBeNull();
+    expect(parseProfileConfirmation('OK để em xem lại', '93001')).toBeNull();
   });
 });

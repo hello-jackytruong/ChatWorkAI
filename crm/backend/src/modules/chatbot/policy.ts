@@ -200,7 +200,7 @@ export function inShift(config: BotConfig, date: Date, timezone: string): boolea
     ? h >= config.startTime && h < config.endTime
     : h >= config.startTime || h < config.endTime;
 }
-export function evaluatePolicy(config: BotConfig, ctx: PolicyContext) {
+export function evaluatePolicy(config: BotConfig, ctx: PolicyContext, customerProfiles = false) {
   const has = (values: ChatRef[]) => values.some((r) => equalRef(r, ctx));
   const exception = ctx.group ? undefined : config.exceptions.find((r) => equalRef(r, ctx));
   const base = {
@@ -222,7 +222,7 @@ export function evaluatePolicy(config: BotConfig, ctx: PolicyContext) {
   )
     return silent('excluded_label');
   if (!inShift(config, ctx.now, ctx.timezone)) return silent('off_hours');
-  if (ctx.group && !ctx.mentioned) {
+  if (ctx.group && !ctx.mentioned && !(customerProfiles && has(config.groups))) {
     if (config.replyWhen === 'mention') return silent('not_mentioned');
     if (config.replyWhen === 'auto') return { ...base, decision: 'judge' as const, reason: 'group_judge' };
   }
