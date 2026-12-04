@@ -24,7 +24,10 @@ export function redactCardIdentifiers<T>(value: T): T {
   return value;
 }
 
-export function parseProfileConfirmation(text: string) {
+export type ProfileConfirmation = { approve: boolean; code: string } | { approve: true; quoteRemoteId: string };
+
+export function parseProfileConfirmation(text: string, quoteRemoteId?: string): ProfileConfirmation | null {
+  if (quoteRemoteId && /^ok$/iu.test(text.trim())) return { approve: true, quoteRemoteId };
   const match = /^(xác nhận|xac nhan|hủy|huy)\s+([a-f\d]{8})$/iu.exec(text.trim());
   return match ? { approve: !/^h/iu.test(match[1]), code: match[2].toLowerCase() } : null;
 }

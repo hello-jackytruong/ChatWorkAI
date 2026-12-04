@@ -60,7 +60,7 @@ export async function executeDraftTrial(resolveViewer: () => Promise<Viewer>, or
   check(bot.assistantId === snapshot.assistantId, 'Phạm vi bot đã thay đổi.', 409);
   if (v.patNickScope) check(bot.revision === snapshot.botRevision, 'Phiên bản bot đã thay đổi.', 409);
   const context = { ...snapshot.context, now: new Date(snapshot.context.now) };
-  const decision = evaluatePolicy(snapshot.config, context);
+  const decision = evaluatePolicy(snapshot.config, context, snapshot.draft.customerProfiles === true);
   const recheck = async () => {
     try {
       const actor = await resolveViewer();

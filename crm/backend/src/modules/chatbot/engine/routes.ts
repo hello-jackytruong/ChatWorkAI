@@ -94,7 +94,7 @@ async function simulate(r: FastifyRequest) {
     mode: thread?.override ?? (bot.mode === 'human' ? 'draft' : bot.mode),
     hold: !!thread?.holdUntil && thread.holdUntil > now,
   };
-  const decision = evaluatePolicy(policy, ctx);
+  const decision = evaluatePolicy(policy, ctx, bot.customerProfiles);
   const recheck = async () => {
     const live = await viewer(r, ['chatbot', 'edit'], ['chatbot_history', 'access'], ['ai', 'access']);
     await verifyScope(live, scope);

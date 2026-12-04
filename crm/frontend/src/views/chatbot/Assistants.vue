@@ -716,7 +716,7 @@ function archive() {
             </label>
             <small v-if="form.customerProfiles" class="cb-muted">
               Bot dùng quyền CRM chung. Nếu chọn Mọi người, bất kỳ ai nhắn riêng đều có thể xem hồ sơ và xác nhận thay đổi.
-              Nhóm được chọn chỉ nhận số liệu tổng hợp khi gọi bot.
+              Nhóm được chọn có thể báo cáo, tạo và sửa hồ sơ mà không cần nhắc tên bot. Người yêu cầu xác nhận thay đổi trong cùng hội thoại.
             </small>
             <label v-for="tool in model.tools" :key="tool" class="bot-option-row">
               <input v-model="form.toolAllowlist" type="checkbox" :value="tool" :disabled="!canSelectTool(tool)" />

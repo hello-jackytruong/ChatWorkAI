@@ -9,7 +9,7 @@ import {
   privateNickContactFilter, profileContactVersion, profileCreationTarget, updateCustomerProfile, updateProfileContact,
 } from '../../customer-profiles/customer-profile-service.js';
 import { userHasGrant } from '../../rbac/permission-group-service.js';
-import { parseProfileConfirmation, redactCardIdentifiers, redactProfileToolArguments } from '../profile-identifiers.js';
+import { redactCardIdentifiers, redactProfileToolArguments, type ProfileConfirmation } from '../profile-identifiers.js';
 import { withTenant } from '../../../shared/tenant/tenant-context.js';
 import { loadBot, readThread, sendsOn } from '../store.js';
 import { step, type RunInput } from './store.js';
@@ -62,7 +62,6 @@ const statusLabels: Record<string, string> = {
 };
 const writeTools = new Set(['profile_create', 'profile_update', 'profile_contact_update']);
 export const profileConfirmationUnavailable = 'Yêu cầu không còn hiệu lực. Hãy tra cứu rồi tạo yêu cầu mới.';
-const directOnly = 'Bạn có thể nhắn riêng để tra cứu hoặc cập nhật từng hồ sơ.';
 type Proposal = {
   code: string;
   senderId: string;
@@ -95,13 +94,19 @@ function display(value: unknown) {
   return redactCardIdentifiers(statusLabels[String(value)] ?? String(value ?? 'Bỏ trống')).slice(0, 240);
 }
 
+export function selectedProfileGroup(i: RunInput) {
+  if (i.profileChannel) return i.profileChannel.group && i.profileChannel.selectedGroup;
+  const ctx = i.policyContext;
+  return !!ctx?.group && (i.kind === 'simulation' && i.assumeAllowed === true ||
+    (i.botConfig?.groups.some(group => group.accountId === ctx.accountId && group.chatId === ctx.chatId) ?? false));
+}
+
 export function profileToolsFor(i: RunInput, enabled: boolean) {
   if (!enabled || !i.accountId || !i.botId) return [];
   if (i.kind === 'simulation' || i.kind === 'draft_trial') return i.policyContext?.group
-    ? (i.policyContext.mentioned ? [tools[0]] : []) : tools;
+    ? (selectedProfileGroup(i) ? tools : []) : tools;
   if (i.kind !== 'customer' || !i.profileChannel?.senderId || !i.threadId) return [];
-  if (i.profileChannel.group) return i.profileChannel.selectedGroup && i.profileChannel.mentioned ? [tools[0]] : [];
-  return tools;
+  return !i.profileChannel.group || selectedProfileGroup(i) ? tools : [];
 }
 
 async function focusFromHistory(i: RunInput) {
@@ -126,12 +131,14 @@ function countArguments(body: Record<string, unknown>) {
 }
 
 export function openProfileTools(i: RunInput, runId: string, question: string) {
+  const group = i.profileChannel?.group === true || i.policyContext?.group === true;
   const foldedQuestion = question.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
   const usePriorFocus = /\b(?:(?:ho so|khach(?: hang)?|nguoi) (?:nay|do|tren)|this profile)\b/.test(foldedQuestion);
   let focus: string | null | undefined;
   return async (name: string, input: Record<string, unknown>): Promise<ProfileResult> => {
     const body = redactProfileToolArguments(input);
     try {
+      if (group && !selectedProfileGroup(i)) return { reply: profileConfirmationUnavailable };
       const actor = await actorFor(i);
       if (name === 'profile_count') {
         const { query, unactivated } = countArguments(body);
@@ -147,7 +154,6 @@ export function openProfileTools(i: RunInput, runId: string, question: string) {
           (query.spendingStatus ? ' Theo ghi nhận CRM. Chưa có dữ liệu chi tiêu: ' + counts.spendingCounts.UNKNOWN + '.' : '');
         return { reply };
       }
-      if (i.profileChannel?.group || i.policyContext?.group) return { reply: directOnly };
       if (name === 'profile_products') {
         return { output: await prisma.cardProduct.findMany({ where: { orgId: i.orgId, active: true },
           select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 100 }) };
@@ -160,6 +166,7 @@ export function openProfileTools(i: RunInput, runId: string, question: string) {
         if (i.profileChannel?.senderId)
           await step(i.orgId, runId, 'context', 'profile_focus', 'ok', { profileId: focus, senderId: i.profileChannel.senderId });
         if (focus) {
+          if (group) return { output: { total: 1 }, readReply: 'Đã xác định một hồ sơ. Bạn có thể yêu cầu sửa hoặc nhắn riêng để xem chi tiết.' };
           const profile = result.items[0];
           const details = [
             display(profile.contact.fullName), profile.contact.phone && 'SĐT: ' + profile.contact.phone,
@@ -214,12 +221,16 @@ export function openProfileTools(i: RunInput, runId: string, question: string) {
         select: { name: true } }) : null;
       if (productId && !product) return { reply: 'Dòng thẻ không hợp lệ hoặc đã ngừng dùng.' };
       const changes = Object.entries(fields).map(([key, value]) => {
+        if (group && ['fullName', 'phone', 'email', 'company', 'cccdLast6', 'creditLimit'].includes(key))
+          return (fieldLabels[key] ?? key) + ': đã sẵn sàng để lưu';
         const old = name === 'profile_contact_update' ? current?.contact[key as keyof NonNullable<typeof current>['contact']] :
           current?.[key as keyof typeof current];
         return (fieldLabels[key] ?? key) + ': ' + (current ? display(old) + ' → ' : '') +
           (key === 'cardProductId' && product ? display(product.name) : display(value));
       }).join('\n');
-      const summary = (current ? 'Hồ sơ ' + display(current.contact.fullName) + ' · SĐT đuôi ' +
+      const summary = (group ? (current ? 'Đề xuất sửa một hồ sơ' : 'Đề xuất tạo hồ sơ') + ' · SĐT đuôi ' +
+        (String(fields.phone ?? current?.contact.phone ?? '').replace(/\D/g, '').slice(-4) || 'chưa có') :
+        current ? 'Hồ sơ ' + display(current.contact.fullName) + ' · SĐT đuôi ' +
         (current.contact.phone?.replace(/\D/g, '').slice(-4) ?? 'chưa có') : createTarget ? 'Tạo hồ sơ cho khách đã có: ' + display(createTarget.fullName) : 'Tạo hồ sơ mới') + '\n' + changes;
       if (i.kind !== 'customer' || i.mode !== 'auto' || !sendsOn()) return { reply: summary + '\nChế độ nháp. Chưa ghi vào CRM.' };
       const code = randomBytes(4).toString('hex');
@@ -232,7 +243,8 @@ export function openProfileTools(i: RunInput, runId: string, question: string) {
         SELECT ${randomUUID()},org_id,id,${name},'profile_pending',${JSON.stringify(detail)}::jsonb,${current?.contact.id ?? null}
         FROM chatbot_runs WHERE org_id=${i.orgId} AND id=${runId} AND decision='running'
         ON CONFLICT(org_id,run_id,tool) DO NOTHING`;
-      return { reply: saved ? summary + '\nGửi “Xác nhận ' + code.toUpperCase() + '” hoặc “Hủy ' + code.toUpperCase() + '” trong 10 phút.' : profileConfirmationUnavailable };
+      return { reply: saved ? summary + '\nTrả lời trực tiếp tin này bằng “OK” hoặc gửi “Xác nhận ' + code.toUpperCase() +
+        '” trong 10 phút. Để bỏ, gửi “Hủy ' + code.toUpperCase() + '”.' : profileConfirmationUnavailable };
     } catch (error) {
       if (error instanceof CustomerProfileError) return { reply: error.message };
       throw error;
@@ -240,20 +252,31 @@ export function openProfileTools(i: RunInput, runId: string, question: string) {
   };
 }
 
-export async function knownProfileConfirmation(i: RunInput, code: string) {
+function proposalDelivery(remoteId: string) {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM chatbot_deliveries d JOIN messages m ON m.id=d.message_id AND m.conversation_id=d.thread_id
+    WHERE d.org_id=o.org_id AND d.run_id=o.run_id AND d.bot_id=r.bot_id AND d.account_id=r.account_id
+      AND d.thread_id=r.thread_id AND d.action_type='text' AND d.remote_id=${remoteId}
+      AND d.status IN ('accepted','delivered','read') AND NOT m.is_deleted
+  )`;
+}
+
+export async function knownProfileConfirmation(i: RunInput, command: ProfileConfirmation) {
   if (!i.botId || !i.accountId || !i.threadId || !i.profileChannel?.senderId) return false;
   return withTenant(i.orgId, async () => {
     const [found] = await prisma.$queryRaw<{ known: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM chatbot_operations o JOIN chatbot_runs r ON r.org_id=o.org_id AND r.id=o.run_id
         WHERE o.org_id=${i.orgId} AND r.bot_id=${i.botId!} AND r.account_id=${i.accountId!} AND r.thread_id=${i.threadId!}
-          AND o.detail->>'senderId'=${i.profileChannel!.senderId} AND o.detail->>'code'=${code}
+          AND ${'code' in command
+            ? Prisma.sql`o.detail->>'senderId'=${i.profileChannel!.senderId} AND o.detail->>'code'=${command.code}`
+            : proposalDelivery(command.quoteRemoteId)}
           AND o.status IN ('profile_pending','profile_applied','profile_cancelled')) AS known`;
     return found?.known === true;
   });
 }
 
-export async function confirmProfileTool(i: RunInput, revisionId: string | null, command: NonNullable<ReturnType<typeof parseProfileConfirmation>>) {
-  if (i.kind !== 'customer' || i.profileChannel?.group || i.mode !== 'auto' || !sendsOn() ||
+export async function confirmProfileTool(i: RunInput, revisionId: string | null, command: ProfileConfirmation) {
+  if (i.kind !== 'customer' || (i.profileChannel?.group && !selectedProfileGroup(i)) || i.mode !== 'auto' || !sendsOn() ||
     !revisionId || !i.recheck || !i.botId || !i.threadId || !i.accountId || !i.profileChannel?.senderId)
     return profileConfirmationUnavailable;
   const channel = i.profileChannel;
@@ -277,7 +300,8 @@ export async function confirmProfileTool(i: RunInput, revisionId: string | null,
         WHERE o.org_id=${i.orgId} AND r.bot_id=${botId} AND r.bot_revision=${i.botRevision!}
           AND r.revision_id=${revisionId} AND r.thread_id=${threadId} AND r.account_id=${i.accountId!}
           AND r.principal_id=${i.principalId} AND r.decision='reply'
-          AND o.detail->>'senderId'=${channel.senderId} AND o.detail->>'code'=${command.code}
+          AND o.detail->>'senderId'=${channel.senderId}
+          AND ${'code' in command ? Prisma.sql`o.detail->>'code'=${command.code}` : proposalDelivery(command.quoteRemoteId)}
           AND o.status IN ('profile_pending','profile_applied','profile_cancelled')
           AND o.created_at>now()-interval '10 minutes'
         ORDER BY o.created_at DESC LIMIT 1 FOR UPDATE OF o`;
@@ -303,5 +327,3 @@ export async function confirmProfileTool(i: RunInput, revisionId: string | null,
     throw error;
   }
 }
-
-export const groupProfileFallback = 'Trong nhóm, bot chỉ trả số liệu tổng hợp. ' + directOnly;

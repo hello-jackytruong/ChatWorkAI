@@ -196,7 +196,7 @@ async function inspectDelivery(db: Db, d: Delivery, goodSources: boolean, lock: 
     enabled: bot.enabled,
     mode,
     hold,
-  });
+  }, bot.customerProfiles);
   if (
     verdict.decision === 'silent' ||
     !(await workerCanAct(db, org, bot.principalId, account, mode)) ||
