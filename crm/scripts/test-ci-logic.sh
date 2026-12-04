@@ -21,6 +21,13 @@ npm --prefix backend test -- \
   tests/security/socket-auth.test.ts \
   tests/security/tenant-context.test.ts \
   tests/security/tenant-guard.test.ts \
+  tests/zalo-history-pages.test.ts \
+  tests/zalo-history-media.test.ts \
+  tests/zalo-history-media-access.test.ts \
+  tests/zalo-phone-transfer.test.ts \
+  tests/zalo-phone-backup.test.ts \
+  tests/zalo-phone-import.test.ts \
+  tests/zalo-phone-staging.test.ts \
   tests/zalo-ghost-fix.test.ts
 
 npm --prefix frontend test -- --exclude '**/*.dom.spec.ts'

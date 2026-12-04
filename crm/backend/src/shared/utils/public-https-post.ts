@@ -26,6 +26,16 @@ function isPublicAddress(address: string, family: number): boolean {
     !(a === 203 && b === 0 && c === 113);
 }
 
+export const lookupPublicAddress: NonNullable<RequestOptions['lookup']> = (hostname, options, callback) => {
+  lookup(hostname, { all: true, family: options.family }, (error, addresses) => {
+    if (error || !addresses.length) return callback(error ?? new Error('No destination address'), '', 0);
+    if (addresses.some(({ address, family }) => !isPublicAddress(address, family))) {
+      return callback(Object.assign(new Error('Invalid destination address'), { code: 'ECONNECTBLOCKED' }), '', 0);
+    }
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+};
+
 export async function postPublicHttps(
   destination: string,
   headers: Record<string, string>,
@@ -42,23 +52,14 @@ export async function postPublicHttps(
       agent: false, autoSelectFamily: false, method: 'POST',
       headers: { ...headers, 'Content-Length': Buffer.byteLength(body) },
       signal: AbortSignal.timeout(10_000),
-      lookup(hostname, options, callback) {
-        lookup(hostname, { all: true, family: options.family }, (error, addresses) => {
-          if (error || !addresses.length) return callback(error ?? new Error('No destination address'), '', 0);
-          if (addresses.some(({ address, family }) => !isPublicAddress(address, family))) {
-            resolve({ status: 'blocked' });
-            return callback(new Error('Invalid destination address'), '', 0);
-          }
-          callback(null, addresses[0].address, addresses[0].family);
-        });
-      },
+      lookup: lookupPublicAddress,
     };
     const req = request(url, options, (response) => {
       const status = response.statusCode ?? 0;
       resolve({ status: status === 202 ? 'accepted' : status >= 200 && status < 300 ? 'delivered' : 'failed' });
       response.destroy();
     });
-    req.on('error', () => resolve({ status: 'failed' }));
+    req.on('error', (error: NodeJS.ErrnoException) => resolve({ status: error.code === 'ECONNECTBLOCKED' ? 'blocked' : 'failed' }));
     req.end(body);
   });
 }

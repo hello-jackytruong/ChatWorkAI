@@ -15,6 +15,7 @@ import {
   type Run,
 } from '@/api/chatbot';
 import { useOptionalRouter } from '@/composables/use-optional-router';
+import { describeHistoryOperation, useZaloHistorySync } from '@/composables/use-zalo-history-sync';
 import OperationStatus from '@/components/chatbot/OperationStatus.vue';
 import AssistanceQueue from '@/components/chatbot/AssistanceQueue.vue';
 import BotWizard from '@/components/chatbot/BotWizard.vue';
@@ -316,11 +317,13 @@ function saveQuota() {
   });
 }
 const history = (b: Bot) => ({ path: '/assistants/history', query: { botId: b.id } });
+const historySync = useZaloHistorySync(operation => {
+  if (selected.value?.accountIds.includes(operation.accountId)) notice.value = describeHistoryOperation(operation);
+});
 function sync(id: string) {
   if (!selected.value?.accountIds.includes(id)) return;
   void run(async () => {
-    await api.post('/zalo-accounts/' + pathId(id) + '/sync-history', {});
-    notice.value = 'Đã yêu cầu nhập tin cũ trên tài khoản.';
+    await historySync.start(id);
   });
 }
 </script>

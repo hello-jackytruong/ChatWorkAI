@@ -1,3 +1,4 @@
+import { historyMediaStatuses } from '../zalo/zalo-history-media.js';
 import { withSendPolicy } from '../../shared/zalo-send-policy.js';
 import { BotError } from '../chatbot/policy.js';
 import { beforeManualSend,beforeExternalSend } from '../chatbot/store.js';
@@ -1383,7 +1384,7 @@ export async function chatRoutes(app: FastifyInstance) {
     }
 
     // Phase Riêng Tư 2026-05-22: redact content nếu conv main-nick + viewer không own + chưa unlock
-    const { buildPrivacyContext, redactMessage } = await import('../privacy/redact.js');
+    const { buildPrivacyContext, redactMessage, canSeeConversationContent } = await import('../privacy/redact.js');
     const privacyCtx = await buildPrivacyContext(request);
 
     const [messages, total] = await Promise.all([
@@ -1576,6 +1577,16 @@ export async function chatRoutes(app: FastifyInstance) {
       }
     }
 
+    const archivedMedia = new Map<string, Awaited<ReturnType<typeof historyMediaStatuses>>>();
+    if (canSeeConversationContent(conversation, privacyCtx)) {
+      const messageIds = ordered.filter(m => !m.isDeleted &&
+        (m.metadata as { zaloHistoryMedia?: boolean } | null)?.zaloHistoryMedia === true).map(m => m.id);
+      for (const media of await historyMediaStatuses({ orgId: user.orgId, accountId: conversation.zaloAccountId }, messageIds)) {
+        const entries = archivedMedia.get(media.messageId) ?? [];
+        entries.push(media);
+        archivedMedia.set(media.messageId, entries);
+      }
+    }
     const redacted = ordered.map((m) => {
       const r = redactMessage(m as any, conversation as any, privacyCtx);
       // PRIVACY 2026-06-11 (audit H1): senderResolved (tên/crmName/alias KH) gán SAU
@@ -1596,6 +1607,9 @@ export async function chatRoutes(app: FastifyInstance) {
       // BigInt zaloMsgIdNum → string cho JSON serialize
       return {
         ...r,
+        ...(!isRedacted && archivedMedia.has(m.id) && {
+          historyMedia: archivedMedia.get(m.id)?.map(({ messageId: _id, ...entry }) => entry),
+        }),
         reactions: enrichedReactions,
         zaloMsgIdNum: (r as any).zaloMsgIdNum?.toString() ?? null,
         senderResolved: isRedacted ? null : resolveSender(m),

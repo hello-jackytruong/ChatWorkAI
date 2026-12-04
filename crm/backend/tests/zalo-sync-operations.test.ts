@@ -17,6 +17,7 @@ const mocked = vi.hoisted(() => ({
   account: vi.fn(),
   accounts: vi.fn(),
   grant: vi.fn(),
+  historyRuns: new Map<string, { actorId: string; accountId: string; orgId: string; key: string; operation: any }>(),
 }));
 vi.mock('../src/shared/redis-client.js', () => ({ getRedis: async () => mocked.redis }));
 vi.mock('../src/shared/database/prisma-client.js', () => {
@@ -34,6 +35,20 @@ vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   },
 }));
 vi.mock('../src/modules/rbac/permission-group-service.js', () => ({ userHasGrant: mocked.grant }));
+vi.mock('../src/modules/zalo/zalo-history-repository.js', () => ({
+  readHistoryRun: async (scope: { actorId: string; accountId: string; orgId: string }, filter: { operationId?: string; key?: string; actorOnly?: boolean }) => {
+    if (filter.operationId) {
+      const row = mocked.historyRuns.get(filter.operationId);
+      return row && row.accountId === scope.accountId && row.orgId === scope.orgId && (!filter.actorOnly || row.actorId === scope.actorId) ? row.operation : null;
+    }
+    return [...mocked.historyRuns.values()].find(row => row.key === filter.key && row.actorId === scope.actorId && row.accountId === scope.accountId && row.orgId === scope.orgId)?.operation ?? null;
+  },
+  saveHistoryRun: async (scope: { actorId: string; accountId: string; orgId: string }, key: string, operation: { operationId: string }) => {
+    mocked.historyRuns.set(operation.operationId, { ...scope, key, operation });
+    return 1;
+  },
+  updateHistoryRun: vi.fn(), claimHistoryWriter: vi.fn(), historyGroupCursor: vi.fn(), saveHistoryGroupCursor: vi.fn(),
+}));
 vi.mock('../src/modules/zalo/zalo-pool.js', () => ({ zaloPool: { getInstance: mocked.api } }));
 vi.mock('../src/shared/zalo-operations.js', () => ({ zaloOps: { getAllFriends: mocked.contacts } }));
 vi.mock('../src/modules/contacts/resolve-contact.js', () => ({ resolveOrCreateContact: mocked.resolve }));
@@ -43,7 +58,7 @@ describe.runIf(process.env.CHATBOT_REDIS_TEST === '1')('Zalo sync admissions and
   let dir: string;
   let process: ChildProcess;
   let app: FastifyInstance;
-  const active = (id: string) => ({ id, orgId: 'org', ownerUserId: 'owner', status: 'connected', archivedAt: null });
+  const active = (id: string) => ({ id, orgId: 'org', ownerUserId: 'owner', status: 'connected', archivedAt: null, privacyMode: 'sub' });
   const path = (id: string) => '/api/v1/zalo-accounts/' + id + '/sync-operations';
   const submit = (id: string, target: 'history' | 'contacts', key: string) => app.inject({
     method: 'POST', url: path(id), payload: { target, idempotencyKey: key, confirm: true },
@@ -75,12 +90,177 @@ describe.runIf(process.env.CHATBOT_REDIS_TEST === '1')('Zalo sync admissions and
   });
   beforeEach(async () => {
     vi.clearAllMocks();
+    mocked.historyRuns.clear();
     await mocked.redis?.flushdb();
     mocked.grant.mockResolvedValue(true);
     mocked.actor.mockResolvedValue({ role: 'owner' });
     mocked.account.mockImplementation(async ({ where }) => where.orgId === 'org' && ['nick', 'another'].includes(where.id) ? active(where.id) : null);
     mocked.accounts.mockResolvedValue([active('nick'), active('another')]);
     mocked.resolve.mockResolvedValue({ created: true });
+  });
+
+  it('isolates maintenance from the public history lookup while sharing its account lease', async () => {
+    const account = { orgId: 'org', accountId: 'nick' };
+    const store = new ZaloSyncOperations(mocked.redis!);
+    const otherProcess = new ZaloSyncOperations(mocked.redis!);
+    const started = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
+    const work = store.maintain(account, async () => {
+      started.resolve();
+      await paused.promise;
+      return 7;
+    });
+    try {
+      await started.promise;
+      expect(await otherProcess.read(account, { target: 'history' })).toBeNull();
+      expect(await otherProcess.start(account, 'owner', 'history', 'new', true)).toBeNull();
+      expect(await otherProcess.maintain(account, async () => 99)).toBeNull();
+    } finally { paused.resolve(); }
+    expect(await work).toEqual({ value: 7 });
+    expect((await otherProcess.start(account, 'owner', 'history', 'new', true))?.requestStatus).toBe('accepted');
+  });
+
+  it('fences backup staging against cancellation and scopes phone jobs to the consenting actor', async () => {
+    const account = { orgId: 'org', accountId: 'nick' };
+    const store = new ZaloSyncOperations(mocked.redis!);
+    const stageKey = 'fixture:phone-stage';
+    const first = (await store.start(account, 'owner', 'phone-probe', 'initial', true))!.operation;
+    expect(await store.read(account, { target: 'phone-probe', actorId: 'other' })).toBeNull();
+    expect(await store.read(account, { target: 'phone-probe', actorId: 'owner' })).toEqual(first);
+    expect(await store.changePhoneStage(account, first.operationId, stageKey, Buffer.from('encrypted fixture'), 60)).toBe(1);
+    expect((await store.start(account, 'other', 'phone-probe', 'second-actor', true))?.requestStatus).toBe('busy');
+    expect(await store.cancel(account, first.operationId, first, stageKey)).toBeTruthy();
+    expect(await mocked.redis!.exists(stageKey)).toBe(0);
+    expect(await store.changePhoneStage(account, first.operationId, stageKey, Buffer.from('stale fixture'), 60)).toBe(0);
+    const second = (await store.start(account, 'other', 'phone-probe', 'new', true))!.operation;
+    await store.changePhoneStage(account, second.operationId, stageKey, Buffer.from('new fixture'), 60);
+    expect(await store.changePhoneStage(account, first.operationId, stageKey)).toBe(0);
+    expect(await mocked.redis!.exists(stageKey)).toBe(1);
+  });
+
+  it('keeps a phone probe private and refuses a same-organization administrator who is not the nick owner', async () => {
+    vi.stubEnv('ZALO_PHONE_PROBE_ACCOUNT_ID', 'nick');
+    vi.stubEnv('ZALO_PHONE_PROBE_HOSTS', 'download.zalo.me');
+    const account = { orgId: 'org', accountId: 'nick' };
+    const store = new ZaloSyncOperations(mocked.redis!);
+    const job = await store.start(account, 'owner', 'phone-probe', 'probe', true);
+    const operationId = job!.operation.operationId;
+    try {
+      expect((await app.inject({ url: path('nick') })).json()).toEqual({ operation: null });
+      expect((await app.inject({ url: path('nick') + '/' + operationId })).statusCode).toBe(404);
+      const target = '/api/v1/zalo-accounts/nick/phone-history-probe';
+      const testAccount = { ...active('nick'), privacyMode: 'sub' };
+      mocked.account.mockResolvedValueOnce({ ...testAccount, ownerUserId: 'other-owner' });
+      expect((await app.inject({ url: target })).json()).toEqual({ enabled: false });
+      mocked.account.mockResolvedValueOnce(testAccount);
+      expect((await app.inject({ url: target })).json()).toMatchObject({ enabled: true, operation: { operationId } });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('enables phone sync on every owned nick even with old account and feature flags present', async () => {
+    vi.stubEnv('ZALO_PHONE_PROBE_ACCOUNT_ID', 'nick');
+    vi.stubEnv('ZALO_PHONE_SYNC_ENABLED', '0');
+    try {
+      for (const id of ['nick', 'another']) {
+        const response = await app.inject({ url: '/api/v1/zalo-accounts/' + id + '/phone-history-probe' });
+        expect(response.json()).toEqual({ enabled: true, retained: false, operation: null });
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('cancels an active run without allowing the unblocked runner to overwrite it', async () => {
+    const account = { orgId: 'org', accountId: 'nick' };
+    const store = new ZaloSyncOperations(mocked.redis!);
+    const started = Promise.withResolvers<void>();
+    const continueRun = Promise.withResolvers<void>();
+    const admission = await store.start(account, 'owner', 'history', 'cancel-me', true);
+    const id = admission!.operation.operationId;
+    const runner = store.run(account, id, async checkpoint => {
+      started.resolve();
+      await continueRun.promise;
+      await checkpoint();
+      return { status: 'completed' };
+    });
+    try {
+      await started.promise;
+      const running = await store.read(account, { operationId: id });
+      await expect(store.cancel(account, id, running!)).resolves.toMatchObject({ code: 'ZALO_SYNC_CANCELLED' });
+    } finally { continueRun.resolve(); }
+    await expect(runner).resolves.toBeNull();
+    await expect(store.read(account, { operationId: id })).resolves.toMatchObject({ code: 'ZALO_SYNC_CANCELLED' });
+  });
+
+  it('does not acknowledge a pre-existing Redis admission until its durable receipt is recorded', async () => {
+    const account = { orgId: 'org', accountId: 'nick' };
+    const store = new ZaloSyncOperations(mocked.redis!);
+    mocked.api.mockReturnValue({ api: {}, status: 'connected', orgId: 'org', epoch: 1 });
+    const reserved = await store.start(account, 'owner', 'history', 'waiting-for-receipt', true);
+    const beforeCommit = await submit('nick', 'history', 'waiting-for-receipt');
+    expect(beforeCommit.statusCode).toBe(503);
+    expect(beforeCommit.json()).toMatchObject({ code: 'ZALO_SYNC_RECEIPT_PENDING' });
+
+    const id = reserved!.operation.operationId;
+    mocked.historyRuns.set(id, { ...account, actorId: 'owner', key: 'waiting-for-receipt', operation: reserved!.operation });
+    const afterCommit = await submit('nick', 'history', 'waiting-for-receipt');
+    expect(afterCommit.statusCode).toBe(202);
+    expect(afterCommit.json()).toMatchObject({ requestStatus: 'existing', operation: { operationId: id } });
+  });
+  it('runs both sources under the same requested operation and keeps their results separate', async () => {
+    vi.stubEnv('ZALO_PHONE_PROBE_ACCOUNT_ID', 'nick');
+    vi.stubEnv('ZALO_PHONE_PROBE_HOSTS', '');
+    vi.stubEnv('ZALO_PHONE_PROBE_DISCOVER_HOST', '1');
+    const listener = new EventEmitter();
+    const requestOldMessages = vi.fn(() => queueMicrotask(() => listener.emit('old_messages', [], 0, false)));
+    Object.assign(listener, { requestOldMessages });
+    const getAllGroups = vi.fn().mockResolvedValue({ gridVerMap: {} });
+    const api = {
+      listener, getAllGroups, getAllFriends: vi.fn().mockResolvedValue([]),
+      requestSyncFromPhone: async ({ publicKeyBase64 }: { publicKeyBase64: string }) => {
+        queueMicrotask(() => {
+          listener.emit('sync_event', { type: 'user_confirm', data: { public_key: publicKeyBase64, user_action: 1 } });
+          listener.emit('sync_event', { type: 'syncmsg_info', data: { public_key: publicKeyBase64,
+            url: 'https://trans-bin.zaloapp.com/fixture', file_size: 32, from_seq_id: 0, is_full_transfer: 1,
+            encrypted_key: 'fixture', checksum_code: 'fixture' } });
+        });
+        return { success: true };
+      },
+      cancelPullMobile: vi.fn().mockResolvedValue({}),
+    };
+    mocked.api.mockReturnValue({ api, status: 'connected', orgId: 'org', epoch: 1 });
+    const path = '/api/v1/zalo-accounts/nick/phone-history-probe';
+    try {
+      const response = await app.inject({ method: 'POST', url: path,
+        payload: { syncAll: true, confirm: true, idempotencyKey: 'both-sources' } });
+      expect(response.statusCode, response.body).toBe(202);
+      await vi.waitFor(async () => {
+        const status = (await app.inject({ url: path })).json().operation;
+        expect(status).toMatchObject({ status: 'partial', sources: {
+          phone: { code: 'ZALO_PHONE_BACKUP_HOST_OBSERVED' },
+          history: { result: { dmPagesRequested: 1, messagesBackfilled: 0 } },
+        } });
+      });
+      expect(getAllGroups).toHaveBeenCalledOnce();
+      expect(requestOldMessages).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('publishes live progress before completion', async () => {
+    const store = new ZaloSyncOperations(mocked.redis!);
+    const account = { orgId: 'org', accountId: 'nick' };
+    const job = await store.start(account, 'owner', 'history', 'live-progress', true);
+    const id = job!.operation.operationId;
+    const paused = Promise.withResolvers<void>();
+    const run = store.run(account, id, async (_check, progress) => {
+      await progress({ messagesBackfilled: 14 });
+      await paused.promise;
+      return { status: 'completed', result: { messagesBackfilled: 15 } };
+    });
+    try {
+      await vi.waitFor(async () => expect(await store.read(account, { operationId: id }))
+        .toMatchObject({ status: 'pending', result: { messagesBackfilled: 14 } }));
+    } finally { paused.resolve(); await run; }
+    await expect(store.read(account, { operationId: id }))
+      .resolves.toMatchObject({ status: 'completed', result: { messagesBackfilled: 15 } });
   });
 
   it('acknowledges history during a paused SDK call, dedupes requests and reports incomplete work', async () => {
@@ -96,8 +276,10 @@ describe.runIf(process.env.CHATBOT_REDIS_TEST === '1')('Zalo sync admissions and
     const { operationId } = first.json().operation;
     try {
       await vi.waitFor(() => expect(getGroups).toHaveBeenCalledOnce());
-      const repeat = await submit('nick', 'history', 'other-intent');
+      const repeat = await submit('nick', 'history', 'intent');
       expect(repeat.json()).toMatchObject({ requestStatus: 'existing', operation: { operationId, status: 'pending' } });
+      const other = await submit('nick', 'history', 'other-intent');
+      expect(other.json()).toMatchObject({ requestStatus: 'busy', operation: { operationId, status: 'pending' } });
       expect((await submit('nick', 'contacts', 'intent')).json()).toMatchObject({ code: 'ZALO_SYNC_KEY_CONFLICT' });
       expect((await app.inject({ method: 'POST', url: '/api/v1/zalo-accounts/nick/sync-history' })).statusCode).toBe(409);
       const busy = await submit('nick', 'contacts', 'contact-intent');

@@ -11,6 +11,10 @@ import { handleIncomingMessage } from '../chat/message-handler.js';
 import { detectContentType, extractAlbumInfo } from './zalo-message-helpers.js';
 import { withTenant, runSystemQuery } from '../../shared/tenant/tenant-context.js';
 
+import { getRedis } from '../../shared/redis-client.js';
+import { claimHistoryWriter } from './zalo-history-repository.js';
+import { ZaloSyncOperations } from './zalo-sync-operations.js';
+
 const SYNC_INTERVAL_MS = 5 * 60_000; // 5 minutes
 const MAX_GROUPS_PER_SYNC = 20;
 const MESSAGES_PER_GROUP = 50;
@@ -22,7 +26,7 @@ const syncIntervals = new Map<string, ReturnType<typeof setInterval>>();
  * Sync recent group messages for one account.
  * Returns the number of newly inserted messages.
  */
-async function syncGroupMessages(api: any, accountId: string): Promise<number> {
+async function syncGroupMessages(api: any, accountId: string, isCurrent: () => boolean): Promise<number> {
   // Lookup org của account TRƯỚC khi có tenant context (account-by-id, cross-org discovery).
   const account = await runSystemQuery(() =>
     prisma.zaloAccount.findUnique({
@@ -33,10 +37,19 @@ async function syncGroupMessages(api: any, accountId: string): Promise<number> {
   if (!account) return 0;
 
   // Toàn bộ phần sync org-scoped chạy trong tenant context của account.
-  return withTenant(account.orgId, () => syncGroupMessagesInOrg(api, accountId));
+  const redis = await getRedis();
+  if (redis?.status !== 'ready') return 0;
+  const result = await withTenant(account.orgId, () => new ZaloSyncOperations(redis).maintain(
+    { orgId: account.orgId, accountId }, lease => syncGroupMessagesInOrg(api, accountId, account.orgId, async () => {
+      await lease();
+      if (!isCurrent()) throw new Error('ZALO_SYNC_SESSION_CHANGED');
+    }),
+  ));
+  return result?.value ?? 0;
 }
 
-async function syncGroupMessagesInOrg(api: any, accountId: string): Promise<number> {
+async function syncGroupMessagesInOrg(api: any, accountId: string, orgId: string, checkpoint: () => Promise<void>): Promise<number> {
+  const historyWriter = await claimHistoryWriter({ orgId, accountId }, checkpoint);
   // Get most recently active group conversations
   const groupConvs = await prisma.conversation.findMany({
     where: { zaloAccountId: accountId, threadType: 'group' },
@@ -48,6 +61,7 @@ async function syncGroupMessagesInOrg(api: any, accountId: string): Promise<numb
   let synced = 0;
 
   for (const conv of groupConvs) {
+    await checkpoint();
     try {
       const history = await api.getGroupChatHistory(conv.externalThreadId, MESSAGES_PER_GROUP);
       const messages = history?.groupMsgs || history?.data?.groupMsgs || [];
@@ -76,6 +90,7 @@ async function syncGroupMessagesInOrg(api: any, accountId: string): Promise<numb
         const contentType = detectContentType(msg.data?.msgType, rawContent);
         const album = extractAlbumInfo(contentType, rawContent);
 
+        await checkpoint();
         const result = await handleIncomingMessage({
           accountId,
           senderUid: String(msg.data?.uidFrom || ''),
@@ -92,7 +107,7 @@ async function syncGroupMessagesInOrg(api: any, accountId: string): Promise<numb
           albumKey: album.albumKey,
           albumIndex: album.albumIndex,
           albumTotal: album.albumTotal,
-          isBackfill: true,
+          isBackfill: true, historyWriter, throwOnFailure: true,
         });
 
         if (result) synced++;
@@ -106,13 +121,13 @@ async function syncGroupMessagesInOrg(api: any, accountId: string): Promise<numb
 }
 
 /** Start periodic group sync for an account. */
-export function startMessageSync(api: any, accountId: string): void {
+export function startMessageSync(api: any, accountId: string, isCurrent: () => boolean): void {
   // Don't start duplicate sync
   if (syncIntervals.has(accountId)) return;
 
   const interval = setInterval(async () => {
     try {
-      const count = await syncGroupMessages(api, accountId);
+      const count = await syncGroupMessages(api, accountId, isCurrent);
       if (count > 0) {
         logger.info(`[sync:${accountId}] Backfilled ${count} group messages`);
       }

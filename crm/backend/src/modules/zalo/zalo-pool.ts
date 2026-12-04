@@ -333,7 +333,7 @@ class ZaloAccountPool {
       });
 
       // Fire-and-forget: initial history backfill on first login (empty DB)
-      backfillIfEmpty(api, accountId).catch((err) => {
+      backfillIfEmpty(api, accountId, () => isCurrentEpoch() && this.instances.get(accountId)?.api === api).catch((err) => {
         logger.warn(`[zalo:${accountId}] Initial history backfill failed:`, err);
       });
 
@@ -569,7 +569,10 @@ class ZaloAccountPool {
     });
 
     // Start periodic group message sync backup
-    startMessageSync(api, accountId);
+    startMessageSync(api, accountId, () => {
+      const owner = this.instances.get(accountId);
+      return !!owner && owner.api === api && owner.status === 'connected';
+    });
   }
 
   // Persist session credentials to DB

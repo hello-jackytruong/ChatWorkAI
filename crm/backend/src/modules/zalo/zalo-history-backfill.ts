@@ -8,43 +8,21 @@
  * Idempotent: re-running is safe — message-handler dedup guards prevent duplicates.
  * Fire-and-forget callable: errors are logged, not propagated.
  */
-import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { handleIncomingMessage } from '../chat/message-handler.js';
 import { detectContentType, extractAlbumInfo } from './zalo-message-helpers.js';
 
-const MAX_GROUPS = 50;
+import { getRedis } from '../../shared/redis-client.js';
+import { claimHistoryWriter, type HistoryWriter } from './zalo-history-repository.js';
+import { ZaloSyncOperations } from './zalo-sync-operations.js';
+import { groupHistoryEntries, scanGroupHistory } from './zalo-history-pages.js';
+
+const INITIAL_GROUP_LIMIT = 50;
 const MESSAGES_PER_GROUP = 50;
-const DM_MAX_PAGES = 50;
+const INITIAL_DM_PAGES = 50;
 const DM_PAGE_TIMEOUT_MS = 15_000;
-
-/**
- * Multi-cursor strategy ported from openzca CLI `getRecentPageCursors`.
- * Tries oldest-by-ts / last-in-array / first-in-array — different cursors
- * sometimes unlock different next-page slices from Zalo.
- */
-function pickNextCursors(messages: any[]): string[] {
-  const cursors: string[] = [];
-  const seen = new Set<string>();
-  const add = (c: string) => {
-    const v = c.trim();
-    if (!v || seen.has(v)) return;
-    seen.add(v); cursors.push(v);
-  };
-  const cursorOf = (m: any): string => String(m?.data?.msgId || m?.data?.actionId || m?.data?.cliMsgId || '');
-
-  // Oldest by timestamp
-  let oldest: any = null;
-  for (const m of messages) {
-    const ts = parseInt(m?.data?.ts || '0');
-    if (!oldest || ts < parseInt(oldest?.data?.ts || '0')) oldest = m;
-  }
-  if (oldest) add(cursorOf(oldest));
-  add(cursorOf(messages[messages.length - 1]));
-  add(cursorOf(messages[0]));
-  return cursors;
-}
 
 // ThreadType from zca-js: 0 = User (DM), 1 = Group
 const THREAD_TYPE_USER = 0;
@@ -55,9 +33,28 @@ export interface BackfillResult {
   messagesBackfilled: number;
   dmPagesRequested: number;
   errors: number;
+  groupPagesRequested?: number;
+  groupsRestricted?: number;
+  oldestMessageAt?: number;
+  newestMessageAt?: number;
 }
 
-type StrictBackfill = { result: BackfillResult; checkpoint: () => Promise<void> };
+type StrictBackfill = {
+  result: BackfillResult;
+  checkpoint: () => Promise<void>;
+  fenceCheck?: () => Promise<void>;
+  progress?: () => Promise<void>;
+  groupCursor?: (groupId: string) => Promise<string | null>;
+  saveGroupCursor?: (groupId: string, cursor: string) => Promise<void>;
+};
+const consumedListeners = new WeakSet<object>();
+export const isHistoryPageClaimed = (listener: object, threadType: number) =>
+  threadType === THREAD_TYPE_USER && consumedListeners.has(listener);
+
+function recordRange(result: BackfillResult, timestamp: number) {
+  result.oldestMessageAt = Math.min(result.oldestMessageAt ?? timestamp, timestamp);
+  result.newestMessageAt = Math.max(result.newestMessageAt ?? timestamp, timestamp);
+}
 interface PumpStats {
   pagesRequested: number; messagesInserted: number; messagesReceived: number; errors: number;
 }
@@ -67,8 +64,9 @@ interface PumpStats {
  * incoming batch via `handleIncomingMessage`. This bypasses the main listener's
  * `old_messages` handler so insertion is deterministic and counted.
  */
-async function pumpOldMessages(api: any, threadType: number, accountId: string, strict?: StrictBackfill): Promise<PumpStats> {
+async function pumpOldMessages(api: any, threadType: number, accountId: string, strict?: StrictBackfill, maintenanceCheckpoint?: () => Promise<void>, writer?: HistoryWriter): Promise<PumpStats> {
   return new Promise((resolve, reject) => {
+    const checkpoint = strict?.checkpoint ?? maintenanceCheckpoint;
     const stats: PumpStats = { pagesRequested: 0, messagesInserted: 0, messagesReceived: 0, errors: 0 };
     const requestedCursors = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -78,7 +76,8 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
     const finish = (error?: unknown) => {
       if (finished) return;
       finished = true;
-      try { api.listener.off?.('old_messages', onPage); } catch {}
+      api.listener.off?.('old_messages', onPage);
+      consumedListeners.delete(api.listener);
       if (timer) clearTimeout(timer);
       if (error) reject(error);
       else resolve(stats);
@@ -96,11 +95,11 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
       const c = (cursor ?? '').trim();
       if (c && requestedCursors.has(c)) return false;
       if (c) requestedCursors.add(c);
-      if (strict) await strict.checkpoint();
+      await checkpoint?.();
       try {
-        api.listener.requestOldMessages(threadType, c || null);
         stats.pagesRequested++;
         resetIdleTimer();
+        api.listener.requestOldMessages(threadType, c || null);
         return true;
       } catch (err) {
         logger.warn(`[backfill:${accountId}] requestOldMessages failed:`, err);
@@ -108,14 +107,18 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
       }
     };
 
-    const onPage = async (messages: any[], type: number) => {
-      if (finished || type !== threadType || (strict && handling)) return;
-      if (!Array.isArray(messages) || messages.length === 0) { finish(); return; }
-      if (strict) {
-        handling = true;
-        if (timer) clearTimeout(timer);
-        try { await strict.checkpoint(); } catch (error) { finish(error); return; }
+    const onPage = AsyncLocalStorage.bind(async (messages: any[], type: number, hasMore?: boolean) => {
+      if (finished || type !== threadType || handling) return;
+      handling = true;
+      if (timer) clearTimeout(timer);
+      if (!Array.isArray(messages) || messages.length === 0) {
+        // The SDK also emits false when the provider marker is absent.
+        // An empty page cannot prove that all historical messages were available.
+        if (strict || hasMore !== false) stats.errors++;
+        finish();
+        return;
       }
+      try { await checkpoint?.(); } catch (error) { finish(error); return; }
 
       const threadTypeLabel = threadType === THREAD_TYPE_USER ? 'user' : 'group';
       stats.messagesReceived += messages.length;
@@ -128,7 +131,13 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
           const isSelf = Boolean(m?.isSelf);
           const senderUid = String(m?.data?.uidFrom || '');
           const threadId = String(m?.threadId || (isSelf ? m?.data?.idTo : senderUid) || '');
-          if (!threadId) continue;
+          const id = String(m?.data?.msgId ?? '');
+          const timestamp = Number(m?.data?.ts);
+          if (!threadId || !senderUid || !id || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
+            stats.errors++;
+            continue;
+          }
+          await checkpoint?.();
 
           const rawContent = m?.data?.content;
           const content =
@@ -142,8 +151,9 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
             senderName: m?.data?.dName || '',
             content,
             contentType,
-            msgId: String(m?.data?.msgId || m?.data?.cliMsgId || ''),
-            timestamp: parseInt(m?.data?.ts || String(Date.now())),
+            msgId: id,
+            cliMsgId: m?.data?.cliMsgId ? String(m.data.cliMsgId) : undefined,
+            timestamp,
             isSelf,
             threadId,
             threadType: threadTypeLabel as 'user' | 'group',
@@ -153,7 +163,9 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
             albumIndex: album.albumIndex,
             albumTotal: album.albumTotal,
             isBackfill: true,
+            throwOnFailure: !!checkpoint, historyWriter: writer, archiveHistoryMedia: !!strict,
           });
+          if (strict) recordRange(strict.result, timestamp);
           if (inserted) {
             stats.messagesInserted++;
             if (strict) strict.result.messagesBackfilled++;
@@ -164,31 +176,38 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
         }
       }
 
-      if (stats.pagesRequested >= DM_MAX_PAGES) {
-        if (strict) stats.errors++;
-        finish();
-        return;
-      }
-
-      // Try multi-cursor candidates — different cursors may unlock different
-      // page slices (oldest-by-ts / last / first).
-      const candidates = pickNextCursors(messages);
-      let requested = false;
-      handling = false;
       try {
-        for (const c of candidates) {
-          if (await requestPage(c)) { requested = true; break; }
+        if (strict) {
+          strict.result.dmPagesRequested = stats.pagesRequested;
+          await strict.progress?.();
         }
+        if (hasMore === false) {
+          if (strict) stats.errors++; // The public event has no request correlation or coverage marker.
+          finish();
+          return;
+        }
+        if (hasMore !== true || (!strict && stats.pagesRequested >= INITIAL_DM_PAGES)) {
+          stats.errors++;
+          finish();
+          return;
+        }
+        // The pinned SDK supplies hasMore, but no correlation or cursor field.
+        // Its source-level SDK contract uses the final row's actionId.
+        const next = String(messages.at(-1)?.data?.actionId ?? '');
+        handling = false;
+        if (/^\d+$/.test(next) && await requestPage(next)) return;
+        stats.errors++;
+        finish();
       } catch (error) {
         finish(error);
-        return;
       }
-      if (!requested) {
-        if (strict) stats.errors++;
-        finish();
-      }
-    };
+    });
 
+    if (consumedListeners.has(api.listener)) {
+      resolve({ ...stats, errors: 1 });
+      return;
+    }
+    consumedListeners.add(api.listener);
     api.listener.on('old_messages', onPage);
     void requestPage(null).then(requested => {
       if (requested) return;
@@ -198,7 +217,10 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
   });
 }
 
-export async function backfillAccountHistory(api: any, accountId: string, strict?: StrictBackfill): Promise<BackfillResult> {
+export async function backfillAccountHistory(api: any, accountId: string, strict?: StrictBackfill, maintenanceCheckpoint?: () => Promise<void>,
+  maintenanceFence?: () => Promise<void>,
+): Promise<BackfillResult> {
+  const checkpoint = strict?.checkpoint ?? maintenanceCheckpoint;
   const result: BackfillResult = strict?.result ?? {
     friendsSynced: 0,
     groupsSynced: 0,
@@ -217,12 +239,17 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
     return result;
   }
 
+  await checkpoint?.();
+  const fence = strict?.fenceCheck ?? maintenanceFence ?? checkpoint;
+  const writer = fence ? await claimHistoryWriter({ orgId: account.orgId, accountId }, fence) : undefined;
+
   // ── 1. Sync friends → contacts ─────────────────────────────────────────
-  if (strict) await strict.checkpoint();
+  await checkpoint?.();
   try {
     const friendsRaw = await api.getAllFriends();
     const friends = Array.isArray(friendsRaw) ? friendsRaw : Object.values(friendsRaw || {});
     for (const friend of friends as any[]) {
+      await checkpoint?.();
       const uid = String(friend?.userId || friend?.uid || '');
       if (!uid) continue;
 
@@ -258,38 +285,38 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
   }
 
   // ── 2. Sync groups → conversations + history ───────────────────────────
-  let groups: any[] = [];
-  if (strict) await strict.checkpoint();
+  let groups: ReturnType<typeof groupHistoryEntries> = [];
+  await checkpoint?.();
   try {
     const groupsRaw = await api.getAllGroups();
-    // getAllGroups returns { gridVerMap: {...}, gridInfoMap: { groupId: { groupInfo... } } }
-    const gridInfoMap = groupsRaw?.gridInfoMap || groupsRaw || {};
-    groups = Object.values(gridInfoMap) as any[];
+    groups = groupHistoryEntries(groupsRaw);
   } catch (err) {
     result.errors++;
     logger.warn(`[backfill:${accountId}] getAllGroups failed:`, err);
-    return result;
   }
 
-  const groupSubset = groups.slice(0, MAX_GROUPS);
-  if (strict && groups.length > groupSubset.length) result.errors++;
+  const groupSubset = strict ? groups : groups.slice(0, INITIAL_GROUP_LIMIT);
   for (const group of groupSubset) {
-    const groupId = String(group?.groupId || group?.id || '');
+    const groupId = group.groupId;
     if (!groupId) continue;
-    if (strict) await strict.checkpoint();
+    await checkpoint?.();
 
     try {
-      const groupName = group?.name || group?.groupName || 'Nhóm';
+      const groupName = group.name || group.groupName;
       const groupAvatar = group?.avt || group?.avatar || null;
       const membersCount = group?.totalMember ?? group?.memberCount ?? null;
 
-      const history = await api.getGroupChatHistory(groupId, MESSAGES_PER_GROUP);
-      const messages = history?.groupMsgs || history?.data?.groupMsgs || [];
-
-      for (const msg of messages as any[]) {
+      const visit = async (messages: any[]) => {
+        const beforeErrors = result.errors;
+        for (const msg of messages) {
         try {
-          const zaloMsgId = String(msg?.data?.msgId || msg?.data?.cliMsgId || '');
-          if (!zaloMsgId) continue;
+          const zaloMsgId = String(msg?.data?.msgId ?? '');
+          const timestamp = Number(msg?.data?.ts);
+          if (!zaloMsgId || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
+            result.errors++;
+            continue;
+          }
+          await checkpoint?.();
 
           const rawContent = msg?.data?.content;
           const content =
@@ -304,7 +331,7 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
             content,
             contentType,
             msgId: zaloMsgId,
-            timestamp: parseInt(msg?.data?.ts || String(Date.now())),
+            timestamp,
             isSelf: Boolean(msg?.isSelf),
             threadId: groupId,
             threadType: 'group',
@@ -317,12 +344,43 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
             albumIndex: album.albumIndex,
             albumTotal: album.albumTotal,
             isBackfill: true,
+            throwOnFailure: !!checkpoint, historyWriter: writer, archiveHistoryMedia: !!strict,
           });
+          recordRange(result, timestamp);
           if (inserted) result.messagesBackfilled++;
         } catch (err) {
           result.errors++;
           logger.warn(`[backfill:${accountId}] Group ${groupId} message insert failed:`, err);
         }
+        }
+        if (strict) {
+          await strict.progress?.();
+          if (result.errors > beforeErrors) throw new Error('ZALO_HISTORY_PAGE_INCOMPLETE');
+        }
+      };
+      if (strict) {
+        const cursor = await strict.groupCursor?.(groupId);
+        if (cursor === 'done') continue;
+        const scan = await scanGroupHistory(async cursor => {
+          await strict.checkpoint();
+          const page = await api.getGroupChatHistory(groupId, {
+            count: MESSAGES_PER_GROUP, maxPages: 1, cursor, useOldEndpoint: cursor !== '0',
+          });
+          result.groupPagesRequested = (result.groupPagesRequested ?? 0) + 1;
+          await strict.checkpoint();
+          return page;
+        }, visit, {
+          cursor: cursor ?? '0',
+          save: async next => {
+            await strict.checkpoint();
+            if (strict.saveGroupCursor && writer) await writer(() => strict.saveGroupCursor!(groupId, next));
+          },
+        });
+        if (!scan.complete) result.errors++;
+        if (scan.restricted) result.groupsRestricted = (result.groupsRestricted ?? 0) + 1;
+      } else {
+        const page = await api.getGroupChatHistory(groupId, MESSAGES_PER_GROUP);
+        await visit(page?.groupMsgs || page?.data?.groupMsgs || []);
       }
       result.groupsSynced++;
     } catch (err) {
@@ -335,16 +393,14 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
   // Zalo pushes batches via `old_messages` event; the listener handler in
   // zalo-listener-factory persists them. We only drive cursor pagination.
   let dmReceived = 0;
-  if (strict) await strict.checkpoint();
+  await checkpoint?.();
   try {
     if (api?.listener?.requestOldMessages) {
-      const stats = await pumpOldMessages(api, THREAD_TYPE_USER, accountId, strict);
+      const stats = await pumpOldMessages(api, THREAD_TYPE_USER, accountId, strict, maintenanceCheckpoint, writer);
       result.dmPagesRequested = stats.pagesRequested;
       dmReceived = stats.messagesReceived;
-      // Count by raw received — main listener may win the insert race, but
-      // the message still ends up in DB. messagesInserted alone undercounts.
-      if (strict) result.errors += stats.errors;
-      else result.messagesBackfilled += stats.messagesReceived;
+      result.errors += stats.errors;
+      if (!strict) result.messagesBackfilled += stats.messagesInserted;
     } else {
       if (strict) result.errors++;
       logger.warn(`[backfill:${accountId}] api.listener.requestOldMessages unavailable — skipping DM backfill`);
@@ -376,11 +432,21 @@ export async function backfillAccountHistory(api: any, accountId: string, strict
  * Backfill only if account has no conversations yet (first-time login).
  * Returns true if backfill was triggered.
  */
-export async function backfillIfEmpty(api: any, accountId: string): Promise<boolean> {
+export async function backfillIfEmpty(api: any, accountId: string, isCurrent: () => boolean): Promise<boolean> {
   const existing = await prisma.conversation.count({ where: { zaloAccountId: accountId } });
   if (existing > 0) return false;
 
-  logger.info(`[backfill:${accountId}] Empty conversation set detected — starting initial backfill`);
-  await backfillAccountHistory(api, accountId);
-  return true;
+  const account = await prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } });
+  const redis = await getRedis();
+  if (!account || redis?.status !== 'ready') return false;
+  const result = await new ZaloSyncOperations(redis).maintain({ orgId: account.orgId, accountId }, async checkpoint => {
+    const existing = await prisma.conversation.count({ where: { zaloAccountId: accountId } });
+    if (existing > 0) return false;
+    await backfillAccountHistory(api, accountId, undefined, async () => {
+      await checkpoint();
+      if (!isCurrent()) throw new Error('ZALO_SYNC_SESSION_CHANGED');
+    });
+    return true;
+  });
+  return result?.value ?? false;
 }

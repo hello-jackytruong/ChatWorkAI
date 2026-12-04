@@ -1,3 +1,4 @@
+import { isHistoryPageClaimed } from './zalo-history-backfill.js';
 import { emitNickEvent } from '../../shared/realtime/emit-scoped.js';
 import { groupInfoCache } from './group-info-cache.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
@@ -415,20 +416,6 @@ export function attachZaloListener(ctx: ListenerContext): void {
       .catch(err => logger.warn('[group-roster] reconnect refresh failed', err));
     logger.info(`[zalo:${accountId}] Listener connected`);
   });
-
-  // DEBUG 2026-05-22: catch-all log để verify ListenerEvents nào fire trong thực tế.
-  // Wrap listener.emit để intercept TẤT CẢ event names. Bỏ sau khi xác minh xong.
-  const _origEmit = (listener as any).emit?.bind(listener);
-  if (_origEmit) {
-    (listener as any).emit = function (eventName: string, ...args: any[]) {
-      if (eventName !== 'message' && eventName !== 'old_messages' && eventName !== 'connected') {
-        try {
-          logger.info(`[zalo:${accountId}] 🎯 SDK emit '${eventName}' — args[0]=`, JSON.stringify(args[0])?.slice(0, 300));
-        } catch { /* ignore log error */ }
-      }
-      return _origEmit(eventName, ...args);
-    };
-  }
 
   // ─── WAVE 1+2 (2026-05-21) — typing / seen / delivered / disconnected ───────
   // Trước đây SDK fire 4 events này mà code không subscribe → bỏ phí payload.
@@ -867,6 +854,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
 
   // Backfill messages delivered on reconnect (missed while disconnected)
   listener.on('old_messages', async (messages: any[], type: number) => {
+    if (isHistoryPageClaimed(listener, type)) return;
     const threadType = type === 1 ? 'group' : 'user';
     logger.info(`[zalo:${accountId}] Received ${messages.length} old ${threadType} messages`);
 

@@ -20,6 +20,7 @@
  *                                                  cascade: blob + album_item + usage_event
  *                                                  ⚠️ byte MinIO GIỮ NGUYÊN
  */
+import { cleanHistoryMediaObjects } from '../zalo/zalo-history-media.js';
 import cron from 'node-cron';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { withTenant } from '../../shared/tenant/tenant-context.js';
@@ -39,6 +40,7 @@ export function startMediaTrashGcCron(): void {
     logger.info(`[media-trash-gc] Bắt đầu dọn thùng rác Media (dryRun=${isDryRun()})...`);
     try {
       await runMediaTrashGc();
+      await cleanHistoryMediaObjects();
     } catch (err) {
       logger.error('[media-trash-gc] lỗi:', err);
     }

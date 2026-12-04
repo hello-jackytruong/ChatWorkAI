@@ -206,17 +206,26 @@
           </div>
         </section>
 
+        <section v-if="modelValue" class="d-section">
+          <PhoneHistoryProbe
+            :account-id="account.id"
+            :connected="account.liveStatus === 'connected'"
+            :history="historyOperation"
+            :history-error="historyError"
+            :history-busy="historySyncBusy"
+            @start-history="$emit('action', { accountId: account.id, action: 'sync-history' })"
+            @cancel-history="$emit('cancel-history', account.id)"
+            @resume-history="$emit('resume-history', account.id)"
+          />
+        </section>
+
         <!-- ACTIONS -->
         <section class="d-section">
           <div class="h"><span>Hành động</span></div>
           <div class="actions-grid">
             <button class="action-btn" @click="$emit('action', { accountId: account.id, action: 'sync-contacts' })">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
-              <span class="lbl">Sync danh bạ</span>
-            </button>
-            <button class="action-btn" @click="$emit('action', { accountId: account.id, action: 'sync-history' })">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span class="lbl">Sync lịch sử chat</span>
+              <span class="lbl">Đồng bộ danh bạ</span>
             </button>
             <button
               class="action-btn"
@@ -322,6 +331,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import type { EnrichedAccount, UptimeBucket } from '@/composables/use-zalo-accounts-dashboard';
+import PhoneHistoryProbe from './PhoneHistoryProbe.vue';
 import UptimeSparkline from './UptimeSparkline.vue';
 import { useAuthStore } from '@/stores/auth';
 import { api } from '@/api/index';
@@ -373,6 +383,9 @@ async function savePhone(force: boolean) {
 const props = defineProps<{
   modelValue: boolean;
   account: EnrichedAccount | null;
+  historyOperation?: import('@/composables/use-zalo-history-sync').HistoryOperation | null;
+  historyError?: string;
+  historySyncBusy?: boolean;
   uptimeCache: Record<string, UptimeBucket[]>;
   relativeTime: (iso: string | null) => string;
   statusLabel: (live: string) => { label: string; color: string };
@@ -402,6 +415,8 @@ const emit = defineEmits<{
   (e: 'action', payload: { accountId: string; action: 'sync-contacts' | 'sync-history' | 'reconnect' | 'qr-login' | 'edit-proxy' | 'disconnect' | 'delete' }): void;
   (e: 'reassign-owner', account: EnrichedAccount): void;
   (e: 'refresh'): void;
+  (e: 'resume-history', accountId: string): void;
+  (e: 'cancel-history', accountId: string): void;
 }>();
 
 function close() {

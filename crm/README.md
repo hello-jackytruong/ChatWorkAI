@@ -37,6 +37,14 @@ Mở **Khách hàng → Hồ sơ khách hàng** để tạo, tìm và theo dõi 
 
 Người có quyền cài đặt quản lý dòng thẻ trong **Cấu hình dòng thẻ**. Khi chọn dòng thẻ, CRM áp dụng số ngày kích hoạt và số tháng miễn phí thường niên cho hồ sơ. Hạn tính từ ngày duyệt, với mặc định 30 ngày để kích hoạt. Hồ sơ cũ giữ cấu hình đã áp dụng. [Tra cứu và chỉnh sửa hồ sơ từ MCP](mcp/README.md#hồ-sơ-khách-hàng-mở-thẻ).
 
+### Đồng bộ lịch sử chat Zalo
+
+Mở **Tài khoản Zalo → Chi tiết nick → Đồng bộ lịch sử**. Chủ nick có thể bấm **Đồng bộ tất cả** và xác nhận trên Zalo điện thoại. CRM chạy phần điện thoại trước, sau đó lấy lịch sử còn lại từ Zalo và hiển thị trạng thái từng nguồn. CRM xác nhận yêu cầu và chạy đồng bộ nền. Mở lại chi tiết tài khoản để xem tiến độ, số tin đã nhập, khoảng thời gian đã thấy và phần còn thiếu. Có thể dừng hoặc tiếp tục một lượt gián đoạn theo quyền. Với nick riêng tư, chủ nick cần mở phiên riêng tư. Lịch sử nhóm có điểm tiếp tục. Phạm vi tin nhắn cá nhân còn phụ thuộc hàng đợi Zalo công bố qua SDK.
+
+CRM lưu tệp lịch sử khi có kho riêng tư. Docker dev cấp volume mặc định tại `/var/lib/zalo-crm/history-media`. Với cài đặt local khác, `ZALO_HISTORY_MEDIA_PRIVATE_DIR` phải là thư mục có sẵn trên volume bền, nằm ngoài thư mục tải lên công khai và thư mục static. Với R2, `ZALO_HISTORY_MEDIA_PRIVATE_BUCKET` phải là bucket riêng tư, khác bucket công khai. URL nguồn được mã hóa bằng `ZALO_HISTORY_MEDIA_URL_KEY` dạng hex 32 byte nếu được cấu hình, hoặc khóa dẫn xuất riêng từ `ENCRYPTION_KEY`. Giữ ổn định khóa và kho lưu trữ. `ZALO_HISTORY_MEDIA_ENABLED=0` tạm dừng tải tệp. Bản sao được đọc qua API CRM có kiểm tra quyền. Tệp lỗi tạm thời có thể thử lại qua đồng bộ lịch sử. Đường lưu hiện giới hạn 24 MiB mỗi tệp. CRM giữ dòng chat và chú thích khi thiếu tệp hoặc vượt giới hạn.
+
+Mục Điện thoại hiển thị trên mọi nick. Chủ nick xác nhận một lần trên Zalo sau khi mở khóa với nick riêng tư. CRM giữ gói tối đa 32 MiB trong Redis ở dạng mã hóa tối đa 2 giờ, gắn với người xác nhận, nick và tài khoản Zalo. `ENCRYPTION_KEY` phải có ít nhất 32 ký tự. Nút **Tiếp tục đồng bộ** sử dụng lại gói và giữ nguyên quyền kiểm tra của lượt mới. CRM dọn gói sau khi hoàn tất hoặc khi chủ nick dừng tác vụ. Bộ nhập đọc các tệp có cấu trúc `ChatContent` được hỗ trợ, đối chiếu ID với dữ liệu đã có và dùng API SDK để ánh xạ ID. Tin có hẹn giờ tự xóa được đếm riêng và không lưu thành tin lâu dài. Tệp không có nguồn khả dụng vẫn giữ dòng chat. CRM chỉ tải gói từ hostname Zalo đã xác minh, có thể đặt hostname bằng `ZALO_PHONE_PROBE_HOSTS`. `ZALO_PHONE_PROBE_DISCOVER_HOST=1` với danh sách trống chỉ ghi nhận hostname.
+
 ### Mới trong v3.4
 - **Giao diện mới** — Redesign toàn diện UI: layout, theme sáng/tối, responsive desktop/mobile
 - **Giao diện Dashboard mới** — Trang điều hành thiết kế lại, biểu đồ + KPI trực quan hơn
