@@ -14,6 +14,8 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { getZaloScope } from '../zalo/zalo-scope.js';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { zaloOps } from '../../shared/zalo-operations.js';
+import { rememberZaloPhoneIdentity } from './zalo-contact-identity.js';
+import { fromFindUser } from './zalo-profile-capture.js';
 
 // Public routes (no auth) — bankcard parser is hit from Zalo iframe context
 // where cookies don't reliably forward, and sticker assets are read-only CDN
@@ -493,15 +495,14 @@ export async function zinstantProxyRoutes(app: FastifyInstance): Promise<void> {
     if (!allowed) return reply.status(403).send({ error: 'nick_not_allowed', detail: 'Bạn không có quyền dùng nick này' });
 
     try {
-      const result = (await zaloOps.findUser(accountId, digits)) as Record<string, unknown> | null;
-      const u = result || {};
-      const uid = String(u.uid || u.userId || '') || null;
-      if (!uid) return reply.send({ found: false });
+      const profile = fromFindUser(await zaloOps.findUser(accountId, digits));
+      if (!profile) return reply.send({ found: false });
+      if (!request.mcpProvenance) rememberZaloPhoneIdentity(user.orgId, accountId, profile.uid, profile);
       return reply.send({
         found: true,
-        uid,
-        zaloName: String(u.zaloName || u.displayName || u.display_name || u.zalo_name || '') || null,
-        avatar: String(u.avatar || '') || null,
+        uid: profile.uid,
+        zaloName: profile.zaloName,
+        avatar: profile.avatar,
       });
     } catch (err) {
       logger.warn(`[find-by-phone] nick=${accountId} lookup failed:`, err);

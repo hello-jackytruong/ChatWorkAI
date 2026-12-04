@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { handleIncomingMessage, type IncomingMessage } from '../chat/message-handler.js';
+import { loadZaloProfiles } from '../contacts/zalo-profile-capture.js';
 import { claimHistoryWriter } from './zalo-history-repository.js';
 import { historyMediaUrl } from './zalo-history-media.js';
 import { extractAlbumInfo } from './zalo-message-helpers.js';
@@ -10,7 +11,9 @@ import type { SyncOutcome } from './zalo-sync-operations.js';
 type Scope = { orgId: string; accountId: string };
 type IdMap = Map<string, Set<string>>;
 type ThreadType = IncomingMessage['threadType'];
-type PhoneApi = { getNoisedIds(options: { fids?: string[]; gids?: string[] }): Promise<{ fids: string[]; gids: string[] }> };
+type PhoneApi = Parameters<typeof loadZaloProfiles>[0] & {
+  getNoisedIds(options: { fids?: string[]; gids?: string[] }): Promise<{ fids: string[]; gids: string[] }>;
+};
 const id = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
 const messageId = (value: unknown): value is string => id(value) && BigInt(value) <= 9223372036854775807n;
 function* batches<T>(items: T[], size: number) {
@@ -182,14 +185,20 @@ export async function importPhoneHistory(scope: Scope, api: PhoneApi, ownId: str
       for (const [index, candidate] of response[field].entries()) evidence(map, batch[index], candidate);
     }
   }
-  const writer = await claimHistoryWriter(scope, checkpoint);
-  for (const { identity, rows } of items) {
-    result.messagesFound += rows.length;
+  const threads = items.map(({ identity, rows }) => {
     const mapping = identity?.type === 'group' ? gids : fids;
     const threadId: string | undefined = identity && (!identity.owner || identity.owner === ownId)
       ? mapping.has(identity.peer) ? resolveId(mapping, identity.peer) : identity.owner ? identity.peer : undefined
       : undefined;
+    return { identity, rows, threadId };
+  });
+  const profiles = await loadZaloProfiles(api, threads.flatMap(({ identity, threadId }) =>
+    identity?.type === 'user' && threadId && threadId !== ownId ? [threadId] : []), checkpoint);
+  const writer = await claimHistoryWriter(scope, checkpoint);
+  for (const { identity, rows, threadId } of threads) {
+    result.messagesFound += rows.length;
     if (!identity || !threadId) { result.messagesUnmapped += rows.length; continue; }
+    const profile = identity.type === 'user' ? profiles.get(threadId) : undefined;
     const byCli = new Map<string, PhoneArchiveRow | null>();
     for (const row of rows) if (id(row.cliId)) byCli.set(row.cliId, byCli.has(row.cliId) ? null : row);
     for (const row of rows) {
@@ -235,7 +244,9 @@ export async function importPhoneHistory(scope: Scope, api: PhoneApi, ownId: str
       const album = extractAlbumInfo(normalized.kind, fields(normalized.content));
       try {
         const inserted = await handleIncomingMessage({
-          accountId: scope.accountId, senderUid, senderName: '', content: normalized.content,
+          accountId: scope.accountId, senderUid, senderName: senderUid === ownId ? '' : profile?.zaloName ?? '',
+          recipientName: profile?.zaloName ?? undefined, contactZaloDisplayName: profile?.zaloName ?? undefined,
+          contactZaloAvatarUrl: profile?.avatar ?? undefined, content: normalized.content,
           contentType: normalized.kind, msgId: globalId, cliMsgId: id(row.cliId) ? row.cliId : undefined,
           timestamp, isSelf: senderUid === ownId, threadType: identity.type, threadId, quote, ...album,
           isBackfill: true, archiveHistoryMedia: true, historyWriter: writer, historyCheckpoint: checkpoint, throwOnFailure: true,

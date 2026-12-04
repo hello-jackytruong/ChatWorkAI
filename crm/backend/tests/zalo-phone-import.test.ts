@@ -21,17 +21,22 @@ describe('Zalo phone history import', () => {
       conversation: { externalThreadId: '1999999999999999993', threadType: 'user' },
     }]);
     mocks.insert.mockResolvedValueOnce(null).mockResolvedValueOnce({ message: { id: 'inserted' } });
+    const getUserInfo = vi.fn().mockResolvedValue({
+      changed_profiles: { '1999999999999999993_0': { zaloName: 'Unknown', displayName: 'Khách thử', avatar: 'https://photo.zdn.vn/test' } },
+    });
     const outcome = await importPhoneHistory({ orgId: 'org', accountId: 'nick' },
-      { getNoisedIds: vi.fn() }, '1999999999999999991', [{
+      { getNoisedIds: vi.fn(), getUserInfo }, '1999999999999999991', [{
         key: '123456789.db', rows: [
           row(), row({ globalId: '9199999999999999001', cliId: '201' }),
           row({ globalId: '9199999999999999002', cliId: '202', ttl: '86400000' }),
         ],
       }], 0, async () => {}, async () => {});
     expect(outcome.result).toMatchObject({ messagesFound: 3, messagesImported: 1, messagesDuplicate: 1, messagesUnavailable: 1 });
+    expect(getUserInfo).toHaveBeenCalledExactlyOnceWith(['1999999999999999993']);
     expect(mocks.insert).toHaveBeenNthCalledWith(2, expect.objectContaining({
       accountId: 'nick', threadId: '1999999999999999993', senderUid: '1999999999999999993',
       msgId: '9199999999999999001', isBackfill: true,
+      senderName: 'Khách thử', recipientName: 'Khách thử', contactZaloAvatarUrl: 'https://photo.zdn.vn/test',
     }));
   });
 

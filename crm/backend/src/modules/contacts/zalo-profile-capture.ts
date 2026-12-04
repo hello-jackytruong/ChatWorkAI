@@ -19,6 +19,7 @@ import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { mapGender, parseBirthDate } from './contact-profile-sync-cron.js';
+import { fillZaloContactIdentity, zaloContactName } from './zalo-contact-identity.js';
 
 export interface NormalizedZaloProfile {
   uid: string;
@@ -69,8 +70,8 @@ export function fromGetUserInfo(result: unknown, uid: string): NormalizedZaloPro
   if (!p) return null;
   return {
     uid,
-    zaloName: pick(p.zaloName ?? p.zalo_name ?? p.displayName ?? p.display_name),
-    avatar: pick(p.avatar),
+    zaloName: [p.zaloName, p.zalo_name, p.displayName, p.display_name].map(zaloContactName).find(Boolean) ?? null,
+    avatar: pick(p.avatar) || pick(p.avatarBig),
     globalId: pick(p.globalId),
     username: pick(p.username),
     gender: p.gender ?? null,
@@ -78,6 +79,26 @@ export function fromGetUserInfo(result: unknown, uid: string): NormalizedZaloPro
     phoneNumber: pick(p.phoneNumber),
     ...extra2b(p),
   };
+}
+
+export async function loadZaloProfiles(
+  api: { getUserInfo?: (ids: string[]) => Promise<unknown> },
+  uids: Iterable<string>,
+  checkpoint?: () => Promise<void>,
+): Promise<Map<string, NormalizedZaloProfile>> {
+  const profiles = new Map<string, NormalizedZaloProfile>();
+  if (!api.getUserInfo) return profiles;
+  const unique = [...new Set(uids)].filter(uid => /^[1-9]\d{0,19}$/.test(uid));
+  for (let offset = 0; offset < unique.length; offset += 50) {
+    await checkpoint?.();
+    const batch = unique.slice(offset, offset + 50);
+    const result = await api.getUserInfo(batch).catch(() => null);
+    for (const uid of batch) {
+      const profile = fromGetUserInfo(result, uid);
+      if (profile) profiles.set(uid, profile);
+    }
+  }
+  return profiles;
 }
 
 /** getAllFriends → object phẳng (mảng). */
@@ -100,12 +121,12 @@ export function fromGetAllFriends(raw: Record<string, unknown>): NormalizedZaloP
 /** findUser → phẳng. Tên ở snake_case lúc runtime (display_name/zalo_name). Thường KHÔNG có dob. */
 export function fromFindUser(raw: unknown): NormalizedZaloProfile | null {
   const p = (raw as Record<string, unknown>) || {};
-  const uid = String((p.uid ?? p.userId ?? '') as string).trim();
+  const uid = pick(p.uid) || pick(p.userId);
   if (!uid) return null;
   return {
     uid,
-    zaloName: pick(p.display_name ?? p.zalo_name ?? p.displayName ?? p.zaloName),
-    avatar: pick(p.avatar),
+    zaloName: [p.display_name, p.zalo_name, p.displayName, p.zaloName].map(zaloContactName).find(Boolean) ?? null,
+    avatar: pick(p.avatar) || pick(p.avatarBig),
     globalId: pick(p.globalId),
     username: pick(p.username),
     gender: p.gender ?? null,
@@ -173,6 +194,7 @@ export async function captureZaloProfile(
       if (Object.keys(patch).length) await prisma.friend.update({ where: { id: friend.id }, data: patch });
     }
     if (!cid) return;
+    await fillZaloContactIdentity(orgId, cid, p);
 
     // 2. CONTACT name/globalId(guard P2002)/username/avatar — backfill từ Friend rows của contact.
     //    Tái dùng guard NOT-EXISTS của friend-sync-service, scoped 1 contact.

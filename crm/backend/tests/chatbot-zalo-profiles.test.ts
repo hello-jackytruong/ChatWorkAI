@@ -9,6 +9,30 @@ vi.mock('../src/modules/ai/providers/openai-compat.js', async importOriginal => 
 describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on PostgreSQL', () => {
   const fixture = catalogApp({ bots: true });
 
+  it('links the first outbound echo after phone lookup without creating a Friend or overwriting a named contact', async () => {
+    const { handleIncomingMessage } = await import('../src/modules/chat/message-handler.js');
+    const { withTenant } = await import('../src/shared/tenant/tenant-context.js');
+    const { fillZaloContactIdentity, rememberZaloPhoneIdentity } = await import('../src/modules/contacts/zalo-contact-identity.js');
+    const org = fixture.org(), account = fixture.account(), pool = fixture.pool();
+    const peer = '521002';
+    await pool.query(`INSERT INTO conversations(id,org_id,zalo_account_id,"threadType",external_thread_id)
+      VALUES('lookup-chat',$1,$2,'user',$3)`, [org, account, peer]);
+    await withTenant(org, async () => {
+      rememberZaloPhoneIdentity(org, account, peer, { zaloName: 'Khách tra số', avatar: 'https://photo.zdn.vn/lookup' });
+      const message = await handleIncomingMessage({
+        accountId: account, senderUid: '88001', senderName: 'Tên của nick gửi',
+        threadId: peer, threadType: 'user', isSelf: true, timestamp: Date.now(),
+        msgId: '91031', content: 'Tin kiểm thử', contentType: 'text', throwOnFailure: true,
+      });
+      expect(message?.conversationId).toBe('lookup-chat');
+      expect(message?.contactId).toBeTruthy();
+      await fillZaloContactIdentity(org, message!.contactId!, { zaloName: 'Tên khác', avatar: 'https://photo.zdn.vn/other' });
+    });
+    expect((await pool.query(`SELECT c.full_name, c.avatar_url, (SELECT count(*)::int FROM friends f WHERE f.contact_id=c.id) friends
+      FROM conversations v JOIN contacts c ON c.id=v.contact_id WHERE v.id='lookup-chat'`)).rows)
+      .toEqual([{ full_name: 'Khách tra số', avatar_url: 'https://photo.zdn.vn/lookup', friends: 0 }]);
+  });
+
   it('processes opted-in DM and group messages, redacts identifiers and confirms shared-scope writes once', async () => {
     vi.stubEnv('CHATBOT_ENABLED', 'true');
     vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'true');

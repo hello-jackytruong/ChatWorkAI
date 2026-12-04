@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { handleIncomingMessage } from '../chat/message-handler.js';
+import { loadZaloProfiles, type NormalizedZaloProfile } from '../contacts/zalo-profile-capture.js';
 import { detectContentType, extractAlbumInfo } from './zalo-message-helpers.js';
 
 import { getRedis } from '../../shared/redis-client.js';
@@ -69,6 +70,7 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
     const checkpoint = strict?.checkpoint ?? maintenanceCheckpoint;
     const stats: PumpStats = { pagesRequested: 0, messagesInserted: 0, messagesReceived: 0, errors: 0 };
     const requestedCursors = new Set<string>();
+    const profilesSeen = new Map<string, NormalizedZaloProfile | undefined>();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let finished = false;
     let handling = false;
@@ -121,6 +123,14 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
       try { await checkpoint?.(); } catch (error) { finish(error); return; }
 
       const threadTypeLabel = threadType === THREAD_TYPE_USER ? 'user' : 'group';
+      try {
+        if (threadTypeLabel === 'user') {
+          const peers = messages.map(m => String(m?.threadId || (m?.isSelf ? m?.data?.idTo : m?.data?.uidFrom) || ''));
+          const unseen = [...new Set(peers)].filter(uid => !profilesSeen.has(uid));
+          const profiles = await loadZaloProfiles(api, unseen, checkpoint);
+          for (const uid of unseen) profilesSeen.set(uid, profiles.get(uid));
+        }
+      } catch (error) { finish(error); return; }
       stats.messagesReceived += messages.length;
       logger.info(`[backfill:${accountId}] DM page received: ${messages.length} message(s) (received total=${stats.messagesReceived})`);
 
@@ -144,11 +154,15 @@ async function pumpOldMessages(api: any, threadType: number, accountId: string, 
             typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent || '');
           const contentType = detectContentType(m?.data?.msgType, rawContent);
           const album = extractAlbumInfo(contentType, rawContent);
+          const profile = profilesSeen.get(threadId);
 
           const inserted = await handleIncomingMessage({
             accountId,
             senderUid,
-            senderName: m?.data?.dName || '',
+            senderName: m?.data?.dName || (!isSelf ? profile?.zaloName : '') || '',
+            recipientName: profile?.zaloName ?? undefined,
+            contactZaloDisplayName: profile?.zaloName ?? undefined,
+            contactZaloAvatarUrl: profile?.avatar ?? undefined,
             content,
             contentType,
             msgId: id,

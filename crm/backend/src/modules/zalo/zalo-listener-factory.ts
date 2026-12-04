@@ -4,6 +4,7 @@ import { groupInfoCache } from './group-info-cache.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { applyRosterEvent, markRostersForReconnect } from './group-roster.js';
 import { memberChange } from './group-membership-event.js';
+import { fromGetUserInfo } from '../contacts/zalo-profile-capture.js';
 /**
  * zalo-listener-factory.ts — sets up zca-js listener events for one Zalo account.
  * Handles message routing, user-info caching, group detection, and undo events.
@@ -14,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/utils/logger.js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { handleIncomingMessage, handleMessageUndo } from '../chat/message-handler.js';
-import { detectContentType, extractAlbumInfo, updateContactAvatar } from './zalo-message-helpers.js';
+import { detectContentType, extractAlbumInfo } from './zalo-message-helpers.js';
 import { handleFriendEvent } from './friend-event-handler.js';
 import { isChatbotEnabled } from '../../config/features.js';
 import { refreshGroupInfoNow } from './group-info-refresh.js';
@@ -277,16 +278,10 @@ async function resolveZaloName(
 
   try {
     const result = await api.getUserInfo(uid);
-    const profiles = result?.changed_profiles || {};
-    const profile = profiles[uid] || profiles[`${uid}_0`];
+    const profile = fromGetUserInfo(result, uid);
     if (profile) {
       const entry: UserInfoCacheEntry = {
-        zaloName:
-          profile.zaloName ||
-          profile.zalo_name ||
-          profile.displayName ||
-          profile.display_name ||
-          '',
+        zaloName: profile.zaloName || '',
         avatar: profile.avatar || '',
         phone: profile.phoneNumber || '',
         globalId: String(profile.globalId || ''),
@@ -645,10 +640,8 @@ export function attachZaloListener(ctx: ListenerContext): void {
           contactIsExtension = userInfo.isExtensionAccount;
           if (message.isSelf) {
             if (userInfo.zaloName) recipientName = userInfo.zaloName;
-            if (userInfo.avatar && message.threadId) updateContactAvatar(message.threadId, userInfo.avatar);
           } else {
             if (userInfo.zaloName) senderName = userInfo.zaloName;
-            if (userInfo.avatar) updateContactAvatar(senderUid, userInfo.avatar);
           }
         }
       }
@@ -872,6 +865,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
         let recipientName = '';
         let contactGlobalId = '';
         let contactUsername = '';
+        let contactAvatar = '';
 
         // Resolve display name — non-self: senderName; self user-thread: recipientName từ threadId.
         // Đồng thời capture globalId + username để dedup parent contact.
@@ -881,12 +875,13 @@ export function attachZaloListener(ctx: ListenerContext): void {
             if (userInfo.zaloName) senderName = userInfo.zaloName;
             contactGlobalId = userInfo.globalId;
             contactUsername = userInfo.username;
+            contactAvatar = userInfo.avatar;
           } else if (message.isSelf && threadType === 'user' && resolvedThreadId) {
             const userInfo = await resolveZaloName(api, resolvedThreadId, userInfoCache);
             if (userInfo.zaloName) recipientName = userInfo.zaloName;
-            if (userInfo.avatar) updateContactAvatar(resolvedThreadId, userInfo.avatar);
             contactGlobalId = userInfo.globalId;
             contactUsername = userInfo.username;
+            contactAvatar = userInfo.avatar;
           }
         }
 
@@ -920,6 +915,7 @@ export function attachZaloListener(ctx: ListenerContext): void {
           recipientName: recipientName || undefined,
           contactGlobalId: contactGlobalId || undefined,
           contactUsername: contactUsername || undefined,
+          contactZaloAvatarUrl: contactAvatar || undefined,
           groupName,
           groupAvatarUrl,
           groupMembersCount,

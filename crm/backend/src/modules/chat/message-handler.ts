@@ -22,6 +22,7 @@ import { applyContactAggregateFromMessage, applyContactInteraction, applyFriendA
 import { followMergedInto } from '../contacts/resolve-contact.js';
 import { findExistingUserConversation } from './conversation-resolver.js';
 import { captureZaloProfile } from '../contacts/zalo-profile-capture.js';
+import { fillZaloContactIdentity, recentZaloPhoneIdentity, zaloContactAvatar, zaloContactName } from '../contacts/zalo-contact-identity.js';
 import { onInboundMessage as onInboundScoring, onOutboundMessage as onOutboundScoring } from '../scoring/scoring-hooks.js';
 import { syncReminderFromMessage } from '../contacts/reminder-sync.js';
 import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
@@ -948,7 +949,15 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
   // recipientName được listener resolve qua getUserInfo(threadId) — đảm bảo contact mới có tên thật
   // thay vì 'Unknown' khi anh chủ động chat với người lạ.
   const contactUid = msg.isSelf ? msg.threadId : msg.senderUid;
-  const contactName = msg.isSelf ? (msg.recipientName || '') : msg.senderName;
+  const lookup = recentZaloPhoneIdentity(orgId, msg.accountId, contactUid);
+  const contactName = zaloContactName(msg.contactZaloDisplayName)
+    ?? lookup?.zaloName ?? zaloContactName(msg.isSelf ? msg.recipientName : msg.senderName);
+  const contactAvatar = zaloContactAvatar(msg.contactZaloAvatarUrl) ?? lookup?.avatar;
+  const fillAppearance = async (id: string, current: { fullName: string | null; avatarUrl: string | null }) => {
+    if ((!contactName || zaloContactName(current.fullName)) && (!contactAvatar || current.avatarUrl)) return;
+    await fillZaloContactIdentity(orgId, id, { zaloName: contactName, avatar: contactAvatar })
+      .catch(() => logger.warn('[message-handler] Contact name or avatar enrichment failed'));
+  };
   const globalId = msg.contactGlobalId || '';
   const username = msg.contactUsername || '';
 
@@ -964,7 +973,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
       where: { orgId, zaloAccountId: msg.accountId, zaloUidInNick: contactUid },
       select: {
         contact: {
-          select: { id: true, mergedInto: true, zaloGlobalId: true, zaloUsername: true, fullName: true, zaloUid: true },
+          select: { id: true, mergedInto: true, zaloGlobalId: true, zaloUsername: true, fullName: true, avatarUrl: true, zaloUid: true },
         },
       },
     });
@@ -981,7 +990,6 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
       if (globalId && fc.zaloGlobalId !== globalId) patch.zaloGlobalId = globalId;
       if (username && fc.zaloUsername !== username) patch.zaloUsername = username;
       if (!fc.zaloUid && contactUid) patch.zaloUid = contactUid;
-      if (contactName && fc.fullName === 'Unknown') patch.fullName = contactName;
       if (Object.keys(patch).length > 0) {
         // BEST-EFFORT: backfill KHÔNG được làm hỏng xử lý tin nhắn. Khi globalId/username thuộc
         // HỒ SƠ TRÙNG khác (Contact B) → P2002 unique (org_id, zalo_global_id). Đây là vùng dedup,
@@ -993,6 +1001,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
           logger.warn(`[upsertContact] friend-first backfill bỏ qua contact=${fc.id}: ${(e as { code?: string })?.code ?? String(e)}`);
         }
       }
+      await fillAppearance(fc.id, fc);
       return fc.id;
     }
   }
@@ -1002,23 +1011,24 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
   //  2. By zaloUsername — Zalo handle (t_xxx) cũng toàn cục
   //  3. By zaloUid (per-account) — fallback khi global identifiers chưa resolve
   //  4. Create new contact
-  let contact: { id: string; fullName: string | null; zaloGlobalId: string | null; zaloUid: string | null } | null = null;
+  type ContactIdentity = { id: string; fullName: string | null; avatarUrl: string | null; zaloGlobalId: string | null; zaloUid: string | null };
+  let contact: ContactIdentity | null = null;
   if (globalId) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloGlobalId: globalId },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
   if (!contact && username) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloUsername: username },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
   if (!contact) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloUid: contactUid },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
 
@@ -1033,9 +1043,10 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
         zaloGlobalId: globalId || null,
         zaloUsername: username || null,
         fullName: contactName || 'Unknown',
+        avatarUrl: contactAvatar ?? null,
       },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
-    }, 'message-upsert') as { id: string; fullName: string | null; zaloGlobalId: string | null; zaloUid: string | null };
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
+    }, 'message-upsert') as ContactIdentity;
     contact = created;
     if (!msg.isBackfill) emitWebhook(orgId, 'contact.created', { contactId: contact.id, fullName: contact.fullName }, msg.accountId);
   } else {
@@ -1047,15 +1058,13 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
     // KHÔNG ghi đè zaloUid (mỗi account thấy 1 UID; conversation bind theo externalThreadId riêng).
     // Chỉ set zaloUid khi đang null.
     if (!contact.zaloUid && contactUid) patch.zaloUid = contactUid;
-    if (contactName && contact.fullName !== contactName && contact.fullName === 'Unknown') {
-      patch.fullName = contactName;
-    }
     if (Object.keys(patch).length > 0) {
       // Phòng thủ P2002: globalId/username vừa resolve có thể đã thuộc hồ sơ trùng khác →
       // ghi phần an toàn, bỏ field trùng, KHÔNG văng (trước đây throw → DROP tin nhắn KH trùng).
       await safeContactUpdate(contact.id, patch, 'message-upsert');
     }
   }
+  await fillAppearance(contact.id, contact);
 
   // Đợt 1 (message-handler): capture gender/ngày sinh/SĐT công khai từ getUserInfo (listener đã
   // fetch + cache) — upsertContact bỏ các field này. Additive, best-effort, fill-không-đè + diff.
@@ -1092,7 +1101,7 @@ async function findOrCreateConversation(
   const externalThreadId = msg.threadId;
 
   const existing = await prisma.conversation.findFirst({
-    where: { zaloAccountId: msg.accountId, externalThreadId },
+    where: { orgId, zaloAccountId: msg.accountId, externalThreadId },
     select: { id: true, contactId: true, groupName: true, groupAvatarUrl: true, groupMembersCount: true },
   });
 
@@ -1116,6 +1125,13 @@ async function findOrCreateConversation(
       if (Object.keys(updates).length) {
         await prisma.conversation.update({ where: { id: existing.id }, data: updates });
       }
+    }
+    if (!existing.contactId && contactId && msg.threadType === 'user') {
+      await prisma.conversation.updateMany({
+        where: { id: existing.id, orgId, zaloAccountId: msg.accountId, threadType: 'user', contactId: null },
+        data: { contactId },
+      });
+      return prisma.conversation.findUniqueOrThrow({ where: { id: existing.id }, select: { id: true, contactId: true } });
     }
     return { id: existing.id, contactId: existing.contactId };
   }

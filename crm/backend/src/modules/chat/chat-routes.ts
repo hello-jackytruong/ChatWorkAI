@@ -17,6 +17,8 @@ import { userHasGrant } from '../rbac/permission-group-service.js';
 import { checkZaloAccess, requireZaloAccess, zaloContentWhere } from '../zalo/zalo-access-middleware.js';
 import { DISPLAYABLE_NICK_WHERE } from '../zalo/zalo-scope.js';
 import { zaloPool } from '../zalo/zalo-pool.js';
+import { fillZaloContactIdentity } from '../contacts/zalo-contact-identity.js';
+import { fromGetUserInfo } from '../contacts/zalo-profile-capture.js';
 import { zaloRateLimiter } from '../zalo/zalo-rate-limiter.js';
 import { logger } from '../../shared/utils/logger.js';
 import { randomUUID } from 'node:crypto';
@@ -1217,8 +1219,9 @@ export async function chatRoutes(app: FastifyInstance) {
       const sdkPhone: string = String(profile.phoneNumber || '').trim();
       const sdkSdob: string = String(profile.sdob || '').trim(); // YYYY-MM-DD
       const sdkIsFr: number = Number(profile.isFr ?? 0);
-      const sdkZaloName: string = String(profile.zaloName || profile.zalo_name || profile.displayName || '').trim();
-      const sdkAvatar: string = String(profile.avatar || '').trim();
+      const normalizedProfile = fromGetUserInfo(result, conv.externalThreadId);
+      const sdkZaloName = normalizedProfile?.zaloName;
+      const sdkAvatar = normalizedProfile?.avatar;
       const sdkGlobalId: string = String(profile.globalId || '').trim();
       const sdkUsername: string = String(profile.username || '').trim();
 
@@ -1228,6 +1231,7 @@ export async function chatRoutes(app: FastifyInstance) {
         select: { gender: true, phone: true, birthDate: true, hasZalo: true, zaloGlobalId: true, zaloUsername: true },
       });
       if (!contact) return reply.status(404).send({ error: 'Contact not found' });
+      if (normalizedProfile) await fillZaloContactIdentity(user.orgId, conv.contactId, normalizedProfile);
 
       // Build patch: only fields currently NULL/empty
       const contactPatch: Record<string, unknown> = {};
