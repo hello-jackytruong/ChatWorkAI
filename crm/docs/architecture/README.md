@@ -18,7 +18,7 @@ Mỗi sơ đồ có bộ 3 file:
 - **Frontend** (Vue 3 + Vite + Pinia + Vuetify): 25 views, gọi backend qua REST (composables `use-*`) và nhận patch realtime qua Socket.IO client.
 - **Backend** (Node ESM + Fastify 5 + Prisma 7): entry `app.ts` → 23 module nghiệp vụ → ghi DB và phát event qua `shared/realtime`.
 - **Data layer**: PostgreSQL 16 (93 model) + Redis 7 (cache/queue) + Cloudflare R2 (media/attachment).
-- **Zalo**: tích hợp `zca-js` — pool/socket/listener theo từng nick; đồng bộ friend + tin nhắn định kỳ ~15 phút, tuần tự per-account để tránh rate-limit.
+- **Zalo** dùng `@softtynet/zca-js` với pool và listener riêng theo từng nick. CRM xác minh các đích WebSocket chính và dự phòng trước khi mở listener. Luồng đồng bộ bạn bè và tin nhắn chạy tuần tự theo từng nick để giới hạn tần suất.
 
 Socket.IO xác minh phiên đăng nhập khi kết nối và kiểm lại quyền nhận lúc phát. Nội dung nick thường yêu
 cầu ACL hoặc quyền sở hữu nick, cùng quyền truy cập nghiệp vụ tương ứng. Nội dung nick riêng tư yêu cầu

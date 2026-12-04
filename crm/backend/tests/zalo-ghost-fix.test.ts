@@ -1,7 +1,7 @@
 /**
  * zalo-ghost-fix.test.ts — Fix 0/2/3 nick-ghost (Anh chốt 2026-06-13).
  *
- * Cô lập ZaloAccountPool bằng cách mock mọi import nặng (zca-js SDK, socket, listener,
+ * Cô lập ZaloAccountPool bằng cách mock mọi import nặng (@softtynet/zca-js SDK, socket, listener,
  * message-sync, history-backfill, image-size...) → chỉ test logic thuần:
  *   • Fix 2 (reconnect guard): thẻ ma (zaloUid=null hoặc archived) → reconnect() return
  *     SỚM, KHÔNG mở WS (không gọi zalo.login). Nick thật (uid set, chưa archived) → login.
@@ -9,6 +9,7 @@
  *     disconnected + archivedAt=null + lastConnectedAt=null + createdAt cũ) → archive.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { attachZaloListener } from '../src/modules/zalo/zalo-listener-factory.js';
 
 // ── Mock prisma ──────────────────────────────────────────────────────────────
 const prismaMock = {
@@ -36,19 +37,7 @@ vi.mock('../src/shared/utils/logger.js', () => ({
 
 // ── Mock các import nặng (chỉ cần để pool import được, không dùng trong test) ──
 const zaloLoginMock = vi.fn();
-vi.mock('module', async (importOriginal) => {
-  const original = await importOriginal<typeof import('module')>();
-  return {
-    ...original,
-    createRequire(entry: string | URL) {
-      const load = original.createRequire(entry);
-      if (!String(entry).endsWith('/zalo-pool.ts')) return load;
-      return (specifier: string) => specifier === 'zca-js'
-        ? { Zalo: class { login = zaloLoginMock; loginQR = vi.fn(); } }
-        : load(specifier);
-    },
-  };
-});
+vi.mock('@softtynet/zca-js', () => ({ Zalo: class { login = zaloLoginMock; loginQR = vi.fn(); } }));
 vi.mock('../src/modules/zalo/zalo-listener-factory.js', () => ({ attachZaloListener: vi.fn() }));
 vi.mock('../src/modules/api/webhook-service.js', () => ({ emitWebhook: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-message-sync.js', () => ({ startMessageSync: vi.fn(), stopMessageSync: vi.fn() }));
@@ -93,6 +82,38 @@ describe('Fix 2 — reconnect() guard thẻ ma (gom 1 chỗ cho 4 đường)', (
       expect.objectContaining({ where: { id: 'real-1' }, select: { zaloUid: true, archivedAt: true, disconnectReason: true } }),
     );
     expect(zaloLoginMock).toHaveBeenCalledWith(CREDS);
+  });
+
+  it('accepts secure Zalo WebSocket endpoints', async () => {
+    const api = {
+      getContext: () => ({ loginInfo: { zpw_ws: ['wss://ws.chat.zalo.me/sub', 'wss://ws1.chat.zalo.me/sub'] } }),
+      getOwnId: vi.fn().mockReturnValue('uid-real'),
+      getUserInfo: vi.fn().mockResolvedValue({}),
+    };
+    prismaMock.zaloAccount.findUnique.mockResolvedValue(null)
+      .mockResolvedValueOnce({ zaloUid: 'uid-real', archivedAt: null });
+    zaloLoginMock.mockResolvedValueOnce(api);
+
+    await zaloPool.reconnect('trusted-ws', CREDS);
+
+    expect(attachZaloListener).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'trusted-ws', api }));
+  });
+
+  it.each([
+    'ws://ws.chat.zalo.me/sub',
+    'wss://ws.chat.zalo.me.example.test/sub',
+  ])('rejects an untrusted fallback WebSocket endpoint (%s)', async (fallback) => {
+    prismaMock.zaloAccount.findUnique.mockResolvedValue({ zaloUid: 'uid-real', archivedAt: null });
+    zaloLoginMock.mockResolvedValueOnce({
+      getContext: () => ({ loginInfo: { zpw_ws: ['wss://ws.chat.zalo.me/sub', fallback] } }),
+    });
+
+    await zaloPool.reconnect('untrusted-ws', CREDS);
+
+    expect(attachZaloListener).not.toHaveBeenCalled();
+    expect(prismaMock.zaloAccount.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'qr_pending' }),
+    }));
   });
 });
 

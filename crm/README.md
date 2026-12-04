@@ -373,7 +373,7 @@ Nếu bản đang chạy còn tệp trên MinIO hoặc ổ đĩa, sao lưu dữ 
 | Real-time | Socket.IO |
 | Object Storage | Cloudflare R2 (S3-compatible) |
 | Cache / Event Buffer | Redis 7 |
-| Zalo | zca-js 2.x |
+| Zalo | `@softtynet/zca-js` 2.3.13 |
 | Mobile | PWA (Service Worker + Web App Manifest) |
 | Triển khai | Docker Compose |
 
@@ -447,7 +447,7 @@ Bạn cần triển khai ZCRM cho doanh nghiệp, tùy chỉnh tính năng hoặ
 - **Phát triển tính năng mới** theo yêu cầu (CRM module, AI agent, automation, dashboard riêng)
 - **Tích hợp** với hệ thống có sẵn: ERP, CRM khác (HubSpot, Salesforce), payment gateway, kế toán
 - **Đào tạo & support** team sử dụng, vận hành, troubleshoot
-- **Mở rộng zca-js** — fix bug, thêm tính năng đặc thù, tối ưu chống block
+- **Mở rộng tích hợp Zalo** — sửa lỗi, thêm tính năng đặc thù và tối ưu giới hạn gửi
 
 ## Miễn trừ trách nhiệm & Thông báo pháp lý
 
@@ -457,7 +457,7 @@ Bạn cần triển khai ZCRM cho doanh nghiệp, tùy chỉnh tính năng hoặ
 
 Phần mềm này được cung cấp **chỉ cho mục đích học tập, nghiên cứu cá nhân và tự động hoá cá nhân hợp pháp**. Đây là công cụ dành cho lập trình viên để khám phá API nhắn tin từ góc độ nghiên cứu.
 
-ZCRM được xây dựng trên thư viện mã nguồn mở công khai `zca-js` (giấy phép MIT) thông qua cầu nối CLI `openzca`. **Không có mã nguồn độc quyền nào thuộc về Zalo hoặc VNG được sử dụng trong dự án này.**
+Backend ZCRM tích hợp Zalo qua thư viện mã nguồn mở [`@softtynet/zca-js`](https://github.com/softtyos/zca-js) (giấy phép MIT). **Không có mã nguồn độc quyền nào thuộc về Zalo hoặc VNG được sử dụng trong dự án này.**
 
 Việc sử dụng công cụ tự động hoá **có thể vi phạm Điều khoản Dịch vụ của Zalo** và có thể dẫn tới việc tài khoản bị khoá hoặc hạn chế. Người dùng **chịu hoàn toàn trách nhiệm** đảm bảo việc sử dụng tuân thủ pháp luật hiện hành, các quy định liên quan, và Điều khoản Dịch vụ của Zalo.
 
@@ -475,7 +475,7 @@ Khi sử dụng ZCRM, bạn xác nhận rằng đã đọc, hiểu và chấp nh
 
 This software is provided **for educational purposes, personal research, and legitimate personal automation only**. It is intended as a developer tool for exploring messaging APIs from a research perspective.
 
-ZCRM is built on the publicly available `zca-js` open-source library (MIT license) via the `openzca` CLI bridge. **No proprietary code belonging to Zalo or VNG Corporation is included in this project.**
+The ZCRM backend integrates with Zalo through the open-source [`@softtynet/zca-js`](https://github.com/softtyos/zca-js) library (MIT license). **No proprietary code belonging to Zalo or VNG Corporation is included in this project.**
 
 Using automation tools **may violate Zalo's Terms of Service** and could result in account suspension or restrictions. Users are **solely responsible** for ensuring their use complies with all applicable laws, regulations, and Zalo's Terms of Service.
 
@@ -496,7 +496,7 @@ Thông báo bản quyền và giấy phép của mã nguồn bên thứ ba đư�
 Xin chân thành cảm ơn:
 - [Nhóm đóng góp mã nguồn](https://github.com/hsholding) — vì những đóng góp ý tưởng, kinh nghiệm thực tế quý báu và codebase giúp đưa các logic và chức năng thiết thực vào sản phẩm
 - [vuongnguyenbinh/ZaloCRM](https://github.com/vuongnguyenbinh/ZaloCRM) — vì những ý tưởng và codebase cho dự án này
-- [darkamenosa/openzca](https://github.com/darkamenosa/openzca) — vì CLI tích hợp Zalo (zca-js wrapper) mà ZCRM dùng làm cầu nối tới các tài khoản Zalo
+- [darkamenosa/openzca](https://github.com/darkamenosa/openzca) — vì đóng góp CLI tích hợp Zalo cho hệ sinh thái mã nguồn mở
 
 
 Trên cơ sở những đóng góp ý tưởng và code của các tác giả trên, tôi xây dựng tiếp và phát triển ZCRM thành phiên bản hiện tại.
