@@ -56,12 +56,17 @@ it('pins skill revisions, restores an assistant draft and preserves edits on con
   await w.get('select[name=permission]').setValue('write');
   expect(w.get('[value="send_message"]').attributes('disabled')).toBeUndefined();
   await mcp.setValue(true);
+  expect(w.get('select[name=maxModelCalls] option:checked').text()).toBe('Mặc định hệ thống');
+  expect(w.get('select[name=maxToolCalls] option:checked').text()).toBe('Mặc định hệ thống');
+  await w.get('select[name=maxModelCalls]').setValue('3');
+  await w.get('select[name=maxToolCalls]').setValue('0');
+  await w.get('input[name=customerProfiles]').setValue(true);
   await w.get('[name=prompt]').setValue('Đã chỉnh nội dung');
   await w.get('form').trigger('submit');
   await flushPromises();
   expect(put).toHaveBeenCalledWith(
     '/chatbot/assistants/a',
-    expect.objectContaining({ expectedRevision: 3, prompt: 'Đã chỉnh nội dung', skillRevisionIds: ['v2'], documentIds: ['hs3'], toolAllowlist: ['search_contacts'], mcpToolIds: ['mcp:catalog/lookup'] }),
+    expect.objectContaining({ expectedRevision: 3, maxModelCalls: 3, maxToolCalls: 0, customerProfiles: true, prompt: 'Đã chỉnh nội dung', skillRevisionIds: ['v2'], documentIds: ['hs3'], toolAllowlist: ['search_contacts'], mcpToolIds: ['mcp:catalog/lookup'] }),
   );
   expect(w.text()).toContain('Phiên bản đã thay đổi');
   expect((w.get('[name=prompt]').element as HTMLTextAreaElement).value).toBe('Đã chỉnh nội dung');

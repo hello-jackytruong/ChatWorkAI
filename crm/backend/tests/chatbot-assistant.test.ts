@@ -32,6 +32,23 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')(
       expect((await call('GET', `/assistants/${id}/revisions/${published.publishedRevisionId}`)).json().prompt)
         .toBe('Chỉ tư vấn khóa học.');
     });
+    it('validates turn limits and pins them independently of subsequent edits', async () => {
+      const create = { name: 'Giới hạn lượt', provider: 'openai', model: 'gpt-4.1-mini' };
+      for (const value of [0, -1, 1.2, '3', 7]) {
+        expect((await fixture.call('POST', '/assistants', { ...create, maxModelCalls: value })).statusCode).toBe(422);
+      }
+      expect((await fixture.call('POST', '/assistants', { ...create, maxToolCalls: 21 })).statusCode).toBe(422);
+      const defaults = await fixture.call('POST', '/assistants', create);
+      expect(defaults.json()).toMatchObject({ maxModelCalls: null, maxToolCalls: null, customerProfiles: false });
+      const draft = (await fixture.call('POST', '/assistants', { ...create, maxModelCalls: 3, maxToolCalls: 0 })).json();
+      const publish = (await fixture.call('POST', '/assistants/' + draft.id + '/publish', { expectedRevision: draft.revision })).json();
+      const changed = (await fixture.call('PUT', '/assistants/' + draft.id, {
+        expectedRevision: publish.revision, maxModelCalls: null,
+      })).json();
+      expect(changed).toMatchObject({ maxModelCalls: null, maxToolCalls: 0 });
+      expect((await fixture.call('GET', '/assistants/' + draft.id + '/revisions/' + publish.publishedRevisionId)).json())
+        .toMatchObject({ maxModelCalls: 3, maxToolCalls: 0 });
+    });
     it('publishes a pinned skill, preserves revisions, rejects conflicting or foreign writes', async () => {
       const { call } = fixture;
       const skill = await call('POST', '/skills', { name: 'HSK', instructions: 'Không tự đặt học phí.' });

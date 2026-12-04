@@ -5038,6 +5038,12 @@ model CardProduct {
   @@map("card_products")
 }
 
+enum CustomerCardSpendingStatus {
+  UNKNOWN
+  NOT_SPENT
+  SPENT
+}
+
 model CustomerCardProfile {
   id                    String             @id @default(uuid())
   orgId                 String             @map("org_id")
@@ -5051,6 +5057,8 @@ model CustomerCardProfile {
   issuedOn              DateTime?          @db.Date @map("issued_on")
   activatedOn           DateTime?          @db.Date @map("activated_on")
   status                CustomerCardStatus @default(SUBMITTED)
+  spendingStatus        CustomerCardSpendingStatus @default(UNKNOWN) @map("spending_status")
+  spendingConfirmedAt   DateTime?          @db.Timestamptz(6) @map("spending_confirmed_at")
   activationDays        Int                @default(30) @map("activation_days")
   annualFeeWaiverMonths Int?               @map("annual_fee_waiver_months")
   activationDueOn       DateTime?          @default(dbgenerated()) @db.Date @map("activation_due_on")

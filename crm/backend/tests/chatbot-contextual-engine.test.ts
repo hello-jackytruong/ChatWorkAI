@@ -105,6 +105,18 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     vi.unstubAllEnvs();
   });
 
+  it('counts group adjudication and reply against a shared per-run model budget', async () => {
+    await db.pool.query(`
+      INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+      SELECT 'one-model-call',org_id,assistant_id,3,payload || '{"maxModelCalls":1}'::jsonb,created_by
+      FROM chatbot_assistant_revisions WHERE id='chat'`);
+    answer = { verdict: 'reply', confidence: 1 };
+    const before = wire.length;
+    const result = await run({ ...input, revisionId: 'one-model-call', batchId: 'budget-judge', judge: {} });
+    expect(result.reason).toBe('model_budget_exhausted');
+    expect(wire.length - before).toBe(1);
+  });
+
   it.each(['chat', 'responses'])(
     'maps only trigger references and restores the original proposal for %s',
     async (revisionId) => {

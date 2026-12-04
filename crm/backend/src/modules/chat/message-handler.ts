@@ -7,6 +7,7 @@ import {wakeAccount} from '../chatbot/wakeup.js';
 import { prisma, tenantTransaction } from '../../shared/database/prisma-client.js';
 import { binding, runtimeOn, scopedSql } from '../chatbot/store.js';
 import { observeMessage, recallInputs } from '../chatbot/inbound.js';
+import { redactCardIdentifiers } from '../chatbot/profile-identifiers.js';
 import { personalZaloEvent } from '../chatbot/channel.js';
 import { couldBeMediaEcho } from '../chatbot/media-echo.js';
 import { logger } from '../../shared/utils/logger.js';
@@ -291,6 +292,18 @@ export async function handleIncomingMessage(
     });
     if (!account) return null;
 
+    const schemaReady = await chatbotSchemaReady();
+    if (schemaReady && await withTenant(account.orgId, async () => {
+      const [config] = await prisma.$queryRaw<{ redact: boolean }[]>`
+        SELECT r.payload->'customerProfiles' = 'true'::jsonb AS redact
+        FROM chatbot_bindings b
+        JOIN chatbot_bots bot ON bot.org_id=b.org_id AND bot.id=b.bot_id
+        JOIN chatbot_assistants a ON a.org_id=bot.org_id AND a.id=bot.assistant_id
+        JOIN chatbot_assistant_revisions r ON r.org_id=a.org_id AND r.id=a.published_revision_id
+        WHERE b.org_id=${account.orgId} AND b.account_id=${msg.accountId}`;
+      return config?.redact === true;
+    })) msg = redactCardIdentifiers(msg);
+
     const contactId = await upsertContact(msg, account.orgId);
 
     // Update lastActivity for lead scoring freshness
@@ -305,7 +318,7 @@ export async function handleIncomingMessage(
 
     const sentAt = new Date(msg.timestamp);
     const canAttributeMedia = msg.isSelf && !msg.isBackfill && (msg.contentType === 'image' || msg.contentType === 'file');
-    const botReady = (runtimeOn() || canAttributeMedia) && (!msg.isBackfill || msg.isSelf) && await chatbotSchemaReady();
+    const botReady = (runtimeOn() || canAttributeMedia) && (!msg.isBackfill || msg.isSelf) && schemaReady;
     const managedEcho = botReady && msg.isSelf && !!msg.msgId && await withTenant(account.orgId, async () => {
       if (runtimeOn() && (await binding(scopedSql, account.orgId, msg.accountId))?.enabled) return true;
       const event = personalZaloEvent(msg);

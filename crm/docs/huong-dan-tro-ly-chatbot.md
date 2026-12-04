@@ -24,6 +24,16 @@ Khi endpoint OpenAI-compatible của tổ chức công bố `gpt-5.6-luna`, có 
 | Nháp | AI tạo bản nháp riêng. Nhân viên sửa, duyệt gửi hoặc bỏ qua. Tin mới và thay đổi quyền tiếp quản có thể làm nháp hết hiệu lực. |
 | Tự gửi | Bot được gửi khi thỏa chính sách, quyền, hạn mức và điều kiện nguồn. Nhân viên có thể chuyển riêng cuộc trò chuyện về Nhân viên. |
 
+## Thao tác hồ sơ khách hàng qua Zalo
+
+Trong **Trợ lý → Công cụ được phép**, bật **Thao tác hồ sơ khách hàng**, lưu và xuất bản. Gắn trợ lý vào bot Zalo. Trong **Bot trả lời ai**, chọn **Mọi tin riêng và nhóm được chọn** để mở cho bất kỳ người nào nhắn riêng và thêm các nhóm cần báo cáo. Người nhắn riêng xem hồ sơ và đề xuất thay đổi theo quyền CRM của tài khoản chạy bot. Chọn **Chỉ người và nhóm được chọn** nếu muốn giới hạn người nhắn riêng. Nhóm đã chọn chỉ nhận số liệu tổng hợp khi nhắc tên bot.
+
+- Nhắn riêng “Tìm hồ sơ Đỗ Tường Vy”, nhập SĐT hoặc gửi “CCCD đuôi 001234”. Bot hỏi thêm khi kết quả trùng. Nếu gửi CCCD đầy đủ trong tin chữ, CRM che phần đầu và giữ đúng sáu số cuối. Tin gốc vẫn có thể hiện trên Zalo.
+- Nhắn “Tạo hồ sơ cho Vy, SĐT …” hoặc “Hồ sơ này đã duyệt ngày 4/12/2026”. Xem thay đổi và gửi đúng mã **Xác nhận** trong vòng 10 phút. Chỉ chế độ **Tự gửi** có thể nhận xác nhận để ghi CRM. Nhắn **Hủy** kèm mã để bỏ đề xuất.
+- Trong nhóm, hỏi “@Bot Có bao nhiêu hồ sơ chưa kích hoạt?”. Mặc định bot đếm hồ sơ đã duyệt và chưa ghi ngày kích hoạt. Hỏi “@Bot Có bao nhiêu hồ sơ chưa chi tiêu?” để lấy số theo ghi nhận thủ công. Có thể ghi nhận **Đã chi tiêu** hoặc **Chưa chi tiêu** từ màn hồ sơ hoặc qua tin riêng sau khi xác nhận. **Chưa có dữ liệu** được đếm riêng.
+- Trong **Giới hạn mỗi lượt xử lý**, chọn số lần gọi AI và số lần gọi công cụ tối đa. **Mặc định hệ thống** dùng quy tắc hiện tại. Mức **0 lần gọi công cụ** tắt việc AI gọi công cụ. Giới hạn AI bao gồm bước tự đánh giá trong nhóm và bước sửa phản hồi media khi áp dụng. Gửi mã xác nhận do backend xử lý trực tiếp.
+- Để tắt nghiệp vụ, bỏ chọn **Thao tác hồ sơ khách hàng** và xuất bản lại. Các đề xuất của bản cũ hết hiệu lực.
+
 ## Phản hồi theo ngữ cảnh
 
 Trong cấu hình bot, chọn cho phép **im lặng khi khách kết lời**, bật **thả cảm xúc** khi muốn dùng ❤️ hoặc 👍, rồi chọn **Không tách tin** hoặc **Tách theo ngữ cảnh**. Bot mới dùng một tin, có thể im lặng khi đã tư vấn đủ và mặc định tắt cảm xúc. Bot đang chạy từ phiên bản cũ giữ cách trả lời hiện tại cho tới khi lưu thiết lập mới. Ở chế độ tách, số tin tối đa mỗi lượt mặc định là **3**, có thể đặt từ **1 đến 10**. Câu ngắn vẫn có thể chỉ cần một tin. Nếu gặp nhiều ý hơn giới hạn, bot gộp các ý dư vào tin cuối, giữ nguyên thứ tự.

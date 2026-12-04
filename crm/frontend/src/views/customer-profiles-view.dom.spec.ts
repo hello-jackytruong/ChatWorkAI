@@ -27,7 +27,7 @@ const counts = { SUBMITTED: 23, NEEDS_INFO: 2, APPROVED: 1, REJECTED: 0 };
 function mockApi(path: string) {
   if (path === '/card-products') return { data: { items: [product] } };
   if (path === '/customer-profiles/' + profile.id) return { data: profile };
-  return { data: { items: [profile], total: 26, counts } };
+  return { data: { items: [profile], total: 26, counts, spendingCounts: { UNKNOWN: 22, NOT_SPENT: 3, SPENT: 1 } } };
 }
 
 beforeEach(() => {
@@ -63,6 +63,8 @@ it('shows API counts and combines filters from page one', async () => {
   expect(page.get('[aria-label="Thống kê hồ sơ"]').text()).toContain('Đã lên hồ sơ23');
   expect(page.text()).toContain(profile.contact.fullName);
   expect(page.text()).toContain('Quá hạn');
+  expect(page.text()).toContain('Chưa chi tiêu: 3');
+  expect(page.text()).toContain('Chưa có dữ liệu: 22');
   await button(page, 'Trang sau').trigger('click');
   await flushPromises();
   expect(post).toHaveBeenLastCalledWith('/customer-profiles/search', expect.objectContaining({ page: 2 }), expect.anything());
@@ -71,11 +73,12 @@ it('shows API counts and combines filters from page one', async () => {
   await page.get('[name="status"]').setValue('APPROVED');
   await page.get('[name="cardProductId"]').setValue(product.id);
   await page.get('[name="activationStatus"]').setValue('OVERDUE');
+  await page.get('[name="spendingStatus"]').setValue('NOT_SPENT');
   await page.get('form').trigger('submit');
   await flushPromises();
   expect(post).toHaveBeenLastCalledWith('/customer-profiles/search', expect.objectContaining({
       q: '0901234567', cccdLast6: '001234', status: 'APPROVED',
-      cardProductId: product.id, activationStatus: 'OVERDUE', page: 1,
+      cardProductId: product.id, activationStatus: 'OVERDUE', spendingStatus: 'NOT_SPENT', page: 1,
   }), expect.anything());
 });
 
@@ -152,6 +155,17 @@ it('keeps the original policy when editing a dossier and sends only dossier fiel
   await flushPromises();
   expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { company: 'Công ty Lan' });
   expect(page.text()).toContain('Công ty Lan');
+});
+
+it('saves a manual spending observation as a focused update', async () => {
+  patch.mockResolvedValueOnce({ data: { ...profile, spendingStatus: 'SPENT' } });
+  const page = await mountPage('?profile=profile-1');
+  await button(page, 'Sửa hồ sơ').trigger('click');
+  await page.get('[name="spendingStatus"]').setValue('SPENT');
+  await page.get('form').trigger('submit');
+  await flushPromises();
+  expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { spendingStatus: 'SPENT' });
+  expect(page.text()).toContain('Đã chi tiêu');
 });
 
 it('respects Contact and settings grants', async () => {

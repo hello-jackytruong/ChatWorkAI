@@ -84,6 +84,17 @@
             </select>
           </label>
         </div>
+        <label class="profile-field">
+          Ghi nhận chi tiêu
+          <select v-model="filters.spendingStatus" name="spendingStatus">
+            <option value="">Tất cả</option>
+            <option v-for="(label, value) in spendingStatusLabels" :key="value" :value="value">{{ label }}</option>
+          </select>
+        </label>
+        <p v-if="result?.spendingCounts" class="profile-muted">
+          Đã chi tiêu: {{ result.spendingCounts.SPENT }} · Chưa chi tiêu: {{ result.spendingCounts.NOT_SPENT }} ·
+          Chưa có dữ liệu: {{ result.spendingCounts.UNKNOWN }}
+        </p>
         <p v-if="filterError" role="alert" class="profile-error">{{ filterError }}</p>
         <div class="profile-actions">
           <button type="submit" class="profile-button profile-button-primary">Tìm kiếm</button>
@@ -145,8 +156,8 @@ import CustomerProfileForm from '@/components/customer-profiles/CustomerProfileF
 import CustomerProfileSummary from '@/components/customer-profiles/CustomerProfileSummary.vue';
 import {
   activationStatusLabels, customerProfilesPath, formatProfileDate, getCustomerProfile, listCardProducts,
-  profileApiError, profileStatusLabels, searchCustomerProfiles,
-  type ActivationStatus, type CardProduct, type CustomerProfile, type ProfileList, type ProfileStatus,
+  profileApiError, profileStatusLabels, searchCustomerProfiles, spendingStatusLabels,
+  type ActivationStatus, type CardProduct, type CustomerProfile, type ProfileList, type ProfileStatus, type SpendingStatus,
 } from '@/api/customer-profiles';
 import '@/components/customer-profiles/customer-profiles.css';
 
@@ -162,8 +173,12 @@ const canConfigure = computed(() => canCreateProduct.value || canEditProduct.val
 const limit = 20;
 const page = ref(1);
 const emptyFilters = {
-  q: '', cccdLast6: '', status: '' as ProfileStatus | '',
-  cardProductId: '', activationStatus: '' as ActivationStatus | '',
+  q: '',
+  cccdLast6: '',
+  status: '' as ProfileStatus | '',
+  cardProductId: '',
+  activationStatus: '' as ActivationStatus | '',
+  spendingStatus: '' as SpendingStatus | '',
 };
 const filters = reactive({ ...emptyFilters });
 const applied = ref({ ...emptyFilters });
@@ -181,11 +196,17 @@ async function loadList() {
   listRequest = request;
   loading.value = true;
   listError.value = '';
-  const { q, cccdLast6, status, cardProductId, activationStatus } = applied.value;
+  const { q, cccdLast6, status, cardProductId, activationStatus, spendingStatus } = applied.value;
   try {
     const data = await searchCustomerProfiles({
-      page: page.value, limit, q: q || undefined, cccdLast6: cccdLast6 || undefined,
-      status: status || undefined, cardProductId: cardProductId || undefined, activationStatus: activationStatus || undefined,
+      page: page.value,
+      limit,
+      q: q || undefined,
+      cccdLast6: cccdLast6 || undefined,
+      status: status || undefined,
+      cardProductId: cardProductId || undefined,
+      activationStatus: activationStatus || undefined,
+      spendingStatus: spendingStatus || undefined,
     }, request.signal);
     if (request.signal.aborted) return;
     result.value = data;

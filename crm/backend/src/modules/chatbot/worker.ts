@@ -10,6 +10,7 @@ import { zaloPool } from '../zalo/zalo-pool.js';
 import { evaluatePolicy } from './policy.js';
 import { runIdleMinutes } from './engine/store.js';
 import { maxRunInputs } from './engine/inputs.js';
+import { parseProfileConfirmation } from './profile-identifiers.js';
 import { runAssistant } from './engine/run.js';
 import { startReplayWorker, stopReplayWorker } from './engine/replay-operations.js';
 import { scopedSql, loadBot, readThread, runtimeOn, sendsOn, transaction, type Db } from './store.js';
@@ -88,7 +89,9 @@ async function claimBatch(org: string, account: string) {
       Event[]
     >`SELECT i.message_id AS id,i.seq,m.content AS text,i.metadata FROM chatbot_ingress i JOIN messages m ON m.id=i.message_id
       WHERE i.thread_id=${row.id} AND i.org_id=${org} AND NOT i.covered ORDER BY i.seq LIMIT ${maxRunInputs}`;
-    const events =
+    const confirmationIndex = bot.customerProfiles && !ctx.group
+      ? pending.findIndex(event => !!event.text && parseProfileConfirmation(event.text) !== null) : -1;
+    const events = confirmationIndex >= 0 ? (confirmationIndex === 0 ? pending.slice(0, 1) : pending.slice(0, confirmationIndex)) :
       ctx.group && pending.length
         ? pending.filter((e) => e.metadata.senderId === pending[0].metadata.senderId)
         : pending;
@@ -211,6 +214,13 @@ export async function processNext(org: string, account: string, generate = runAs
     batchId: job.batchId,
     recheck,
     onCompose: typing?.start,
+    profileChannel: {
+      senderId: events[0].metadata.senderId,
+      group: ctx.group,
+      mentioned: !!ctx.uid && events.some(event => event.metadata.mentionIds.includes(ctx.uid!)),
+      selectedGroup: bot.config.groups.some(group => group.accountId === account && group.chatId === ctx.external),
+      confirmationText: events.length === 1 ? events[0].text ?? undefined : undefined,
+    },
   }).finally(() => typing?.stop());
   await transaction(org, async (tx) => {
     const current = await readThread(tx, org, thread.conversationId, true);

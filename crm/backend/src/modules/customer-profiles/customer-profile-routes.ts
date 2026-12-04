@@ -4,6 +4,7 @@ import { prisma, tenantTransaction } from '../../shared/database/prisma-client.j
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
 import { requireAnyGrant, requireGrant } from '../rbac/rbac-middleware.js';
+import { patCrmContactPrivacyWhere } from '../contacts/pat-crm-scope.js';
 import { CustomerProfileError } from './customer-card-rules.js';
 import {
   cardProductInput, cardProductListInput, createProfileInput, profileListInput, updateProfileInput,
@@ -12,6 +13,7 @@ import {
   createCustomerProfile, customerProfileContactReadWhere, getCustomerProfile, listCustomerProfiles, updateCustomerProfile,
 } from './customer-profile-service.js';
 
+const actor = (request: FastifyRequest) => ({ ...request.user!, privacyWhere: patCrmContactPrivacyWhere(request) });
 const profilePath = '/api/v1/customer-profiles';
 const productPath = '/api/v1/card-products';
 const contactAccess = requireGrant('contact', 'access');
@@ -53,23 +55,23 @@ export async function customerProfileRoutes(app: FastifyInstance): Promise<void>
     });
   });
 
-  app.get(profilePath, { preHandler: contactAccess }, async request => listCustomerProfiles(request, profileListInput(request.query, false)));
+  app.get(profilePath, { preHandler: contactAccess }, async request => listCustomerProfiles(actor(request), profileListInput(request.query, false)));
   // Search terms can contain personal data. Keep them out of server and reverse-proxy URLs.
-  app.post(profilePath + '/search', { preHandler: contactAccess }, async request => listCustomerProfiles(request, profileListInput(request.body, true)));
-  app.get<{ Params: { id: string } }>(profilePath + '/:id', { preHandler: contactAccess }, async request => getCustomerProfile(request, request.params.id));
+  app.post(profilePath + '/search', { preHandler: contactAccess }, async request => listCustomerProfiles(actor(request), profileListInput(request.body, true)));
+  app.get<{ Params: { id: string } }>(profilePath + '/:id', { preHandler: contactAccess }, async request => getCustomerProfile(actor(request), request.params.id));
   app.post(profilePath, {
     preHandler: [contactAccess, requireAnyGrant(['contact', 'create'], ['contact', 'edit'])],
   }, async (request, reply) => {
     const input = createProfileInput(request.body);
     requireMcpConfirmation(request, input.confirm);
-    return reply.code(201).send(await createCustomerProfile(request, input));
+    return reply.code(201).send(await createCustomerProfile(actor(request), input));
   });
   app.patch<{ Params: { id: string } }>(profilePath + '/:id', {
     preHandler: [contactAccess, requireGrant('contact', 'edit')],
   }, async request => {
     const input = updateProfileInput(request.body);
     requireMcpConfirmation(request, input.confirm);
-    return updateCustomerProfile(request, request.params.id, input.data);
+    return updateCustomerProfile(actor(request), request.params.id, input.data);
   });
 
   app.get(productPath, async request => {
@@ -86,7 +88,7 @@ export async function customerProfileRoutes(app: FastifyInstance): Promise<void>
       if (includeUsedInactive) {
         where.OR = [
           { active: true },
-          { profiles: { some: { orgId, contact: await customerProfileContactReadWhere(request) } } },
+          { profiles: { some: { orgId, contact: await customerProfileContactReadWhere(actor(request)) } } },
         ];
       } else {
         where.active = true;

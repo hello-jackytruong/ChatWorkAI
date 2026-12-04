@@ -30,7 +30,11 @@ import {
   sessionContext,
 } from './context.js';
 import { getRun, finishRun, pinRun, startRun, step, steps, type Decision, type RunInput } from './store.js';
+import { withTenant } from '../../../shared/tenant/tenant-context.js';
+import { parseProfileConfirmation, redactCardIdentifiers, redactProfileToolArguments } from '../profile-identifiers.js';
+import { confirmProfileTool, groupProfileFallback, knownProfileConfirmation, openProfileTools, profileConfirmationUnavailable, profileInstructions, profileToolsFor } from './profile-tools.js';
 import { judgeThreshold } from './judge.js';
+import { ANSWER_ROUNDS, createTurnBudget } from './turn-budget.js';
 import { openToolGrant } from './mcp.js';
 import { estimateUsd } from './cost.js';
 import { groundedContextualReply, groundedReply } from './grounding.js';
@@ -93,6 +97,20 @@ async function modelTurn(
     return { text, calls: [], model, usage: {}, message: { role: 'assistant', content: text } };
   });
 }
+function redactProfileModelResult(result: TurnResult): TurnResult {
+  const calls = result.calls.map(call => ({ ...call, args: redactProfileToolArguments(call.args) }));
+  const args = new Map(calls.map(call => [call.id, call.args]));
+  return {
+    ...result, calls, text: redactCardIdentifiers(result.text),
+    message: {
+      ...result.message, content: redactCardIdentifiers(result.message.content),
+      tool_calls: result.message.tool_calls?.map(call => ({
+        ...call, function: { ...call.function, arguments: JSON.stringify(args.get(call.id) ?? {}) },
+      })),
+    },
+  };
+}
+
 function safeFailure(err: unknown) {
   const msg = err instanceof Error ? err.message : '';
   if (msg.includes('quota exceeded')) return 'quota_exhausted';
@@ -115,6 +133,7 @@ export async function runAssistant(i: RunInput) {
     accountId: i.accountId ?? null, threadId: i.threadId ?? null, originalThreadId: i.originalThreadId ?? null }, draft) : undefined;
   let requested: string | undefined;
   let privateWrites = false;
+  let maskProfileText = draft?.draft.customerProfiles === true;
   if (!draft) {
     const [current] = await rows<{ rid: string }>(
       sql`SELECT published_revision_id rid FROM chatbot_assistants WHERE org_id=${i.orgId} AND id=${i.assistantId} AND NOT archived`,
@@ -122,6 +141,7 @@ export async function runAssistant(i: RunInput) {
     requested = i.revisionId ?? current?.rid;
     if (requested && !i.blockedReason) {
       const revision = await getAssistantRevision(i.orgId, i.assistantId, requested);
+      maskProfileText = revision.customerProfiles === true;
       privateWrites = revision.permission === 'write' || revision.permission === 'full';
       const active = i.historical && current?.rid && current.rid !== requested
         ? await getAssistantRevision(i.orgId, i.assistantId, current.rid)
@@ -135,6 +155,7 @@ export async function runAssistant(i: RunInput) {
       i = { ...i, revisionId: requested, permission: limitPermission(permission, active.permission), documentIds: documents };
     }
   }
+  if (maskProfileText && i.text) i = { ...i, text: redactCardIdentifiers(i.text) };
   const { id, existing } = await startRun(i);
   if (existing)
     return {
@@ -153,6 +174,14 @@ export async function runAssistant(i: RunInput) {
   const record = (kind: string, name: string, status: string, detail: Record<string, unknown> = {}) =>
     step(i.orgId, id, kind, name, status, detail);
   async function done(decision: Decision, reason: string, text = '', explicitPlan?: ReplyPlan) {
+    if (maskProfileText) {
+      text = redactCardIdentifiers(text);
+      if (explicitPlan) {
+        explicitPlan = { ...explicitPlan, messages: explicitPlan.messages.map(redactCardIdentifiers) };
+        if (explicitPlan.version === 3) explicitPlan.actions = explicitPlan.actions.map(action =>
+          action.type === 'text' ? { ...action, text: redactCardIdentifiers(action.text) } : action);
+      }
+    }
     const replyPlan = explicitPlan ?? storedReplyPlan({decision, text});
     if (!(await finishRun(i.orgId, id, decision, reason, text, behavior ? replyPlan : undefined))) {
       const recorded = await getRun(i.orgId, id);
@@ -194,11 +223,26 @@ export async function runAssistant(i: RunInput) {
       return await done('silent', i.blockedReason);
     }
     await permitted();
+    const command = !i.profileChannel?.group && i.profileChannel?.confirmationText
+      ? parseProfileConfirmation(i.profileChannel.confirmationText) : null;
+    if (command && (maskProfileText || await knownProfileConfirmation(i, command.code))) {
+      const { pins } = await messages(i);
+      await pinRun(i.orgId, id, revisionId, pins);
+      const reply = maskProfileText ? await confirmProfileTool(i, revisionId, command) : profileConfirmationUnavailable;
+      return await done('reply', 'profile_confirmation', reply);
+    }
     const assistant = draft ? await compileAssistantDraft(i.orgId, i.assistantId, draft.draft, behavior)
       : await compileAssistant(i.orgId, i.assistantId, i.revisionId, behavior);
     revisionId = assistant.revisionId;
+    const profileEnabled = assistant.customerProfiles === true;
+    const groupProfiles = profileEnabled && (i.profileChannel?.group === true ||
+      ((i.kind === 'simulation' || i.kind === 'draft_trial') && i.policyContext?.group === true));
+    const profileTools = profileToolsFor(i, profileEnabled && assistant.provider === 'openai');
+    const profileSchemas = new Map(profileTools.map(tool => [tool.function.name, tool]));
     const ctx = await messages(i);
     await pinRun(i.orgId, id, revisionId, ctx.pins);
+    if (profileEnabled) ctx.lines = ctx.lines.map(line => ({ ...line, content: redactCardIdentifiers(line.content) }));
+    if (groupProfiles && !profileTools.length) return await done('silent', 'profile_group_not_addressed');
     const origin = i.kind === 'replay' && i.originId ? await steps(i.orgId, i.originId) : [];
     const question =
       i.text ??
@@ -207,6 +251,7 @@ export async function runAssistant(i: RunInput) {
         .map((l) => l.content ?? '')
         .join('\n');
     if (!question.trim()) return await done('needs_staff', 'input_unavailable');
+    const callProfile = openProfileTools(i, id, question);
     if (ctx.lines.some((l) => l.content === null)) return await done('needs_staff', 'input_unavailable');
     const contextual = behavior ? replyTurnData(ctx.lines, i.triggerIds ?? [], i.policyContext?.group,
       i.kind === 'simulation' || i.kind === 'replay' ? i.text : undefined) : undefined;
@@ -216,11 +261,13 @@ export async function runAssistant(i: RunInput) {
         !(await evidenceAvailable(await getRun(i.orgId, i.originId), true, replayScope)))
       return await done('needs_staff', 'replay_snapshot_unavailable');
     const cfg = { provider: assistant.provider, model: assistant.model, reasoning: assistant.reasoning };
+    const budget = createTurnBudget(assistant);
     async function turn(role: 'judge' | 'answer', chat: TurnMessage[], toolNames: string[]) {
       await permitted();
       const provider = role === 'judge' ? (i.judge?.provider ?? cfg.provider) : cfg.provider;
       const model = role === 'judge' ? (i.judge?.model ?? cfg.model) : cfg.model;
       const reasoning = role === 'judge' ? 'default' : cfg.reasoning;
+      if (!budget.takeModel()) throw new Error('model_budget_exhausted');
       const at = Date.now();
       const request = {
         messages: chat.reduce<Record<string, number>>((counts, message) => {
@@ -230,16 +277,17 @@ export async function runAssistant(i: RunInput) {
         availableTools: toolNames.map(name => connected.find(tool => tool.name === name)?.id ?? name),
       };
       try {
-        const result = await modelTurn(
+        const providerResult = await modelTurn(
           i.orgId,
           provider,
           model,
           reasoning,
-          chat,
+          profileEnabled ? chat.map(message => ({ ...message, content: redactCardIdentifiers(message.content) })) : chat,
           toolNames,
           i.kind === 'owner',
-          new Map([...connected, ...(workspace?.tools ?? [])].map(t => [t.name, t.schema])),
+          new Map([...profileSchemas, ...[...connected, ...(workspace?.tools ?? [])].map(t => [t.name, t.schema] as const)]),
         );
+        const result = profileEnabled ? redactProfileModelResult(providerResult) : providerResult;
         await record('model', role, 'ok', {
           provider,
           model: result.model,
@@ -265,7 +313,7 @@ export async function runAssistant(i: RunInput) {
         throw e;
       }
     }
-    if (i.judge) {
+    if (i.judge && !groupProfiles) {
       let admitted = false;
       const activePolicies = await getLessonInstructions(draftEvidence ?? scopeFor(i), 'policy');
       const observed = (origin.find((e) => e.name === 'group_judge')?.detail.lessons ?? []) as {
@@ -323,7 +371,7 @@ export async function runAssistant(i: RunInput) {
       i.onCompose();
     }
     const docs = await knowledge(i);
-    const desiredTools = cfg.provider !== 'openai' ? [] : assistant.mcpToolIds != null
+    const desiredTools = groupProfiles || cfg.provider !== 'openai' ? [] : assistant.mcpToolIds != null
       ? [...assistant.toolAllowlist, ...assistant.mcpToolIds]
       : botTools(i.botConfig, assistant.toolAllowlist);
     if (i.kind === 'replay' && i.historical && origin.some(s => s.kind === 'tool' && s.detail.remoteMcp === true))
@@ -383,6 +431,7 @@ export async function runAssistant(i: RunInput) {
           inputBoundary,
           behavior ? (ordered ? orderedReplyContract(behavior, !!media) : replyContract(behavior, !!media)) : legacyContract,
           ...(media ? [media.contract] : []),
+          ...(profileTools.length ? [profileInstructions] : []),
           assistant.instructions,
           ...methods.map((l) => l.text),
         ]
@@ -400,7 +449,7 @@ export async function runAssistant(i: RunInput) {
         }),
       },
     ];
-    if (!dryRun) grant = await openToolGrant(i, id, desiredTools);
+    if (!dryRun && !groupProfiles) grant = await openToolGrant(i, id, desiredTools);
     const supportsMcp = i.permission === 'write' || i.permission === 'full';
     const browser = i.kind === 'owner' && isMcpInternalEnabled() ? i.workspaceMcp : undefined;
     const localSelection = browser ? internalMcpTools.filter(tool => desiredTools.includes(tool)) : [];
@@ -429,16 +478,22 @@ export async function runAssistant(i: RunInput) {
       await record('capability','connected_mcp', connected.length === remoteSelection.length ? 'ok' : 'unavailable',
         {selected:remoteSelection, available:connected.map(tool => tool.id)});
     }
-    const names = [...visibleTools(i.permission ?? 'read_docs', desiredTools, grant?.tools ?? []),
+    const names = [...profileSchemas.keys(), ...visibleTools(i.permission ?? 'read_docs', desiredTools, grant?.tools ?? []),
       ...connected.map(t => t.name), ...(workspace?.tools.map(tool => tool.name) ?? [])];
     const factualSources = [...hits];
-    let remoteCalls = 0;
-    for (let round = 0; round < 4; round++) {
+    let profileReadReply: string | undefined;
+    for (let round = 0; round < ANSWER_ROUNDS; round++) {
+      if (!budget.canCallModel()) return await done('needs_staff', 'model_budget_exhausted');
       if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
         return await done('needs_staff', 'evidence_unavailable');
-      const r = await turn('answer', chat, names);
+      const availableTools = budget.canOfferTools() && (assistant.maxModelCalls == null || round + 1 < ANSWER_ROUNDS)
+        ? names : names.filter(name => budget.hasToolCapacity() && profileSchemas.has(name) &&
+          name !== 'profile_products');
+      const r = await turn('answer', chat, availableTools);
       await permitted();
       if (!r.calls.length) {
+        if (profileReadReply) return await done('reply', 'crm_profile_result', profileReadReply);
+        if (groupProfiles) return await done('reply', 'profile_group_summary_only', groupProfileFallback);
         if (!(await evidenceAvailable(await getRun(i.orgId, id), !!i.historical, replayScope)))
           return await done('needs_staff', 'evidence_unavailable');
         if (behavior && contextual) {
@@ -461,6 +516,7 @@ export async function runAssistant(i: RunInput) {
             const repairReason = intent?.ok === false ? intent.reason : 'invalidField' in value ? value.invalidField : undefined;
             if (media && (repairReason === 'media_intent_scope_ref' || repairReason === 'media_intent_candidate' ||
                 repairReason === mediaActionOrderError || repairReason === mediaActionCopyError)) {
+              if (!budget.canCallModel()) return await done('needs_staff', 'model_budget_exhausted');
               await record('policy', 'reply_plan_retry', 'notice', { reason: repairReason });
               const corrected = await turn('answer', [...chat, r.message, { role: 'system', content:
                 'Kế hoạch vừa lập bị từ chối: ' + repairReason + '. Xuất lại toàn bộ JSON theo quy tắc trên. ' +
@@ -552,13 +608,18 @@ export async function runAssistant(i: RunInput) {
           value.text,
         );
       }
+      if (!availableTools.length && names.length)
+        return await done('needs_staff', 'tool_budget_exhausted');
+      if (assistant.maxToolCalls != null && !budget.takeToolBatch(r.calls.length, r.calls.filter(call =>
+        connected.some(tool => tool.name === call.name) || workspace?.tools.some(tool => tool.name === call.name)).length))
+        return await done('needs_staff', 'tool_budget_exhausted');
       chat.push(r.message);
       for (const call of r.calls) {
         await permitted();
         const remote = connected.find(tool => tool.name === call.name);
         const local = workspace?.tools.some(tool => tool.name === call.name);
-        if ((remote || local) && ++remoteCalls > 4) return await done('needs_staff', 'tool_budget_exhausted');
-        if (!names.includes(call.name) || (!remote && !local && !validArgs(call.name, call.args))) {
+        if ((remote || local) && !budget.takeLegacyMcp()) return await done('needs_staff', 'tool_budget_exhausted');
+        if (!availableTools.includes(call.name) || (!remote && !local && !profileSchemas.has(call.name) && !validArgs(call.name, call.args))) {
           await record(
             'tool',
             [
@@ -580,7 +641,18 @@ export async function runAssistant(i: RunInput) {
         let result: unknown,
           detail: Record<string, unknown> = {};
         try {
-          if (local && workspace) {
+          if (profileSchemas.has(call.name)) {
+            const action = await withTenant(i.orgId, () => callProfile(call.name, call.args));
+            await record('tool', call.name, action.reply || action.output ? 'ok' : 'unavailable', {
+              server: 'crm_profiles', invocationId: call.id, durationMs: Date.now() - at,
+            });
+            if (action.reply) return await done('reply', 'crm_profile_result', action.reply);
+            if (action.readReply && (!budget.canCallModel() || round + 1 === ANSWER_ROUNDS))
+              return await done('reply', 'crm_profile_result', action.readReply);
+            result = action.output;
+            profileReadReply = action.readReply ?? profileReadReply;
+            detail = { profileTool: true };
+          } else if (local && workspace) {
             const action = await workspace.call(call.name, call.args, call.id);
             result = action.output;
             detail = { workspaceMcp: true, traceId: action.traceId, ...(action.operationId && { operationId: action.operationId }) };
@@ -630,7 +702,7 @@ export async function runAssistant(i: RunInput) {
             result = action;
             detail = action;
           }
-          await record('tool', remote?.tool ?? call.name, 'ok', {
+          if (!profileSchemas.has(call.name)) await record('tool', remote?.tool ?? call.name, 'ok', {
             ...detail,
             server: remote?.server ?? (local ? 'workspace' : documentTools.includes(call.name) ? 'knowledge' : 'mcp_crm'),
             invocationId: call.id,

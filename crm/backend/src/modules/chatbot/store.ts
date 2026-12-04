@@ -29,6 +29,7 @@ export type Bot = {
   principalId: string;
   enabledAt: Date | null;
   assistantRevisionId?: string | null;
+  customerProfiles?: boolean;
 };
 export type Thread = {
   id: string;
@@ -61,17 +62,18 @@ const botSelect = (includeAssistant = false) => Prisma.sql`SELECT b.id,b.org_id 
     ARRAY(SELECT account_id FROM chatbot_bindings WHERE bot_id=b.id AND org_id=b.org_id ORDER BY account_id) AS "accountIds"
     ${includeAssistant ? Prisma.sql`,r.id AS "assistantRevisionId",jsonb_build_object(
       'permission',r.payload->'permission','documentIds',r.payload->'documentIds',
-      'mcpToolIds',r.payload->'mcpToolIds','toolAllowlist',r.payload->'toolAllowlist') AS resources` : Prisma.empty}
+      'mcpToolIds',r.payload->'mcpToolIds','toolAllowlist',r.payload->'toolAllowlist',
+      'customerProfiles',r.payload->'customerProfiles') AS resources` : Prisma.empty}
     FROM chatbot_bots b
     ${includeAssistant ? Prisma.sql`LEFT JOIN chatbot_assistants a ON a.org_id=b.org_id AND a.id=b.assistant_id AND NOT a.archived
       LEFT JOIN chatbot_assistant_revisions r ON r.org_id=a.org_id AND r.id=a.published_revision_id` : Prisma.empty}`;
 export async function loadBot(db: Db, org: string, id: string, lock = false, forEditing = false) {
   const [bot] = await db.$queryRaw<
-    (Bot & { resources?: AssistantResources })[]
+    (Bot & { resources?: AssistantResources & { customerProfiles?: boolean } })[]
   >`${botSelect(!forEditing)} WHERE b.id=${id} AND b.org_id=${org} AND NOT b.archived ${lock ? Prisma.sql`FOR UPDATE OF b` : Prisma.empty}`;
   if (!bot) return undefined;
   const { resources, ...row } = bot;
-  return { ...row, config: assistantPolicy(parseConfig(bot.config), resources) };
+  return { ...row, customerProfiles: resources?.customerProfiles === true, config: assistantPolicy(parseConfig(bot.config), resources) };
 }
 export async function listBots(db: Db, org: string, accountIds: string[], requireBinding = false) {
   if (!accountIds.length) return [];

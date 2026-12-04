@@ -10,6 +10,7 @@
       <div><dt>Hạn mức</dt><dd>{{ profile.creditLimit == null ? '—' : money.format(profile.creditLimit) }}</dd></div>
       <div><dt>Trạng thái hồ sơ</dt><dd>{{ profileStatusLabels[profile.status] }}</dd></div>
       <div><dt>Trạng thái kích hoạt</dt><dd>{{ activationStatusLabels[profile.activationStatus] }}</dd></div>
+      <div><dt>Ghi nhận chi tiêu</dt><dd>{{ spendingStatusLabels[profile.spendingStatus ?? 'UNKNOWN'] }}</dd></div>
       <div><dt>Ngày lên hồ sơ</dt><dd>{{ formatProfileDate(profile.submittedOn) }}</dd></div>
       <div><dt>Ngày duyệt</dt><dd>{{ formatProfileDate(profile.approvedOn) }}</dd></div>
       <div><dt>Ngày ra thẻ</dt><dd>{{ formatProfileDate(profile.issuedOn) }}</dd></div>
@@ -31,7 +32,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { activationStatusLabels, formatProfileDate, profileStatusLabels, type CustomerProfile } from '@/api/customer-profiles';
+import { activationStatusLabels, formatProfileDate, profileStatusLabels, spendingStatusLabels, type CustomerProfile } from '@/api/customer-profiles';
 import { displayPhone } from '@/composables/use-phone-format';
 import './customer-profiles.css';
 

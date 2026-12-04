@@ -9,12 +9,24 @@ import { connectedToolOptions } from '../engine/connected-tools.js';
 import type { Permission } from '../policy.js';
 import { internalMcpTools } from '../../mcp-auth/internal-tool-policy.js';
 
+import { readTurnLimit } from '../engine/turn-budget.js';
+
 type Input = Record<string, unknown>;
+
+function turnLimit(value: unknown, min: number, max: number) {
+  try {
+    return readTurnLimit(value, min, max);
+  } catch (error) {
+    check(false, (error as Error).message);
+  }
+}
 function assistantFields(body: Input) {
   const avatar = field(body.avatar, 2048);
   check(!avatar || /^https:\/\//i.test(avatar) || /^\/(?!\/)/.test(avatar), 'URL ảnh không hợp lệ.');
   const permission = body.permission as Permission | null | undefined;
   check(permission == null || ['suggest', 'read_docs', 'write', 'full'].includes(permission), 'Quyền của trợ lý không hợp lệ.');
+  check(body.customerProfiles == null || typeof body.customerProfiles === 'boolean', 'Cài đặt hồ sơ khách hàng không hợp lệ.');
+  check(body.customerProfiles !== true || (body.provider ?? 'openai') === 'openai', 'Công cụ hồ sơ cần model hỗ trợ gọi công cụ.');
   const remote = body.mcpToolIds;
   check(remote == null || (Array.isArray(remote) && remote.length <= 32 &&
     remote.every(id => typeof id === 'string' && /^mcp:[\w-]{1,48}\/[\w.-]{1,128}$/.test(id))), 'Danh sách công cụ MCP không hợp lệ.');
@@ -28,6 +40,9 @@ function assistantFields(body: Input) {
     reasoning: field(body.reasoning ?? 'default', 40, true),
     skillRevisionIds: stringList(body.skillRevisionIds ?? [], 32),
     toolAllowlist: stringList(body.toolAllowlist ?? [], 16),
+    customerProfiles: body.customerProfiles === true,
+    maxModelCalls: turnLimit(body.maxModelCalls, 1, 6),
+    maxToolCalls: turnLimit(body.maxToolCalls, 0, 20),
     permission: permission ?? null,
     documentIds: body.documentIds == null ? null : stringList(body.documentIds, 300),
     mcpToolIds: remote == null ? null : [...new Set(remote as string[])],
