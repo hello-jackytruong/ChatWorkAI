@@ -36,7 +36,7 @@ FROM node:22-alpine
 # Trước đây alpine không có → Node process fallback UTC → log + new Date() lệch 7h vs giờ VN.
 # vips = thư viện nền runtime cho sharp (nén ảnh + watermark Media). THIẾU vips → sharp
 # crash lúc require → upload ảnh 500. Phải có cả ở image production, không chỉ builder.
-RUN apk add --no-cache tini ffmpeg tzdata vips && \
+RUN apk add --no-cache tini ffmpeg tzdata vips xz && \
     cp /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime && \
     echo "Asia/Ho_Chi_Minh" > /etc/timezone
 ENV TZ=Asia/Ho_Chi_Minh NODE_ENV=production HOST=0.0.0.0 PORT=3000

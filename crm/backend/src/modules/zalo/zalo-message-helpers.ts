@@ -2,7 +2,6 @@
  * zalo-message-helpers.ts — utilities for processing incoming Zalo messages.
  * Detects content type from msgType and updates contact avatars fire-and-forget.
  */
-import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 
 // Well-known msgType keyword patterns — used to suppress noise logging
@@ -146,17 +145,4 @@ export function extractAlbumInfo(contentType: string, rawContent: unknown): Albu
     albumIndex: Number.isFinite(idx) ? idx : null,
     albumTotal: Number.isFinite(total) ? total : null,
   };
-}
-
-/**
- * Fire-and-forget: fill in a missing avatarUrl on a Contact row.
- * Only updates rows where avatarUrl is currently null.
- */
-export function updateContactAvatar(zaloUid: string, avatarUrl: string): void {
-  prisma.contact
-    .updateMany({
-      where: { zaloUid, avatarUrl: null },
-      data: { avatarUrl },
-    })
-    .catch(() => {});
 }

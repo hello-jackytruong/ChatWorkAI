@@ -116,9 +116,17 @@
             <div class="reply-text">{{ replyPreviewText }}</div>
           </div>
 
+          <HistoryMediaBubble
+            v-if="message.historyMedia?.length"
+            :message-id="message.id"
+            :kind="message.contentType"
+            :items="message.historyMedia"
+            :caption="historyMediaCaption(message.content)"
+          />
+
           <!-- Reminder card — đặt TRƯỚC image branch vì thumb URL của reminder có đuôi .png
                sẽ làm getImageUrl trả về và render full size hình minh hoạ Zalo (bug cũ). -->
-          <div v-if="isReminderMessage(message)" class="reminder-card">
+          <div v-else-if="isReminderMessage(message)" class="reminder-card">
             <div class="d-flex align-center mb-1">
               <v-icon size="16" color="warning" class="mr-1">mdi-calendar-clock</v-icon>
               <span class="text-caption font-weight-bold" style="color: #FFB74D;">Nhắc hẹn</span>
@@ -194,7 +202,7 @@
                 alt="sticker"
                 class="sticker-img"
               />
-              <span v-else>🎴 Sticker</span>
+              <span v-else>Sticker không có tệp hiển thị</span>
             </div>
             <div v-if="formattedCaption" class="media-caption" v-html="formattedCaption" />
           </div>
@@ -352,6 +360,8 @@ import type { Message } from '@/composables/use-chat';
 import { computed, ref, watch } from 'vue';
 import { formatInOrgTz, weekdayInOrgTz } from '@/composables/use-org-timezone';
 import { linkifyHtml } from '@/composables/use-rich-format';
+import HistoryMediaBubble from '@/components/chat/HistoryMediaBubble.vue';
+import { historyMediaCaption } from '@/components/chat/history-media';
 import SpecialMessageRenderer from '@/components/chat/special-message-renderer.vue';
 import ReactionDisplay from '@/components/chat/reaction-display.vue';
 import ReactionPicker from '@/components/chat/reaction-picker.vue';

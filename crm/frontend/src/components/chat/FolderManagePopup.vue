@@ -321,6 +321,7 @@ import { ref, computed, watch, onMounted } from 'vue';
 import type { AccountFolder } from '@/composables/use-inbox-filters';
 import { useZaloAccounts, type ZaloAccount } from '@/composables/use-zalo-accounts';
 import { api } from '@/api/index';
+import { describeHistoryOperation, useZaloHistorySync } from '@/composables/use-zalo-history-sync';
 import { useToast } from '@/composables/use-toast';
 
 const toast = useToast();
@@ -351,12 +352,17 @@ async function onSyncContacts(id: string) {
     toast.push(/429|giới hạn/i.test(m) ? m : 'Đồng bộ danh bạ thất bại: ' + m, 'error');
   }
 }
+const historySync = useZaloHistorySync(operation => {
+  if (operation.status !== 'pending') {
+    toast.push(describeHistoryOperation(operation), operation.status === 'completed' ? 'success' : 'warning');
+  }
+});
 async function onSyncHistory(id: string) {
   try {
-    await api.post(`/zalo-accounts/${id}/sync-history`);
-    toast.push('Đồng bộ lịch sử chat thành công', 'success');
+    const operation = await historySync.start(id);
+    if (operation?.status === 'pending') toast.push('Đang đồng bộ lịch sử chat.', 'success');
   } catch (e: any) {
-    toast.push('Đồng bộ lịch sử chat thất bại: ' + (e.response?.data?.error || e.message), 'error');
+    toast.push('Đồng bộ lịch sử chat thất bại: ' + e.message, 'error');
   }
 }
 async function onReconnect(id: string) {

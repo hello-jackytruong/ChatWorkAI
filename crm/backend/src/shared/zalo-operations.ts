@@ -763,7 +763,7 @@ async function getOwnId(accountId: string) {
 
 async function getAccountInfo(accountId: string) {
   return exec({ accountId, category: 'profile', operation: 'getAccountInfo' },
-    (api) => api.getAccountInfo());
+    async (api) => (await api.fetchAccountInfo()).profile);
 }
 
 async function changeAccountAvatar(accountId: string, filePath: string) {
@@ -773,7 +773,7 @@ async function changeAccountAvatar(accountId: string, filePath: string) {
 
 async function setOnlineStatus(accountId: string, online: boolean) {
   return exec({ accountId, category: 'profile', operation: 'setOnlineStatus' },
-    (api) => api.setOnlineStatus(online));
+    (api) => api.updateActiveStatus(online));
 }
 
 async function getLastOnline(accountId: string, userId: string) {

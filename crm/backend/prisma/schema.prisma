@@ -209,6 +209,11 @@ model Organization {
   chatbotSessions ChatbotSession[]
   chatbotSkills ChatbotSkill[]
 
+  zaloHistoryWriters ZaloHistoryWriter[]
+  zaloHistoryRuns    ZaloHistoryRun[]
+  zaloHistoryRecalls ZaloHistoryRecall[]
+  zaloHistoryMedia   ZaloHistoryMedia[]
+
   @@map("organizations")
 }
 
@@ -470,6 +475,11 @@ model ZaloAccount {
   lessonsByAccount ChatbotLesson[] @relation("chatbot_lessons_account_idTozalo_accounts")
   scopedChatbotLessons ChatbotLesson[] @relation("chatbot_lessons_org_id_account_idTozalo_accounts")
   chatbotMessageAliases ChatbotMessageAlias[]
+
+  historyWriter  ZaloHistoryWriter?
+  historyRuns    ZaloHistoryRun[]
+  historyRecalls ZaloHistoryRecall[]
+  historyMedia   ZaloHistoryMedia[]
 
   @@map("zalo_accounts")
   @@unique([orgId, id], map: "chatbot_zalo_org_account_key")
@@ -935,6 +945,8 @@ model Message {
   reactions    MessageReaction[]
 
   chatbotMessageAliases ChatbotMessageAlias[]
+
+  historyMedia ZaloHistoryMedia[]
 
   @@unique([conversationId, zaloMsgId])
   // BE-3 idempotency — 1 echoId duy nhất / conversation. Multiple NULL cho phép (tin cũ).
@@ -5075,4 +5087,79 @@ model CustomerCardProfile {
   @@index([orgId, activationDueOn])
   @@index([orgId, createdAt, id])
   @@map("customer_card_profiles")
+}
+
+
+model ZaloHistoryRun {
+  id           String    @id
+  orgId        String    @map("org_id")
+  accountId    String    @map("account_id")
+  actorId      String    @map("actor_id")
+  requestKey   String    @map("request_key")
+  resumeOf     String?   @map("resume_of")
+  acceptedAt   DateTime  @map("accepted_at") @db.Timestamptz(6)
+  finishedAt   DateTime? @map("finished_at") @db.Timestamptz(6)
+  status       String
+  code         String?
+  result       Json?
+  groupCursors Json      @default("{}") @map("group_cursors")
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  account      ZaloAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([orgId, accountId, actorId, requestKey], map: "zalo_history_runs_intent_key")
+  @@index([orgId, accountId, acceptedAt(sort: Desc), id], map: "zalo_history_runs_recent")
+  @@map("zalo_history_runs")
+}
+
+model ZaloHistoryRecall {
+  orgId      String   @map("org_id")
+  accountId  String   @map("account_id")
+  messageId  String   @map("message_id")
+  recalledAt DateTime @default(now()) @map("recalled_at") @db.Timestamptz(6)
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  account    ZaloAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([accountId, messageId])
+  @@map("zalo_history_recalls")
+}
+
+model ZaloHistoryMedia {
+  orgId            String   @map("org_id")
+  accountId        String   @map("account_id")
+  messageId        String   @map("message_id")
+  slot             Int
+  sourceCiphertext String?  @map("source_ciphertext")
+  status           String
+  kind             String
+  name             String?
+  sizeBytes        Int?     @map("size_bytes")
+  mimeType         String?  @map("mime_type")
+  storageKey       String?  @map("storage_key")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  account          ZaloAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  message          Message      @relation(fields: [messageId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([messageId, slot])
+  @@index([orgId, accountId, status, createdAt], map: "zalo_history_media_pending")
+  @@map("zalo_history_media")
+}
+
+
+model ZaloHistoryWriter {
+  accountId  String       @id @map("account_id")
+  orgId      String       @map("org_id")
+  writeToken String       @map("write_token")
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  account    ZaloAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("zalo_history_writers")
+}
+
+
+model ZaloHistoryMediaDelete {
+  storageKey String   @id @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("zalo_history_media_deletes")
 }

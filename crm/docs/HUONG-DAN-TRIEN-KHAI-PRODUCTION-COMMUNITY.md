@@ -92,18 +92,35 @@ Giữ workflow ở gốc nhánh để GitHub Actions phát hiện. Giữ các fi
 
 ### Kiểm tra pull request vào crm
 
-GitHub yêu cầu check **CRM PR checks**. Check chỉ đạt khi cả `tests` và `build_smoke` đều thành công. Môi trường production được triển khai khi nhánh `crm` nhận commit.
+Check **CRM PR checks** chạy bộ test logic backend, frontend và MCP cùng kiểm tra kiểu và ShellCheck. GitHub cho phép merge vào `crm` khi check đang chạy hoặc thất bại.
 
 ### Mỗi lần merge hoặc push vào crm
 
 Workflow chạy song song hai job:
 
-- `tests` kiểm tra backend dành cho cấu hình và MCP, chạy toàn bộ test frontend và MCP, kiểm tra kiểu dữ liệu MCP và chạy ShellCheck. Khi chạy bộ test backend toàn phần với PostgreSQL kiểm thử, Vitest thông báo các suite của gói mở rộng chưa được cài và chạy các suite khả dụng.
-- `build_smoke` build production image và thử cài mới trên PostgreSQL/Redis riêng. Khi push vào `crm`, job đẩy image đã thử sang GHCR.
+- `tests` chạy lại bộ kiểm tra logic như trên PR.
+- `build_image` build production image. Nếu thư mục migration có thay đổi so với lần deploy thành công gần nhất, job dùng chính image đó để chạy `prisma migrate deploy` trên PostgreSQL 16 trống và cô lập. Nếu chưa xác định được mốc so sánh, job cũng chạy kiểm tra. Image chỉ được đẩy sang GHCR sau khi bước này thành công hoặc được bỏ qua.
 
-Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_smoke` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
+Job `deploy` đợi cả hai job thành công, rồi chuyển thông tin release qua SSH và kéo đúng image theo digest do `build_image` trả về. Compose dùng project `zalocrm-production` với volume và network riêng. PostgreSQL và Redis chỉ chạy trong Docker. Release và backup nằm trong thư mục `~/.local/share/zalocrm-production` của tài khoản SSH. Virtual host do pipeline quản lý nằm trong `/etc/nginx/conf.d/zalocrm-production.conf` cùng chứng chỉ riêng.
 
 Trước khi migrate, pipeline tạo và kiểm tra backup PostgreSQL. Sau khi bật bản mới, nó xác minh HTTPS, UI và health của đúng release, cùng OAuth discovery và yêu cầu xác thực nếu MCP bật. Nếu activation thất bại, pipeline thử khôi phục image và env trước. Migration đã áp dụng cần tương thích với bản trước để app có thể chạy lại trên schema mới. Thay đổi domain, cổng hoặc thông tin DB yêu cầu cutover riêng. Lần đầu deploy và các lần cập nhật sau dùng cùng workflow.
+
+### Chạy test sâu ở local
+
+Chạy từ thư mục `crm/` sau khi đã cài dependency cho backend, frontend và MCP. Bộ test sâu cần Node.js 22, PostgreSQL, Redis, ShellCheck và các thư viện hệ thống để chạy Chromium. Test sử dụng dữ liệu và dịch vụ kiểm thử riêng.
+
+```bash
+bash scripts/test-local-deep.sh
+```
+
+Lệnh này chạy các suite tích hợp PostgreSQL/Redis, kiểm tra quyền và bốn luồng Playwright từng chạy trên CI. Để thử cài mới qua Docker ở local, build image rồi chạy smoke test bằng image đó. Có thể chạy riêng kiểm tra migration bằng `bash scripts/deployment/test-migrations.sh <image>`.
+
+```bash
+docker build -f docker/Dockerfile -t zalocrm:local-smoke .
+bash scripts/deployment/ci-smoke.sh zalocrm:local-smoke
+```
+
+Để chạy lại riêng nhóm logic của CI, dùng `bash scripts/test-ci-logic.sh` sau khi đã sinh Prisma Client.
 
 Riêng lần nâng cấp sang hàng đợi chatbot hỗ trợ nhiều thao tác, worker cũ và schema mới dùng hai khóa giao nhận khác nhau. Pipeline dừng app cũ, chờ tiến trình kết thúc, rồi mới tạo và kiểm tra bản sao lưu cuối trước khi chạy migration. CRM sẽ gián đoạn trong khoảng này. Những lệnh gọi Zalo còn đang thực hiện khi tiến trình dừng có thể chưa rõ kết quả. Mở `chatbot-unresolved-before-migration.csv` trong thư mục release để tra mã thao tác, trạng thái và mã lần gửi cần đối soát. Nếu kích hoạt thất bại sau khi schema đã đổi hoặc chưa xác định được trạng thái schema, worker cũ phải tiếp tục dừng. Liên kết `current` lúc đó có thể vẫn trỏ vào release cũ. Triển khai bản sửa tương thích với schema mới, kiểm tra các lượt **Chờ đối soát** trong Inbox rồi mới mở lại gửi. Các lần phát hành sau giữa hai bản cùng hỗ trợ schema mới có thể khôi phục image trước như thường lệ.
 
@@ -117,7 +134,7 @@ docker run --rm --network none -v "$PWD/scripts/deployment:/fixture:ro" python:3
 
 Áp migration PAT kết hợp trước khi khởi động phiên bản mới. Nếu nâng cấp nhiều replica theo đợt, đặt `MCP_PAT_COMBINED_ENABLED=false` tạm thời và bỏ cấu hình này khi gateway, REST và worker đều đã nâng cấp. Kiểm token cũ, OAuth và stdio trên staging. Cấp một token kết hợp, kiểm `search_contacts`, `list_conversations` và một nick chỉ có quyền đọc. Khi cần rollback, tắt `MCP_PAT_COMBINED_ENABLED` trên toàn bộ replica và giữ migration đã áp dụng. Token kết hợp dừng thực thi và vẫn có thể thu hồi từ phiên bản mới. Token cũ tiếp tục theo chính sách hiện hành.
 
-Chạy `bash scripts/test-authorization.sh` từ thư mục `crm/` sau khi cài dependencies backend và MCP. Script tạo PostgreSQL biệt lập trên Unix socket, chạy migration và kiểm quyền. Fixture realtime có Redis riêng. CI chạy cùng bộ kiểm thử trước khi đóng gói.
+Chạy `bash scripts/test-authorization.sh` từ thư mục `crm/` sau khi cài dependencies backend và MCP. Script tạo PostgreSQL biệt lập trên Unix socket, chạy migration và kiểm quyền. Fixture realtime có Redis riêng. Bộ test sâu ở local cũng gọi script này.
 
 1. Lưu bản đối chiếu nhóm quyền đang dùng. Chủ tổ chức duyệt quyền lịch hẹn, AI, chatbot, MCP và Public API theo từng nhóm trước khi phát hành. Trưởng phòng mới mặc định có phạm vi theo cây phòng ban. Nhóm hiện hữu giữ cấu hình đã lưu để người quản trị đối chiếu.
 2. Để `CONTACT_VIEW_ALL_ENABLED=false` đến khi chủ tổ chức đã rà hết các nhóm có `contact.view_all`. Đây là cờ chung cho tiến trình CRM. Bật cờ sẽ áp dụng quyền xem toàn tổ chức cho mọi nhóm đã có grant đó. Quyền chỉnh sửa vẫn dùng phạm vi bản ghi được giao.

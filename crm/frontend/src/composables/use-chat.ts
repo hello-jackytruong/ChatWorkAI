@@ -147,6 +147,7 @@ export interface MessageReactionDetail {
 }
 
 export interface Message {
+  historyMedia?: import('@/components/chat/history-media').HistoryMediaEntry[];
   id: string;
   content: string | null;
   contentType: string;

@@ -190,6 +190,9 @@
     <AccountDetailDrawer
       v-model="drawerOpen"
       :account="drawerAccount"
+      :history-operation="historySync.operation.value"
+      :history-error="historySync.error.value"
+      :history-sync-busy="historySync.submitting.value || historySync.operation.value?.status === 'pending'"
       :uptime-cache="uptimeCache"
       :relative-time="relativeTime"
       :status-label="statusLabel"
@@ -198,6 +201,8 @@
       @add-crew="onAddCrew"
       @remove-crew="onRemoveCrew"
       @action="onDrawerAction"
+      @resume-history="resumeHistorySync"
+      @cancel-history="cancelHistorySync"
       @reassign-owner="onOpenReassign"
       @refresh="refreshAll"
     />
@@ -277,6 +282,7 @@ import ZaloAccessDialog from '@/components/settings/ZaloAccessDialog.vue';
 import { api } from '@/api/index';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
+import { useZaloHistorySync } from '@/composables/use-zalo-history-sync';
 import { useToast } from '@/composables/use-toast';
 import { useConfirm } from '@/composables/use-confirm';
 import type { EnrichedAccount } from '@/composables/use-zalo-accounts-dashboard';
@@ -351,6 +357,22 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const toast = useToast();
+const historySync = useZaloHistorySync();
+async function resumeHistorySync(id: string) {
+  try { await historySync.start(id, historySync.operation.value?.operationId); }
+  catch (error) { toast.push((error as Error).message, 'error'); }
+}
+async function cancelHistorySync(id: string) {
+  try { await historySync.cancel(id); }
+  catch { toast.push('Chưa dừng được đồng bộ.', 'error'); }
+}
+watch(() => drawerOpen.value ? drawerAccount.value?.id : undefined, id => {
+  void historySync.track(id);
+});
+async function startHistorySync(id: string) {
+  const operation = await historySync.start(id);
+  if (operation?.status === 'pending') toast.push('Đang đồng bộ lịch sử chat. Xem tiến độ trong chi tiết tài khoản.', 'success');
+}
 const { confirm } = useConfirm();
 const reconnectingIds = ref<Set<string>>(new Set());
 // RBAC 2026-06-08 — quản lý nick + sửa liên lạc nội bộ của sale theo grants 'zalo_account.edit'
@@ -676,7 +698,7 @@ function onTableAction(payload: { account: any; action: 'reconnect' | 'sync' }) 
   if (payload.action === 'reconnect') {
     if (payload.account.liveStatus === 'connected') {
       // Already connected → trigger sync-history instead as "refresh"
-      api.post(`/zalo-accounts/${payload.account.id}/sync-history`).catch(() => {});
+      void startHistorySync(payload.account.id).catch(error => toast.push(error.message, 'error'));
     } else {
       // 2026-06-21: mọi nick CHƯA kết nối → quét QR mới (không reconnect ngầm báo ảo).
       openQrForReconnect(payload.account);
@@ -698,8 +720,7 @@ async function onDrawerAction(payload: { accountId: string; action: string }) {
         toast.push('Đồng bộ danh bạ thành công', 'success');
         break;
       case 'sync-history':
-        await api.post(`/zalo-accounts/${id}/sync-history`);
-        toast.push('Đồng bộ lịch sử chat thành công', 'success');
+        await startHistorySync(id);
         break;
       case 'reconnect': {
         // 2026-06-21: "Kết nối lại" = quét QR mới (không reconnect ngầm báo ảo).

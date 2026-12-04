@@ -42,7 +42,7 @@ vi.mock('../src/shared/utils/logger.js', () => ({
 vi.mock('../src/modules/auth/auth-middleware.js', () => ({
   authMiddleware: async (req: any) => { req.user = mockUser(); },
 }));
-vi.mock('zca-js', () => ({ Zalo: class { login = vi.fn(); loginQR = vi.fn(); } }));
+vi.mock('@softtynet/zca-js', () => ({ Zalo: class { login = vi.fn(); loginQR = vi.fn(); } }));
 vi.mock('../src/modules/zalo/zalo-listener-factory.js', () => ({ attachZaloListener: vi.fn() }));
 vi.mock('../src/modules/api/webhook-service.js', () => ({ emitWebhook: vi.fn() }));
 vi.mock('../src/modules/zalo/zalo-message-sync.js', () => ({ startMessageSync: vi.fn(), stopMessageSync: vi.fn() }));

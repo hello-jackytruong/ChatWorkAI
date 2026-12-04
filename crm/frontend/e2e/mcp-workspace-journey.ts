@@ -606,7 +606,8 @@ async function run() {
 
           const assistantPage = admin.page;
           await assistantPage.goto(origin + '/assistants/profiles');
-          await assistantPage.getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
+          await assistantPage.locator('header').filter({ hasText: 'Trợ lý của tổ chức' })
+            .getByRole('button', { name: '+ Tạo trợ lý', exact: true }).click();
           await assistantPage.getByLabel('Tên trợ lý').fill('Trợ lý MCP thử nghiệm');
           await assistantPage.getByLabel('Vai trò').fill('Trợ lý nội bộ');
           await assistantPage.getByLabel('Chỉ dẫn', { exact: true }).fill('Gửi tin nhắn theo yêu cầu trong CRM.');

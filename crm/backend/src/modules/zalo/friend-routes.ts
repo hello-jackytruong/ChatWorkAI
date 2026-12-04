@@ -20,6 +20,8 @@ import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { getContactScope } from '../contacts/contact-scope.js';
 import { userHasGrant } from '../rbac/permission-group-service.js';
+import { rememberZaloPhoneIdentity } from '../contacts/zalo-contact-identity.js';
+import { fromFindUser } from '../contacts/zalo-profile-capture.js';
 
 // Phase metrics layer 2026-05-22: hash SĐT trước khi log để privacy + dedup.
 function hashPhone(phone: string): string {
@@ -332,20 +334,21 @@ export async function friendRoutes(app: FastifyInstance) {
     try {
       await resolveAccount(accountId, user.orgId);
       const result = await zaloOps.findUser(accountId, phone);
-      const u = (result as Record<string, unknown>) || {};
-      const uid = String(u.uid || u.userId || '') || null;
-      if (!uid) {
+      const profile = fromFindUser(result);
+      if (!profile) {
         await logEvent('no_zalo', null, null);
         return reply.send({ found: false, reason: 'no_zalo', detail: 'SĐT này không có Zalo' });
       }
+      const { uid, zaloName, avatar, username, globalId } = profile;
+      if (!request.mcpProvenance) rememberZaloPhoneIdentity(user.orgId, accountId, uid, profile);
       await logEvent('found_zalo', uid, null);
       return reply.send({
         found: true,
         uid,
-        zaloName: String(u.zaloName || u.zalo_name || u.displayName || u.display_name || '') || null,
-        avatar: String(u.avatar || '') || null,
+        zaloName,
+        avatar,
         ...(request.mcpProvenance?.source !== 'pat' && {
-          username: String(u.username || '') || null, globalId: String(u.globalId || '') || null, phone,
+          username, globalId, phone,
         }),
       });
     } catch (err: unknown) {

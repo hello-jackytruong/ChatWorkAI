@@ -40,6 +40,40 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('CRM đang nâng cấp schem
     ).toBe(1);
     expect((await f.call('GET', '/bots')).statusCode).toBe(200);
   });
+  it('imports older messages without changing current unread, group metadata or timeline ordering', async () => {
+    const { handleIncomingMessage } = await import('../src/modules/chat/message-handler.js');
+    const { withTenant } = await import('../src/shared/tenant/tenant-context.js');
+    const at = Date.now() - 10_000;
+    const message = {
+      accountId: f.account(), threadId: 'retro-history-group', threadType: 'group' as const,
+      isSelf: false, senderUid: '100', senderName: 'Test', content: 'current',
+      contentType: 'text', msgId: '441233', timestamp: at, groupName: 'Tên hiện tại',
+    };
+    const live = await withTenant(f.org(), () => handleIncomingMessage(message));
+    expect(live).toBeTruthy();
+    const query = 'SELECT unread_count, group_name, last_message_at FROM conversations WHERE id=$1';
+    const baseline = (await f.pool().query(query, [live!.conversationId])).rows[0];
+    const old = await withTenant(f.org(), () => handleIncomingMessage({
+      ...message, content: 'older', msgId: '441232', timestamp: at - 60_000,
+      isBackfill: true, groupName: 'Tên cũ',
+    }));
+    expect(old).toBeTruthy();
+    const { rows: [state] } = await f.pool().query(query, [live!.conversationId]);
+    expect(state.unread_count).toBe(baseline.unread_count);
+    expect(state.group_name).toBe('Tên hiện tại');
+    expect(state.last_message_at).toEqual(baseline.last_message_at);
+  });
+  it('does not restore a recalled message whose undo arrived before history', async () => {
+    const { handleIncomingMessage, handleMessageUndo } = await import('../src/modules/chat/message-handler.js');
+    const { withTenant } = await import('../src/shared/tenant/tenant-context.js');
+    await withTenant(f.org(), () => handleMessageUndo(f.account(), { globalMsgIdNum: 665544n, cliMsgIdNum: null }));
+    const saved = await withTenant(f.org(), () => handleIncomingMessage({
+      accountId: f.account(), threadId: 'recall-fixture', threadType: 'group', isSelf: false,
+      senderUid: '100', senderName: 'Test', content: 'Recall', contentType: 'text',
+      msgId: '665544', timestamp: Date.now(), isBackfill: true, throwOnFailure: true,
+    }));
+    expect(saved?.message).toMatchObject({ isDeleted: true, content: '' });
+  });
   it('keeps ordinary CRM messages, recalls, merges and manual sends working before the chatbot tables exist', async () => {
     vi.stubEnv('CHATBOT_ENABLED', 'true');
     const { handleIncomingMessage, handleMessageUndo } =

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { chatbotSchemaReady } from '../chatbot/schema-readiness.js';
 import {wakeAccount} from '../chatbot/wakeup.js';
 /**
@@ -21,15 +22,19 @@ import { applyContactAggregateFromMessage, applyContactInteraction, applyFriendA
 import { followMergedInto } from '../contacts/resolve-contact.js';
 import { findExistingUserConversation } from './conversation-resolver.js';
 import { captureZaloProfile } from '../contacts/zalo-profile-capture.js';
+import { fillZaloContactIdentity, recentZaloPhoneIdentity, zaloContactAvatar, zaloContactName } from '../contacts/zalo-contact-identity.js';
 import { onInboundMessage as onInboundScoring, onOutboundMessage as onOutboundScoring } from '../scoring/scoring-hooks.js';
 import { syncReminderFromMessage } from '../contacts/reminder-sync.js';
-import { withTenant } from '../../shared/tenant/tenant-context.js';
+import { runSystemQuery, withTenant } from '../../shared/tenant/tenant-context.js';
 import { conversationOwner, type MediaOwner } from '../../shared/storage/media-owner.js';
 import { uploadBuffer } from '../../shared/storage/minio-client.js';
 import { compressImage } from '../media/media-service.js';
 import { config } from '../../config/index.js';
 // Open-core: customer-reply care-session reaction moved to extension engine
 // (emitted via the shared automation event bus below).
+
+import { canStageHistoryMedia, extractHistoryMedia, stageHistoryMedia } from '../zalo/zalo-history-media.js';
+import { recalledHistoryAt, rememberHistoryRecall, type HistoryWriter } from '../zalo/zalo-history-repository.js';
 
 export interface IncomingMessage {
   accountId: string;
@@ -68,6 +73,10 @@ export interface IncomingMessage {
   albumKey?: string | null;
   albumIndex?: number | null;
   albumTotal?: number | null;
+  historyWriter?: HistoryWriter;
+  historyCheckpoint?: () => Promise<void>;
+  archiveHistoryMedia?: boolean;
+  throwOnFailure?: boolean;
   isBackfill?: boolean;     // true for old_messages / sync backfill — skip automations
   // Anh chốt 2026-06-03 — Persist Zalo SDK TGroupMessage.mentions
   // Shape: [{ uid, pos, len, type }] — chỉ group có; user 1-1 null.
@@ -304,16 +313,18 @@ export async function handleIncomingMessage(
       return config?.redact === true;
     })) msg = redactCardIdentifiers(msg);
 
+    await msg.historyCheckpoint?.();
     const contactId = await upsertContact(msg, account.orgId);
 
     // Update lastActivity for lead scoring freshness
-    if (contactId) {
+    if (contactId && !msg.isBackfill) {
       prisma.contact.update({
         where: { id: contactId },
         data: { lastActivity: new Date() },
       }).catch(() => {});
     }
 
+    await msg.historyCheckpoint?.();
     const conversation = await findOrCreateConversation(msg, account.orgId, contactId);
 
     const sentAt = new Date(msg.timestamp);
@@ -326,7 +337,7 @@ export async function handleIncomingMessage(
     });
 
     // Dedup guard for self messages: if a self message exists in the last 30s, this is likely a selfListen echo of a CRM-sent message
-    if (msg.isSelf && msg.msgId && !managedEcho) {
+    if (msg.isSelf && msg.msgId && !managedEcho && !msg.isBackfill) {
       // For text: match by content. For attachments (image/video/file): match by contentType only —
       // CRM persists with our MinIO URL while Zalo echo carries Zalo CDN URL, so content strings differ.
       const isAttachment = msg.contentType && ['image', 'video', 'file'].includes(msg.contentType);
@@ -408,7 +419,13 @@ export async function handleIncomingMessage(
       // Parse fail → null (CRM-sent in-flight messages chưa có msgId).
       const zaloMsgIdNum = msg.msgId && /^\d+$/.test(msg.msgId) ? BigInt(msg.msgId) : null;
       // v3.3 mirror Zalo CDN → object storage (image/video/voice/file/gif)
-      const storedContent = await mirrorInboundMediaContent(msg, conversationOwner({
+      const historicalMedia = msg.isBackfill && msg.archiveHistoryMedia
+        ? extractHistoryMedia(msg.contentType, msg.content) : null;
+      const privateArchiveReady = historicalMedia && canStageHistoryMedia();
+      if (historicalMedia && !privateArchiveReady) {
+        for (const item of historicalMedia.display.historyMedia) item.state = 'unavailable';
+      }
+      const storedContent = historicalMedia ? JSON.stringify(historicalMedia.display) : await mirrorInboundMediaContent(msg, conversationOwner({
         id: conversation.id, orgId: account.orgId, threadType: msg.threadType,
         contactId: conversation.contactId, externalThreadId: msg.threadId,
       }));
@@ -457,11 +474,33 @@ export async function handleIncomingMessage(
           }),
           // Anh chốt 2026-06-03: lưu mentions để FE render theo pos+len thay
           // vì đoán regex. SDK chỉ trả mentions cho group; user 1-1 null.
+          ...(historicalMedia && {
+            metadata: { ...(m11SenderMeta && { sender: m11SenderMeta }), zaloHistoryMedia: true },
+            attachments: [],
+          }),
           ...(msg.mentions && msg.mentions.length > 0 && {
             mentions: msg.mentions,
           }),
         },
       };
+      if (msg.isBackfill) {
+        const write = msg.historyWriter ?? tenantTransaction;
+        const saved = await write(async tx => {
+          const recalled = msg.msgId ? await recalledHistoryAt(tx, { orgId: account.orgId, accountId: msg.accountId }, msg.msgId) : null;
+          const message = await tx.message.create(recalled ? {
+            data: { ...createArgs.data, content: '', attachments: [], quote: undefined, isDeleted: true, deletedAt: recalled },
+          } : createArgs);
+          if (historicalMedia && privateArchiveReady && !recalled) await stageHistoryMedia(tx, { orgId: account.orgId, accountId: msg.accountId },
+            message.id, msg.contentType, historicalMedia);
+          await tx.conversation.updateMany({
+            where: { id: conversation.id, OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: sentAt } }] },
+            data: { lastMessageAt: sentAt },
+          });
+          return message;
+        });
+        return { message: saved, conversationId: conversation.id, orgId: account.orgId, contactId };
+      }
+
       let wake:Awaited<ReturnType<typeof observeMessage>>=undefined;
       message = botReady && !msg.isBackfill
         ? await withTenant(account.orgId, () => tenantTransaction(async tx => {
@@ -476,6 +515,27 @@ export async function handleIncomingMessage(
       // 2026-05-21: trước khi skip, backfill cliMsgId vào row existing nếu chưa có
       // (case CRM-sent row insert TRƯỚC + listener echo về SAU mang cliMsgId thật).
       if (err?.code === 'P2002') {
+        if (msg.isBackfill && msg.archiveHistoryMedia && msg.msgId && canStageHistoryMedia()) {
+          const media = extractHistoryMedia(msg.contentType, msg.content);
+          if (media) {
+            const write = msg.historyWriter ?? tenantTransaction;
+            await write(async tx => {
+              const prior = await tx.message.findFirst({
+                where: { conversationId: conversation.id, zaloMsgId: msg.msgId!, isDeleted: false, contentType: msg.contentType },
+                select: { id: true, metadata: true, content: true },
+              });
+              if (!prior || (!media.sources.length && prior.content?.trim())) return;
+              const info = safeParseJsonObject(JSON.stringify(prior.metadata)) ?? {};
+              await tx.message.updateMany({
+                where: { id: prior.id, isDeleted: false },
+                data: { metadata: { ...info, zaloHistoryMedia: true } as Prisma.InputJsonValue,
+                  ...(!prior.content?.trim() && { content: JSON.stringify(media.display) }) },
+              });
+              await stageHistoryMedia(tx, { orgId: account.orgId, accountId: msg.accountId }, prior.id, msg.contentType, media);
+            });
+          }
+        }
+
         if (botReady && !msg.isBackfill && msg.msgId) {
           const prior = await prisma.message.findFirst({ where: {conversationId:conversation.id,zaloMsgId:msg.msgId,isDeleted:false}, select:{id:true} });
           if(prior) {
@@ -502,13 +562,13 @@ export async function handleIncomingMessage(
         // bridge) tạo row TRƯỚC → echo selfListen hit P2002 ở đây. Bắn publishMessagePersisted
         // (tin SELF) để cầu mirror các tin đó sang Telegram. CHỈ self → tránh re-forward tin KH
         // khi Zalo gửi trùng. Tin sentVia='bridge' (gốc Telegram) sẽ bị forwarder bỏ qua.
-        if (msg.isSelf && msg.msgId) {
+        if (msg.isSelf && msg.msgId && !msg.isBackfill) {
           const existing = await prisma.message
             .findFirst({ where: { conversationId: conversation.id, zaloMsgId: msg.msgId }, select: { id: true } })
             .catch(() => null);
           if (existing) publishMessagePersisted({ messageId: existing.id, conversationId: conversation.id });
         }
-        logger.debug(`[message-handler] Skipping duplicate zaloMsgId=${msg.msgId} (cliMsgId backfill attempted)`);
+        if (!msg.isBackfill) logger.debug(`[message-handler] Skipping duplicate zaloMsgId=${msg.msgId} (cliMsgId backfill attempted)`);
         return null;
       }
       throw err;
@@ -652,16 +712,6 @@ export async function handleIncomingMessage(
         where: { id: contactId, firstContactDate: null },
         data: { firstContactDate: new Date(msg.timestamp) },
       }).catch(() => {});
-    }
-
-    // Skip webhooks and automation for backfilled messages (old_messages / sync)
-    if (msg.isBackfill) {
-      return {
-        message,
-        conversationId: conversation.id,
-        orgId: account.orgId,
-        contactId,
-      };
     }
 
     // Emit webhook for message event (fire-and-forget)
@@ -856,7 +906,9 @@ export async function handleIncomingMessage(
       contactId,
     };
   } catch (err) {
-    logger.error('[message-handler] handleIncomingMessage error:', err);
+    if (msg.isBackfill && msg.throwOnFailure) logger.error('[message-handler] Historical message write failed');
+    else logger.error('[message-handler] handleIncomingMessage error:', err);
+    if (msg.throwOnFailure) throw err;
     return null;
   }
 }
@@ -883,8 +935,8 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
         select: { id: true, fullName: true },
       });
       // Emit webhook for new contact created
-      emitWebhook(orgId, 'contact.created', { contactId: groupContact.id, fullName: groupContact.fullName }, msg.accountId);
-    } else if (msg.groupName && groupContact.fullName !== msg.groupName) {
+      if (!msg.isBackfill) emitWebhook(orgId, 'contact.created', { contactId: groupContact.id, fullName: groupContact.fullName }, msg.accountId);
+    } else if (!msg.isBackfill && msg.groupName && groupContact.fullName !== msg.groupName) {
       await prisma.contact.update({
         where: { id: groupContact.id },
         data: { fullName: msg.groupName },
@@ -897,7 +949,15 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
   // recipientName được listener resolve qua getUserInfo(threadId) — đảm bảo contact mới có tên thật
   // thay vì 'Unknown' khi anh chủ động chat với người lạ.
   const contactUid = msg.isSelf ? msg.threadId : msg.senderUid;
-  const contactName = msg.isSelf ? (msg.recipientName || '') : msg.senderName;
+  const lookup = recentZaloPhoneIdentity(orgId, msg.accountId, contactUid);
+  const contactName = zaloContactName(msg.contactZaloDisplayName)
+    ?? lookup?.zaloName ?? zaloContactName(msg.isSelf ? msg.recipientName : msg.senderName);
+  const contactAvatar = zaloContactAvatar(msg.contactZaloAvatarUrl) ?? lookup?.avatar;
+  const fillAppearance = async (id: string, current: { fullName: string | null; avatarUrl: string | null }) => {
+    if ((!contactName || zaloContactName(current.fullName)) && (!contactAvatar || current.avatarUrl)) return;
+    await fillZaloContactIdentity(orgId, id, { zaloName: contactName, avatar: contactAvatar })
+      .catch(() => logger.warn('[message-handler] Contact name or avatar enrichment failed'));
+  };
   const globalId = msg.contactGlobalId || '';
   const username = msg.contactUsername || '';
 
@@ -913,7 +973,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
       where: { orgId, zaloAccountId: msg.accountId, zaloUidInNick: contactUid },
       select: {
         contact: {
-          select: { id: true, mergedInto: true, zaloGlobalId: true, zaloUsername: true, fullName: true, zaloUid: true },
+          select: { id: true, mergedInto: true, zaloGlobalId: true, zaloUsername: true, fullName: true, avatarUrl: true, zaloUid: true },
         },
       },
     });
@@ -930,7 +990,6 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
       if (globalId && fc.zaloGlobalId !== globalId) patch.zaloGlobalId = globalId;
       if (username && fc.zaloUsername !== username) patch.zaloUsername = username;
       if (!fc.zaloUid && contactUid) patch.zaloUid = contactUid;
-      if (contactName && fc.fullName === 'Unknown') patch.fullName = contactName;
       if (Object.keys(patch).length > 0) {
         // BEST-EFFORT: backfill KHÔNG được làm hỏng xử lý tin nhắn. Khi globalId/username thuộc
         // HỒ SƠ TRÙNG khác (Contact B) → P2002 unique (org_id, zalo_global_id). Đây là vùng dedup,
@@ -942,6 +1001,7 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
           logger.warn(`[upsertContact] friend-first backfill bỏ qua contact=${fc.id}: ${(e as { code?: string })?.code ?? String(e)}`);
         }
       }
+      await fillAppearance(fc.id, fc);
       return fc.id;
     }
   }
@@ -951,23 +1011,24 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
   //  2. By zaloUsername — Zalo handle (t_xxx) cũng toàn cục
   //  3. By zaloUid (per-account) — fallback khi global identifiers chưa resolve
   //  4. Create new contact
-  let contact: { id: string; fullName: string | null; zaloGlobalId: string | null; zaloUid: string | null } | null = null;
+  type ContactIdentity = { id: string; fullName: string | null; avatarUrl: string | null; zaloGlobalId: string | null; zaloUid: string | null };
+  let contact: ContactIdentity | null = null;
   if (globalId) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloGlobalId: globalId },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
   if (!contact && username) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloUsername: username },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
   if (!contact) {
     contact = await prisma.contact.findFirst({
       where: { orgId, zaloUid: contactUid },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
     });
   }
 
@@ -982,11 +1043,12 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
         zaloGlobalId: globalId || null,
         zaloUsername: username || null,
         fullName: contactName || 'Unknown',
+        avatarUrl: contactAvatar ?? null,
       },
-      select: { id: true, fullName: true, zaloGlobalId: true, zaloUid: true },
-    }, 'message-upsert') as { id: string; fullName: string | null; zaloGlobalId: string | null; zaloUid: string | null };
+      select: { id: true, fullName: true, avatarUrl: true, zaloGlobalId: true, zaloUid: true },
+    }, 'message-upsert') as ContactIdentity;
     contact = created;
-    emitWebhook(orgId, 'contact.created', { contactId: contact.id, fullName: contact.fullName }, msg.accountId);
+    if (!msg.isBackfill) emitWebhook(orgId, 'contact.created', { contactId: contact.id, fullName: contact.fullName }, msg.accountId);
   } else {
     // Backfill globalId/username nếu vừa resolve được, hoặc cập nhật fullName từ Unknown.
     const patch: { zaloGlobalId?: string; zaloUsername?: string; fullName?: string; zaloUid?: string } = {};
@@ -996,15 +1058,13 @@ async function upsertContact(msg: IncomingMessage, orgId: string): Promise<strin
     // KHÔNG ghi đè zaloUid (mỗi account thấy 1 UID; conversation bind theo externalThreadId riêng).
     // Chỉ set zaloUid khi đang null.
     if (!contact.zaloUid && contactUid) patch.zaloUid = contactUid;
-    if (contactName && contact.fullName !== contactName && contact.fullName === 'Unknown') {
-      patch.fullName = contactName;
-    }
     if (Object.keys(patch).length > 0) {
       // Phòng thủ P2002: globalId/username vừa resolve có thể đã thuộc hồ sơ trùng khác →
       // ghi phần an toàn, bỏ field trùng, KHÔNG văng (trước đây throw → DROP tin nhắn KH trùng).
       await safeContactUpdate(contact.id, patch, 'message-upsert');
     }
   }
+  await fillAppearance(contact.id, contact);
 
   // Đợt 1 (message-handler): capture gender/ngày sinh/SĐT công khai từ getUserInfo (listener đã
   // fetch + cache) — upsertContact bỏ các field này. Additive, best-effort, fill-không-đè + diff.
@@ -1041,13 +1101,13 @@ async function findOrCreateConversation(
   const externalThreadId = msg.threadId;
 
   const existing = await prisma.conversation.findFirst({
-    where: { zaloAccountId: msg.accountId, externalThreadId },
+    where: { orgId, zaloAccountId: msg.accountId, externalThreadId },
     select: { id: true, contactId: true, groupName: true, groupAvatarUrl: true, groupMembersCount: true },
   });
 
   if (existing) {
     // Update group metadata if changed (sync mới hơn so với DB)
-    if (msg.threadType === 'group') {
+    if (msg.threadType === 'group' && !msg.isBackfill) {
       const updates: { groupName?: string; groupAvatarUrl?: string; groupMembersCount?: number } = {};
       if (msg.groupName && msg.groupName !== existing.groupName) updates.groupName = msg.groupName;
       // Không ghi đè URL nội bộ (đã mirror lên S3 bởi group-info-sync-cron) bằng URL CDN
@@ -1065,6 +1125,13 @@ async function findOrCreateConversation(
       if (Object.keys(updates).length) {
         await prisma.conversation.update({ where: { id: existing.id }, data: updates });
       }
+    }
+    if (!existing.contactId && contactId && msg.threadType === 'user') {
+      await prisma.conversation.updateMany({
+        where: { id: existing.id, orgId, zaloAccountId: msg.accountId, threadType: 'user', contactId: null },
+        data: { contactId },
+      });
+      return prisma.conversation.findUniqueOrThrow({ where: { id: existing.id }, select: { id: true, contactId: true } });
     }
     return { id: existing.id, contactId: existing.contactId };
   }
@@ -1095,8 +1162,8 @@ async function findOrCreateConversation(
       groupAvatarUrl: msg.threadType === 'group' ? msg.groupAvatarUrl : null,
       groupMembersCount: msg.threadType === 'group' ? msg.groupMembersCount : null,
       lastMessageAt: new Date(msg.timestamp),
-      unreadCount: msg.isSelf ? 0 : 1,
-      isReplied: msg.isSelf,
+      unreadCount: msg.isSelf || msg.isBackfill ? 0 : 1,
+      isReplied: msg.isSelf && !msg.isBackfill,
     },
     select: { id: true, contactId: true },
   }).catch(async err => {
@@ -1148,6 +1215,13 @@ export async function handleMessageUndo(
     }
     if (orWhere.length === 0) return [];
 
+    if (refs.globalMsgIdNum) {
+      const nick = await runSystemQuery(() => prisma.zaloAccount.findUnique({ where: { id: accountId }, select: { orgId: true } }));
+      if (nick) {
+        await withTenant(nick.orgId, () => rememberHistoryRecall({ orgId: nick.orgId, accountId }, refs.globalMsgIdNum!.toString()))
+          .catch(() => logger.warn('[zalo-history] Could not persist early recall marker.', { accountId }));
+      }
+    }
     const recalledAt = new Date();
 
     // Fetch rows TRƯỚC khi update để biết id để emit socket sau.

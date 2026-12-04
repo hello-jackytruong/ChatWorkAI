@@ -2,13 +2,10 @@
  * ZaloAccountPool — singleton that manages live Zalo SDK instances.
  * Handles QR login, session reconnect, message listener lifecycle,
  * and credential persistence to the database.
- *
- * Note: zca-js is imported via createRequire because its TypeScript
- * declarations don't expose named exports in ESM mode.
  */
-import { createRequire } from 'module';
 import type { Server, Socket } from 'socket.io';
 import { Prisma } from '@prisma/client';
+import { LoginQRCallbackEventType, Zalo, type API, type Credentials, type User } from '@softtynet/zca-js';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { emitNickEvent, emitQrEvent } from '../../shared/realtime/emit-scoped.js';
 import { runSystemQuery } from '../../shared/tenant/tenant-context.js';
@@ -22,11 +19,6 @@ import { imageSize } from 'image-size';
 import { withProxy } from './proxy-util.js';
 import { writeTransition, type ZaloStatus, type StatusReason } from './status-log-service.js';
 
-// zca-js has no reliable ESM type exports — load via CJS interop
-const require = createRequire(import.meta.url);
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { Zalo } = require('zca-js') as { Zalo: new (opts: { logging: boolean; selfListen?: boolean; imageMetadataGetter?: (path: string) => Promise<{ width: number; height: number; size: number }> }) => any };
-
 async function imageMetadataGetter(filePath: string) {
   const data = await readFile(filePath);
   const info = imageSize(data);
@@ -34,11 +26,23 @@ async function imageMetadataGetter(filePath: string) {
   return { width: info.width, height: info.height, size: data.length };
 }
 
-interface ZaloCredentials {
-  cookie: any;
-  imei: string;
-  userAgent: string;
+// The SDK attaches Chat Web cookies to every endpoint, including failover endpoints.
+function validateListenerEndpoints(api: API): void {
+  const endpoints: unknown = api.getContext().loginInfo.zpw_ws;
+  if (!Array.isArray(endpoints) || endpoints.length === 0 || !endpoints.every(isTrustedListenerEndpoint)) {
+    throw new Error('Zalo returned an untrusted WebSocket endpoint');
+  }
 }
+
+function isTrustedListenerEndpoint(endpoint: unknown): boolean {
+  if (typeof endpoint !== 'string' || !URL.canParse(endpoint)) return false;
+  const { protocol, hostname, username, password } = new URL(endpoint);
+  return protocol === 'wss:' && !username && !password &&
+    ['zalo.me', 'zaloapp.com'].some(domain => hostname === domain || hostname.endsWith(`.${domain}`));
+}
+
+type ZaloCredentials = Pick<Credentials, 'imei' | 'userAgent'> & { cookie: unknown };
+type ZaloProfile = User & { zalo_name?: string };
 
 type QrState = {
   event: 'zalo:qr' | 'zalo:scanned' | 'zalo:qr-expired' | 'zalo:qr-session-dead';
@@ -48,7 +52,7 @@ type QrState = {
 
 interface ZaloInstance {
   qrState?: QrState;
-  zalo: any;
+  zalo: Zalo;
   api: any;
   status: 'connected' | 'disconnected' | 'qr_pending' | 'connecting';
   displayName?: string;
@@ -197,7 +201,7 @@ class ZaloAccountPool {
     const epoch = ++this.epochCounter;
     // (5) Bump epoch + set instance mới NGAY → mọi autoReconnect timer cũ đang chờ (30s/2min)
     //     khi fire sẽ thấy epoch lệch / status mới và bỏ qua, không ghi đè instance QR mới.
-    const zalo = new Zalo({ logging: false, selfListen: true, imageMetadataGetter });
+    const zalo = new Zalo({ logging: false, checkUpdate: false, selfListen: true, imageMetadataGetter });
     this.instances.set(accountId, { zalo, api: null, status: 'qr_pending', lastActivity: new Date(), epoch, orgId: scope.orgId });
     logger.info(`[zalo:${accountId}] loginQR — fresh instance created (epoch=${epoch}), waiting for QR event…`);
 
@@ -228,14 +232,14 @@ class ZaloAccountPool {
     };
 
     try {
-      const api: any = await withProxy(proxyUrl, () => zalo.loginQR({}, (event: any) => {
+      const api = await withProxy(proxyUrl, () => zalo.loginQR({}, (event) => {
         if (!isCurrentEpoch()) return; // phiên cũ bị thay → bỏ qua mọi event (FIX #6)
         switch (event.type) {
-          case 0: // QRCodeGenerated
+          case LoginQRCallbackEventType.QRCodeGenerated:
             logger.info(`[zalo:${accountId}] loginQR — QR code generated, emitting to socket room`);
             publishQr('zalo:qr', { qrImage: event.data.image });
             break;
-          case 1: // QRCodeExpired
+          case LoginQRCallbackEventType.QRCodeExpired:
             qrExpiredCount++;
             if (qrExpiredCount >= MAX_QR_RETRY) {
               // Hết lượt tự sinh lại → dừng phiên, báo FE cần quét lại thủ công (fresh).
@@ -248,13 +252,13 @@ class ZaloAccountPool {
             publishQr('zalo:qr-expired');
             event.actions?.retry();
             break;
-          case 2: // QRCodeScanned
+          case LoginQRCallbackEventType.QRCodeScanned:
             publishQr('zalo:scanned', {
               displayName: event.data.display_name,
               avatar: event.data.avatar,
             });
             break;
-          case 4: // GotLoginInfo
+          case LoginQRCallbackEventType.GotLoginInfo:
             this.saveCredentials(accountId, {
               cookie: event.data.cookie,
               imei: event.data.imei,
@@ -274,6 +278,7 @@ class ZaloAccountPool {
         return;
       }
 
+      validateListenerEndpoints(api);
       const instance = this.instances.get(accountId)!;
       instance.api = api;
       instance.status = 'connected';
@@ -287,7 +292,7 @@ class ZaloAccountPool {
       try {
         const userInfo = await api.getUserInfo(ownId);
         const profiles = userInfo?.changed_profiles || {};
-        const profile = profiles[ownId] || profiles[`${ownId}_0`];
+        const profile: ZaloProfile | undefined = profiles[ownId] || profiles[`${ownId}_0`];
         if (profile?.avatar) {
           await runSystemQuery(() => prisma.zaloAccount.update({
             where: { id: accountId },
@@ -328,7 +333,7 @@ class ZaloAccountPool {
       });
 
       // Fire-and-forget: initial history backfill on first login (empty DB)
-      backfillIfEmpty(api, accountId).catch((err) => {
+      backfillIfEmpty(api, accountId, () => isCurrentEpoch() && this.instances.get(accountId)?.api === api).catch((err) => {
         logger.warn(`[zalo:${accountId}] Initial history backfill failed:`, err);
       });
 
@@ -390,16 +395,17 @@ class ZaloAccountPool {
     // → Zalo evict → 'closed' loop). stop() = ws.close(1000)+reset, an toàn.
     this.teardownExisting(accountId);
     const epoch = ++this.epochCounter;
-    const zalo = new Zalo({ logging: false, selfListen: true, imageMetadataGetter });
+    const zalo = new Zalo({ logging: false, checkUpdate: false, selfListen: true, imageMetadataGetter });
     this.instances.set(accountId, { zalo, api: null, status: 'connecting', lastActivity: new Date(), epoch });
 
     try {
-      const api: any = await withProxy(proxyUrl, () => zalo.login({
-        cookie: credentials.cookie,
+      const api = await withProxy(proxyUrl, () => zalo.login({
+        cookie: credentials.cookie as Credentials['cookie'],
         imei: credentials.imei,
         userAgent: credentials.userAgent,
       }));
 
+      validateListenerEndpoints(api);
       const instance = this.instances.get(accountId)!;
       instance.api = api;
       instance.status = 'connected';
@@ -427,7 +433,7 @@ class ZaloAccountPool {
       try {
         const userInfo = await api.getUserInfo(ownId);
         const profiles = userInfo?.changed_profiles || {};
-        const profile = profiles[ownId] || profiles[`${ownId}_0`];
+        const profile: ZaloProfile | undefined = profiles[ownId] || profiles[`${ownId}_0`];
         if (profile?.avatar) {
           await runSystemQuery(() => prisma.zaloAccount.update({
             where: { id: accountId },
@@ -563,7 +569,10 @@ class ZaloAccountPool {
     });
 
     // Start periodic group message sync backup
-    startMessageSync(api, accountId);
+    startMessageSync(api, accountId, () => {
+      const owner = this.instances.get(accountId);
+      return !!owner && owner.api === api && owner.status === 'connected';
+    });
   }
 
   // Persist session credentials to DB

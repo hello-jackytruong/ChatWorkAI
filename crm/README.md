@@ -37,6 +37,14 @@ Mở **Khách hàng → Hồ sơ khách hàng** để tạo, tìm và theo dõi 
 
 Người có quyền cài đặt quản lý dòng thẻ trong **Cấu hình dòng thẻ**. Khi chọn dòng thẻ, CRM áp dụng số ngày kích hoạt và số tháng miễn phí thường niên cho hồ sơ. Hạn tính từ ngày duyệt, với mặc định 30 ngày để kích hoạt. Hồ sơ cũ giữ cấu hình đã áp dụng. [Tra cứu và chỉnh sửa hồ sơ từ MCP](mcp/README.md#hồ-sơ-khách-hàng-mở-thẻ).
 
+### Đồng bộ lịch sử chat Zalo
+
+Mở **Tài khoản Zalo → Chi tiết nick → Đồng bộ lịch sử**. Chủ nick có thể bấm **Đồng bộ tất cả** và xác nhận trên Zalo điện thoại. CRM chạy phần điện thoại trước, sau đó lấy lịch sử còn lại từ Zalo và hiển thị trạng thái từng nguồn. CRM xác nhận yêu cầu và chạy đồng bộ nền. Mở lại chi tiết tài khoản để xem tiến độ, số tin đã nhập, khoảng thời gian đã thấy và phần còn thiếu. Có thể dừng hoặc tiếp tục một lượt gián đoạn theo quyền. Với nick riêng tư, chủ nick cần mở phiên riêng tư. Lịch sử nhóm có điểm tiếp tục. Phạm vi tin nhắn cá nhân còn phụ thuộc hàng đợi Zalo công bố qua SDK.
+
+CRM lưu tệp lịch sử khi có kho riêng tư. Docker dev cấp volume mặc định tại `/var/lib/zalo-crm/history-media`. Với cài đặt local khác, `ZALO_HISTORY_MEDIA_PRIVATE_DIR` phải là thư mục có sẵn trên volume bền, nằm ngoài thư mục tải lên công khai và thư mục static. Với R2, `ZALO_HISTORY_MEDIA_PRIVATE_BUCKET` phải là bucket riêng tư, khác bucket công khai. URL nguồn được mã hóa bằng `ZALO_HISTORY_MEDIA_URL_KEY` dạng hex 32 byte nếu được cấu hình, hoặc khóa dẫn xuất riêng từ `ENCRYPTION_KEY`. Giữ ổn định khóa và kho lưu trữ. `ZALO_HISTORY_MEDIA_ENABLED=0` tạm dừng tải tệp. Bản sao được đọc qua API CRM có kiểm tra quyền. Tệp lỗi tạm thời có thể thử lại qua đồng bộ lịch sử. Đường lưu hiện giới hạn 24 MiB mỗi tệp. CRM giữ dòng chat và chú thích khi thiếu tệp hoặc vượt giới hạn.
+
+Mục Điện thoại hiển thị trên mọi nick. Chủ nick xác nhận một lần trên Zalo sau khi mở khóa với nick riêng tư. CRM giữ gói tối đa 32 MiB trong Redis ở dạng mã hóa tối đa 2 giờ, gắn với người xác nhận, nick và tài khoản Zalo. `ENCRYPTION_KEY` phải có ít nhất 32 ký tự. Nút **Tiếp tục đồng bộ** sử dụng lại gói và giữ nguyên quyền kiểm tra của lượt mới. CRM dọn gói sau khi hoàn tất hoặc khi chủ nick dừng tác vụ. Bộ nhập đọc các tệp có cấu trúc `ChatContent` được hỗ trợ, đối chiếu ID với dữ liệu đã có và dùng API SDK để ánh xạ ID. Tin có hẹn giờ tự xóa được đếm riêng và không lưu thành tin lâu dài. Tệp không có nguồn khả dụng vẫn giữ dòng chat. CRM chỉ tải gói từ hostname Zalo đã xác minh, có thể đặt hostname bằng `ZALO_PHONE_PROBE_HOSTS`. `ZALO_PHONE_PROBE_DISCOVER_HOST=1` với danh sách trống chỉ ghi nhận hostname.
+
 ### Mới trong v3.4
 - **Giao diện mới** — Redesign toàn diện UI: layout, theme sáng/tối, responsive desktop/mobile
 - **Giao diện Dashboard mới** — Trang điều hành thiết kế lại, biểu đồ + KPI trực quan hơn
@@ -373,7 +381,7 @@ Nếu bản đang chạy còn tệp trên MinIO hoặc ổ đĩa, sao lưu dữ 
 | Real-time | Socket.IO |
 | Object Storage | Cloudflare R2 (S3-compatible) |
 | Cache / Event Buffer | Redis 7 |
-| Zalo | zca-js 2.x |
+| Zalo | `@softtynet/zca-js` 2.3.13 |
 | Mobile | PWA (Service Worker + Web App Manifest) |
 | Triển khai | Docker Compose |
 
@@ -447,7 +455,7 @@ Bạn cần triển khai ZCRM cho doanh nghiệp, tùy chỉnh tính năng hoặ
 - **Phát triển tính năng mới** theo yêu cầu (CRM module, AI agent, automation, dashboard riêng)
 - **Tích hợp** với hệ thống có sẵn: ERP, CRM khác (HubSpot, Salesforce), payment gateway, kế toán
 - **Đào tạo & support** team sử dụng, vận hành, troubleshoot
-- **Mở rộng zca-js** — fix bug, thêm tính năng đặc thù, tối ưu chống block
+- **Mở rộng tích hợp Zalo** — sửa lỗi, thêm tính năng đặc thù và tối ưu giới hạn gửi
 
 ## Miễn trừ trách nhiệm & Thông báo pháp lý
 
@@ -457,7 +465,7 @@ Bạn cần triển khai ZCRM cho doanh nghiệp, tùy chỉnh tính năng hoặ
 
 Phần mềm này được cung cấp **chỉ cho mục đích học tập, nghiên cứu cá nhân và tự động hoá cá nhân hợp pháp**. Đây là công cụ dành cho lập trình viên để khám phá API nhắn tin từ góc độ nghiên cứu.
 
-ZCRM được xây dựng trên thư viện mã nguồn mở công khai `zca-js` (giấy phép MIT) thông qua cầu nối CLI `openzca`. **Không có mã nguồn độc quyền nào thuộc về Zalo hoặc VNG được sử dụng trong dự án này.**
+Backend ZCRM tích hợp Zalo qua thư viện mã nguồn mở [`@softtynet/zca-js`](https://github.com/softtyos/zca-js) (giấy phép MIT). **Không có mã nguồn độc quyền nào thuộc về Zalo hoặc VNG được sử dụng trong dự án này.**
 
 Việc sử dụng công cụ tự động hoá **có thể vi phạm Điều khoản Dịch vụ của Zalo** và có thể dẫn tới việc tài khoản bị khoá hoặc hạn chế. Người dùng **chịu hoàn toàn trách nhiệm** đảm bảo việc sử dụng tuân thủ pháp luật hiện hành, các quy định liên quan, và Điều khoản Dịch vụ của Zalo.
 
@@ -475,7 +483,7 @@ Khi sử dụng ZCRM, bạn xác nhận rằng đã đọc, hiểu và chấp nh
 
 This software is provided **for educational purposes, personal research, and legitimate personal automation only**. It is intended as a developer tool for exploring messaging APIs from a research perspective.
 
-ZCRM is built on the publicly available `zca-js` open-source library (MIT license) via the `openzca` CLI bridge. **No proprietary code belonging to Zalo or VNG Corporation is included in this project.**
+The ZCRM backend integrates with Zalo through the open-source [`@softtynet/zca-js`](https://github.com/softtyos/zca-js) library (MIT license). **No proprietary code belonging to Zalo or VNG Corporation is included in this project.**
 
 Using automation tools **may violate Zalo's Terms of Service** and could result in account suspension or restrictions. Users are **solely responsible** for ensuring their use complies with all applicable laws, regulations, and Zalo's Terms of Service.
 
@@ -496,7 +504,7 @@ Thông báo bản quyền và giấy phép của mã nguồn bên thứ ba đư�
 Xin chân thành cảm ơn:
 - [Nhóm đóng góp mã nguồn](https://github.com/hsholding) — vì những đóng góp ý tưởng, kinh nghiệm thực tế quý báu và codebase giúp đưa các logic và chức năng thiết thực vào sản phẩm
 - [vuongnguyenbinh/ZaloCRM](https://github.com/vuongnguyenbinh/ZaloCRM) — vì những ý tưởng và codebase cho dự án này
-- [darkamenosa/openzca](https://github.com/darkamenosa/openzca) — vì CLI tích hợp Zalo (zca-js wrapper) mà ZCRM dùng làm cầu nối tới các tài khoản Zalo
+- [darkamenosa/openzca](https://github.com/darkamenosa/openzca) — vì đóng góp CLI tích hợp Zalo cho hệ sinh thái mã nguồn mở
 
 
 Trên cơ sở những đóng góp ý tưởng và code của các tác giả trên, tôi xây dựng tiếp và phát triển ZCRM thành phiên bản hiện tại.

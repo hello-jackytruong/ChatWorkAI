@@ -22,6 +22,7 @@ services:
       - ./backend/src:/app/src:ro
       - ./backend/tsconfig.json:/app/tsconfig.json:ro
       - ${DEV_MEDIA_DATA:-file_storage_dev}:/var/lib/zalo-crm/files
+      - ${DEV_HISTORY_MEDIA_DATA:-history_media_dev}:/var/lib/zalo-crm/history-media
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -118,5 +119,6 @@ services:
 volumes:
   pg_data_dev:
   file_storage_dev:
+  history_media_dev:
   redis_data_dev:
   clamav_data_dev:

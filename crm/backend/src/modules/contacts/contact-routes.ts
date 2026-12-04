@@ -18,6 +18,7 @@ import { userHasGrant } from '../rbac/permission-group-service.js';
 import { logger } from '../../shared/utils/logger.js';
 import { mergeContacts } from './merge-service.js';
 import { findExistingUserConversation } from '../chat/conversation-resolver.js';
+import { fillZaloContactIdentity, zaloContactAvatar, zaloContactName } from './zalo-contact-identity.js';
 import { runContactIntelligence } from './contact-intelligence.js';
 import { backfillGlobalId, backfillOrphanFriends } from './backfill-global-id.js';
 import { backfillMissingFriends } from './backfill-missing-friends.js';
@@ -2224,6 +2225,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
 
       // commit=true → explicit commitment (NewMessageDialog "Bắt đầu chat")
       if (body.commit) {
+        const zaloName = zaloContactName(body.zaloName);
+        const zaloAvatarUrl = zaloContactAvatar(body.zaloAvatarUrl);
         // contactMode handling
         if (body.contactMode?.startsWith('attach:')) {
           const cid = body.contactMode.slice(7);
@@ -2271,8 +2274,8 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
                   zaloGlobalId: body.zaloGlobalId || null,
                   zaloUsername: body.zaloUsername || null,
                   phone: body.phone || null,
-                  fullName: body.zaloName || (body.phone ? `KH ${body.phone}` : `KH-${body.uid.slice(-4)}`),
-                  avatarUrl: body.zaloAvatarUrl || null,
+                  fullName: zaloName || (body.phone ? `KH ${body.phone}` : `KH-${body.uid.slice(-4)}`),
+                  avatarUrl: zaloAvatarUrl ?? null,
                   hasZalo: true,
                   source: 'compose_new',
                   assignedUserId: user.id,
@@ -2318,6 +2321,7 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               (!await userHasGrant(user.id, 'contact', 'edit') || !await canEditContactRecords(request, [linkedContactId]))) {
             return reply.code(403).send({ error: 'CONTACT_EDIT_FORBIDDEN' });
           }
+          await fillZaloContactIdentity(user.orgId, linkedContactId, { zaloName, avatar: zaloAvatarUrl });
           await prisma.friend.upsert({
             where: {
               zaloAccountId_zaloUidInNick: {
@@ -2332,15 +2336,15 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
               zaloUidInNick: body.uid,
               relationshipKind: 'chatting_stranger',
               hasConversation: true,
-              zaloDisplayName: body.zaloName || null,
-              zaloAvatarUrl: body.zaloAvatarUrl || null,
+              zaloDisplayName: zaloName ?? null,
+              zaloAvatarUrl: zaloAvatarUrl ?? null,
               zaloGlobalId: body.zaloGlobalId || null,
               zaloUsername: body.zaloUsername || null,
             },
             update: {
               hasConversation: true,
-              ...(body.zaloName ? { zaloDisplayName: body.zaloName } : {}),
-              ...(body.zaloAvatarUrl ? { zaloAvatarUrl: body.zaloAvatarUrl } : {}),
+              ...(zaloName ? { zaloDisplayName: zaloName } : {}),
+              ...(zaloAvatarUrl ? { zaloAvatarUrl } : {}),
               ...(body.zaloGlobalId ? { zaloGlobalId: body.zaloGlobalId } : {}),
               ...(body.zaloUsername ? { zaloUsername: body.zaloUsername } : {}),
             },
