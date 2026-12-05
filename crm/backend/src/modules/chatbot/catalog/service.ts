@@ -34,7 +34,7 @@ function assistantFields(body: Input) {
     name: field(body.name, 160, true),
     avatar,
     role: field(body.role, 1200),
-    prompt: field(body.prompt, 20000),
+    prompt: field(body.prompt, 32000),
     provider: field(body.provider ?? 'openai', 100, true),
     model: field(body.model ?? '', 160),
     reasoning: field(body.reasoning ?? 'default', 40, true),
@@ -246,7 +246,14 @@ export async function getAssistantRevision(org: string, id: string, rid: string)
   );
   return { ...row.payload, id: row.id, revision: row.revision, createdAt: row.createdAt };
 }
-export async function compileAssistant(org: string, id: string, revisionId?: string, behavior?: ReplyBehavior) {
+type PromptChannel = 'app' | 'zalo';
+
+function channelPrompt(prompt: string | null | undefined, channel: PromptChannel) {
+  return (prompt ?? '').replace(/^<!-- chatbot-channel:(app|zalo) -->\r?\n([\s\S]*?)^<!-- \/chatbot-channel -->[ \t]*$/gm,
+    (_section, tag, content) => tag === channel ? content.trimEnd() : '');
+}
+
+export async function compileAssistant(org: string, id: string, revisionId?: string, behavior?: ReplyBehavior, channel: PromptChannel = 'app') {
   const current = await assistant(org, id);
   check(!current.archived, 'Trợ lý đã lưu trữ.', 409);
   const rid = revisionId ?? current.publishedRevisionId;
@@ -260,7 +267,7 @@ export async function compileAssistant(org: string, id: string, revisionId?: str
     ...rev,
     id,
     revisionId: rid,
-    instructions: [rev.role, renderReplyInstructions(rev.prompt, behavior), ...skills.map((s) => s.name + '\n' + s.instructions)]
+    instructions: [rev.role, renderReplyInstructions(channelPrompt(rev.prompt, channel), behavior), ...skills.map((s) => s.name + '\n' + s.instructions)]
       .filter(Boolean)
       .join('\n\n'),
   };
@@ -275,14 +282,14 @@ export async function savedAssistantDraft(v: Viewer, id: string, expected: unkno
   return { draft, draftRevision: current.revision };
 }
 
-export async function compileAssistantDraft(org: string, id: string, draft: AssistantFields, behavior?: ReplyBehavior) {
+export async function compileAssistantDraft(org: string, id: string, draft: AssistantFields, behavior?: ReplyBehavior, channel: PromptChannel = 'app') {
   const [skills] = await Promise.all([
     resolveSkills(org, draft.skillRevisionIds),
     validateCapability(org, draft, true),
   ]);
   return {
     ...draft, id, revisionId: null,
-    instructions: [draft.role, renderReplyInstructions(draft.prompt, behavior), ...skills.map(skill => skill.name + '\n' + skill.instructions)]
+    instructions: [draft.role, renderReplyInstructions(channelPrompt(draft.prompt, channel), behavior), ...skills.map(skill => skill.name + '\n' + skill.instructions)]
       .filter(Boolean).join('\n\n'),
   };
 }

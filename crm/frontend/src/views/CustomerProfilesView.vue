@@ -41,12 +41,12 @@
 
     <template v-else-if="!configuring">
       <section v-if="result" class="dossier-metrics" aria-label="Thống kê hồ sơ">
-        <button type="button" class="dossier-metric" :aria-pressed="!applied.status" @click="filterStatus('')">
+        <button type="button" class="dossier-metric" :aria-pressed="!applied.cardStatus" @click="filterStatus('')">
           <span>Tất cả hồ sơ</span><strong>{{ allStatusCount }}</strong>
         </button>
-        <button v-for="(label, key) in profileStatusLabels" :key="key" type="button" class="dossier-metric"
-          :aria-pressed="applied.status === key" @click="filterStatus(key)">
-          <span>{{ label }}</span><strong>{{ result.counts[key] }}</strong>
+        <button v-for="(label, key) in cardStatusLabels" :key="key" type="button" class="dossier-metric"
+          :aria-pressed="applied.cardStatus === key" @click="filterStatus(key)">
+          <span>{{ label }}</span><strong>{{ result.cardCounts?.[key] ?? 0 }}</strong>
         </button>
       </section>
 
@@ -58,15 +58,10 @@
               autocomplete="off" maxlength="240" />
           </label>
           <label class="profile-field">
-            6 số cuối CCCD
-            <input v-model="filters.cccdLast6" name="cccdLast6" inputmode="numeric" pattern="[0-9]{6}" autocomplete="off"
-              title="Nhập đúng 6 chữ số cuối CCCD" />
-          </label>
-          <label class="profile-field">
-            Trạng thái hồ sơ
-            <select v-model="filters.status" name="status">
+            Trạng thái thẻ
+            <select v-model="filters.cardStatus" name="cardStatus">
               <option value="">Tất cả trạng thái</option>
-              <option v-for="(label, value) in profileStatusLabels" :key="value" :value="value">{{ label }}</option>
+              <option v-for="(label, value) in cardStatusLabels" :key="value" :value="value">{{ label }}</option>
             </select>
           </label>
           <label class="profile-field">
@@ -77,24 +72,19 @@
             </select>
           </label>
           <label class="profile-field">
-            Trạng thái kích hoạt
-            <select v-model="filters.activationStatus" name="activationStatus">
-              <option value="">Tất cả trạng thái</option>
-              <option v-for="(label, value) in activationStatusLabels" :key="value" :value="value">{{ label }}</option>
+            Lọc theo ngày
+            <select v-model="filters.dateField" name="dateField">
+              <option value="">Tất cả ngày</option>
+              <option value="issuedOn">Ngày phát hành</option>
+              <option value="spendDueOn">Hạn chi tiêu</option>
+              <option value="cancelDueOn">Hạn hủy</option>
             </select>
           </label>
+          <template v-if="filters.dateField">
+            <label class="profile-field">Từ ngày<input v-model="filters.from" name="from" type="date" /></label>
+            <label class="profile-field">Đến ngày<input v-model="filters.to" name="to" type="date" /></label>
+          </template>
         </div>
-        <label class="profile-field">
-          Ghi nhận chi tiêu
-          <select v-model="filters.spendingStatus" name="spendingStatus">
-            <option value="">Tất cả</option>
-            <option v-for="(label, value) in spendingStatusLabels" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </label>
-        <p v-if="result?.spendingCounts" class="profile-muted">
-          Đã chi tiêu: {{ result.spendingCounts.SPENT }} · Chưa chi tiêu: {{ result.spendingCounts.NOT_SPENT }} ·
-          Chưa có dữ liệu: {{ result.spendingCounts.UNKNOWN }}
-        </p>
         <p v-if="filterError" role="alert" class="profile-error">{{ filterError }}</p>
         <div class="profile-actions">
           <button type="submit" class="profile-button profile-button-primary">Tìm kiếm</button>
@@ -116,7 +106,7 @@
           <thead>
             <tr>
               <th scope="col">Khách hàng</th><th scope="col">Số điện thoại</th><th scope="col">Dòng thẻ</th>
-              <th scope="col">Trạng thái hồ sơ</th><th scope="col">Kích hoạt</th><th scope="col">Hạn kích hoạt</th>
+              <th scope="col">Trạng thái thẻ</th><th scope="col">Ngày phát hành</th><th scope="col">Hạn chi tiêu</th><th scope="col">Hạn hủy</th>
             </tr>
           </thead>
           <tbody>
@@ -129,9 +119,10 @@
               </td>
               <td><span class="mobile-cell-label">Số điện thoại</span>{{ displayPhone(item.contact.phone) || '—' }}</td>
               <td><span class="mobile-cell-label">Dòng thẻ</span>{{ item.cardProductName || '—' }}</td>
-              <td><span class="mobile-cell-label">Trạng thái hồ sơ</span><span class="dossier-badge" :data-status="item.status">{{ profileStatusLabels[item.status] }}</span></td>
-              <td><span class="mobile-cell-label">Kích hoạt</span><span class="dossier-badge" :data-status="item.activationStatus">{{ activationStatusLabels[item.activationStatus] }}</span></td>
-              <td><span class="mobile-cell-label">Hạn kích hoạt</span>{{ formatProfileDate(item.activationDueOn) }}</td>
+              <td><span class="mobile-cell-label">Trạng thái thẻ</span><span class="dossier-badge" :data-status="item.cardStatus">{{ cardStatusLabels[item.cardStatus ?? 'UNISSUED'] }}</span></td>
+              <td><span class="mobile-cell-label">Ngày phát hành</span>{{ formatProfileDate(item.issuedOn) }}</td>
+              <td><span class="mobile-cell-label">Hạn chi tiêu</span>{{ formatProfileDate(item.spendDueOn ?? null) }}</td>
+              <td><span class="mobile-cell-label">Hạn hủy</span>{{ formatProfileDate(item.cancelDueOn ?? null) }}</td>
             </tr>
           </tbody>
         </table>
@@ -155,9 +146,9 @@ import CardProductSettings from '@/components/customer-profiles/CardProductSetti
 import CustomerProfileForm from '@/components/customer-profiles/CustomerProfileForm.vue';
 import CustomerProfileSummary from '@/components/customer-profiles/CustomerProfileSummary.vue';
 import {
-  activationStatusLabels, customerProfilesPath, formatProfileDate, getCustomerProfile, listCardProducts,
-  profileApiError, profileStatusLabels, searchCustomerProfiles, spendingStatusLabels,
-  type ActivationStatus, type CardProduct, type CustomerProfile, type ProfileList, type ProfileStatus, type SpendingStatus,
+  cardStatusLabels, customerProfilesPath, formatProfileDate, getCustomerProfile, listCardProducts,
+  profileApiError, searchCustomerProfiles,
+  type CardDateField, type CardStatusFilter, type CardProduct, type CustomerProfile, type ProfileList,
 } from '@/api/customer-profiles';
 import '@/components/customer-profiles/customer-profiles.css';
 
@@ -174,17 +165,17 @@ const limit = 20;
 const page = ref(1);
 const emptyFilters = {
   q: '',
-  cccdLast6: '',
-  status: '' as ProfileStatus | '',
+  cardStatus: '' as CardStatusFilter | '',
   cardProductId: '',
-  activationStatus: '' as ActivationStatus | '',
-  spendingStatus: '' as SpendingStatus | '',
+  dateField: '' as CardDateField | '',
+  from: '',
+  to: '',
 };
 const filters = reactive({ ...emptyFilters });
 const applied = ref({ ...emptyFilters });
 const result = ref<ProfileList | null>(null);
 const totalPages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / limit)));
-const allStatusCount = computed(() => Object.values(result.value?.counts ?? {}).reduce((total, count) => total + count, 0));
+const allStatusCount = computed(() => Object.values(result.value?.cardCounts ?? {}).reduce((total, count) => total + count, 0));
 const loading = ref(false);
 const filterError = ref('');
 const listError = ref('');
@@ -196,17 +187,15 @@ async function loadList() {
   listRequest = request;
   loading.value = true;
   listError.value = '';
-  const { q, cccdLast6, status, cardProductId, activationStatus, spendingStatus } = applied.value;
+  const { q, cardStatus, cardProductId, dateField, from, to } = applied.value;
   try {
     const data = await searchCustomerProfiles({
       page: page.value,
       limit,
       q: q || undefined,
-      cccdLast6: cccdLast6 || undefined,
-      status: status || undefined,
+      cardStatus: cardStatus || undefined,
       cardProductId: cardProductId || undefined,
-      activationStatus: activationStatus || undefined,
-      spendingStatus: spendingStatus || undefined,
+      ...(dateField && { dateField, from: from || undefined, to: to || undefined }),
     }, request.signal);
     if (request.signal.aborted) return;
     result.value = data;
@@ -227,17 +216,17 @@ function changePage(nextPage: number) {
 
 function applyFilters() {
   filterError.value = '';
-  if (filters.cccdLast6 && !/^[0-9]{6}$/.test(filters.cccdLast6)) {
-    filterError.value = 'Nhập đúng 6 chữ số cuối CCCD.';
+  if (filters.dateField && filters.from && filters.to && filters.from > filters.to) {
+    filterError.value = 'Ngày kết thúc phải từ ngày bắt đầu trở đi.';
     return;
   }
   applied.value = { ...filters };
   changePage(1);
 }
 
-function filterStatus(status: ProfileStatus | '') {
-  filters.status = status;
-  applied.value = { ...applied.value, status };
+function filterStatus(cardStatus: CardStatusFilter | '') {
+  filters.cardStatus = cardStatus;
+  applied.value = { ...applied.value, cardStatus };
   changePage(1);
 }
 

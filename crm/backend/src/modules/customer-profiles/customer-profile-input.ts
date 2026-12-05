@@ -1,7 +1,7 @@
 import { normalizePhone } from '../../shared/utils/phone.js';
 import { isBlurContaminated } from '../privacy/redact.js';
 import {
-  ACTIVATION_STATUSES, businessDate, CustomerProfileError, MAX_ACTIVATION_DAYS, MAX_WAIVER_MONTHS, PROFILE_STATUSES, SPENDING_STATUSES,
+  CARD_DATE_FIELDS, CARD_STATUSES, businessDate, CustomerProfileError,
 } from './customer-card-rules.js';
 
 function invalid(field: string): never {
@@ -57,11 +57,6 @@ const oneOf = <T extends string>(values: readonly T[]): Rule<T> => (value, field
   return match;
 };
 
-const suffix: Rule<string> = (value, field) => {
-  if (typeof value !== 'string' || value.length !== 6 || !/^[0-9]{6}$/.test(value)) invalid(field);
-  return value;
-};
-
 const date: Rule<Date> = (value, field) => {
   if (typeof value !== 'string') invalid(field);
   return businessDate(value);
@@ -81,43 +76,31 @@ const name: Rule<string> = (value, field) => {
   return valueText;
 };
 
-const email: Rule<string> = (value, field) => {
-  const valueText = text(254)(value, field);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(valueText)) invalid(field);
-  return valueText;
-};
-
 const id = text(128);
 const dossier = {
-  company: nullable(text(240)),
-  cccdLast6: nullable(suffix),
   cardProductId: nullable(id),
-  creditLimit: nullable(integer(0, Number.MAX_SAFE_INTEGER)),
-  submittedOn: nullable(date),
-  approvedOn: nullable(date),
   issuedOn: nullable(date),
-  activatedOn: nullable(date),
-  status: oneOf(PROFILE_STATUSES),
-  spendingStatus: oneOf(SPENDING_STATUSES),
+  cardStatus: nullable(oneOf(CARD_STATUSES)),
+  note: nullable(text(4000)),
 };
 
 export function createProfileInput(input: unknown) {
-  const { fullName, phone: primaryPhone, email: contactEmail, contactId, confirm, ...data } = fields(input, {
-    ...dossier, fullName: name, phone, email: nullable(email), contactId: id, confirm: boolean,
+  const { fullName, phone: primaryPhone, contactId, ...data } = fields(input, {
+    ...dossier, fullName: name, phone, contactId: id,
   });
   if (!fullName) invalid('fullName');
   if (!primaryPhone) invalid('phone');
-  return { fullName, phone: primaryPhone, email: contactEmail, contactId, confirm, data };
+  return { fullName, phone: primaryPhone, contactId, data };
 }
 
 export function updateProfileInput(input: unknown) {
-  const { confirm, ...data } = fields(input, { ...dossier, confirm: boolean });
-  if (Object.keys(data).length === 0) invalid('object');
-  return { confirm, data };
+  const { contact, ...data } = fields(input, { ...dossier, contact: contactInfoInput });
+  if (!contact && Object.keys(data).length === 0) invalid('object');
+  return { contact, data };
 }
 
 export function contactInfoInput(input: unknown) {
-  const data = fields(input, { fullName: name, phone, email: nullable(email) });
+  const data = fields(input, { fullName: name, phone });
   if (Object.keys(data).length === 0) invalid('object');
   return data;
 }
@@ -126,10 +109,15 @@ export type ProfileData = ReturnType<typeof createProfileInput>['data'];
 
 export function profileListInput(input: unknown, search: boolean) {
   const { page = 1, limit = 50, ...filters } = fields(input, {
-    ...(search ? { q: text(240), cccdLast6: suffix } : {}), contactId: id, status: oneOf(PROFILE_STATUSES),
-    cardProductId: id, activationStatus: oneOf(ACTIVATION_STATUSES), spendingStatus: oneOf(SPENDING_STATUSES),
+    ...(search ? { q: text(240) } : {}), contactId: id,
+    cardProductId: id,
+    cardStatus: oneOf([...CARD_STATUSES, 'UNISSUED'] as const),
+    dateField: oneOf(CARD_DATE_FIELDS), from: date, to: date,
+    outstanding: oneOf(['SPEND', 'CANCEL'] as const),
     page: (search ? integer : queryInteger)(1, 1000), limit: (search ? integer : queryInteger)(1, 100),
   });
+  if ((filters.from || filters.to) && !filters.dateField) invalid('dateField');
+  if (filters.from && filters.to && filters.from > filters.to) invalid('to');
   return { ...filters, page, limit };
 }
 
@@ -140,7 +128,6 @@ export function cardProductListInput(input: unknown) {
 export function cardProductInput(input: unknown) {
   const data = fields(input, {
     name: text(160), active: boolean,
-    activationDays: integer(0, MAX_ACTIVATION_DAYS), annualFeeWaiverMonths: integer(0, MAX_WAIVER_MONTHS),
   });
   if (Object.keys(data).length === 0) invalid('object');
   return data;

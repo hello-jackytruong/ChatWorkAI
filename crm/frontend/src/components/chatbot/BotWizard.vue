@@ -37,7 +37,7 @@ const config = ref<Policy>(
   old
     ? structuredClone(toRaw(old.config))
     : {
-        replyBehavior: defaultReplyBehavior(),
+        replyBehavior: { ...defaultReplyBehavior(), allowClosingSilence: false },
         audience: 'nhom',
         automateGroups: false,
         replyWhen: 'mention',
@@ -171,22 +171,15 @@ const risk = computed(
 watch(audience, () => { confirmRisk.value = false; });
 
 function locked(a: Account) {
-  return (
-    !!(a.boundBotId && a.boundBotId !== old?.id) ||
-    (!old?.accountIds.includes(a.id) && a.status !== 'connected')
-  );
+  return !old?.accountIds.includes(a.id) && a.status !== 'connected';
 }
 function same(a: Peer, b: Peer) {
   return a.accountId === b.accountId && a.chatId === b.chatId;
 }
-const lists = computed(() => [
-  ...(config.value.audience === 'chon'
-    ? [{ key: 'people', label: 'Người được chọn', kind: 'user' } as const]
-    : []),
-  ...(config.value.audience !== 'all'
-    ? [{ key: 'groups', label: 'Nhóm được chọn', kind: 'group' } as const]
-    : []),
-]);
+const lists = [
+  { key: 'people', label: 'Người được chọn', kind: 'user' },
+  { key: 'groups', label: 'Nhóm được chọn', kind: 'group' },
+] as const;
 function addPeer(key: 'people' | 'groups' | 'blocked', p: Peer) {
   if (!config.value[key].some((e) => same(e, p))) config.value[key].push(p);
 }
@@ -298,7 +291,7 @@ function save() {
         <h3>Chọn tài khoản Zalo</h3>
         <span>{{ selected.length }} đã chọn</span>
       </div>
-      <p class="cb-muted">Mỗi tài khoản chỉ có thể gắn với một bot trực.</p>
+      <p class="cb-muted">Một nick có thể gắn nhiều bot. Mỗi tin được chuyển cho một bot theo danh sách chỉ định và độ ưu tiên.</p>
       <label v-for="a in accounts" :key="a.id" class="bot-option-row bot-account-option">
         <input type="checkbox" v-model="selected" :value="a.id" :disabled="locked(a)" />
         <span>
@@ -306,7 +299,7 @@ function save() {
           <small>
             {{
               a.boundBotId && a.boundBotId !== old?.id
-                ? 'Đã gắn với bot khác'
+                ? 'Đang có bot khác trực'
                 : a.status === 'connected'
                   ? 'Đã kết nối'
                   : a.status
@@ -379,6 +372,19 @@ function save() {
           Lập kế hoạch gửi theo thứ tự
         </label>
         <p class="cb-muted">Cho bot sắp xếp lời nhắn, tư liệu và cảm xúc theo ngữ cảnh của lượt.</p>
+        <div class="cb-grid">
+          <label>Độ ưu tiên
+            <input name="routingPriority" type="number" min="0" max="999" step="1"
+              :value="config.routingPriority ?? 0"
+              @input="config.routingPriority = ($event.target as HTMLInputElement).valueAsNumber || 0" />
+            <small>Số lớn hơn được chọn trước khi nhiều bot cùng khớp.</small>
+          </label>
+          <label class="cb-check">
+            <input name="defaultForNick" type="checkbox" :checked="config.defaultForNick !== false"
+              @change="config.defaultForNick = ($event.target as HTMLInputElement).checked" />
+            Trực mặc định khi không có bot được chỉ định
+          </label>
+        </div>
         <fieldset class="cb-subpanel">
           <legend>Tư liệu được tự gửi</legend>
           <label class="cb-check">
@@ -395,7 +401,8 @@ function save() {
         <button v-if="!config.replyBehavior" type="button" name="enableReplyBehavior"
           @click="config.replyBehavior = defaultReplyBehavior()">Thiết lập phản hồi theo ngữ cảnh</button>
         <template v-else>
-          <label class="cb-check"><input name="allowClosingSilence" type="checkbox" v-model="config.replyBehavior.allowClosingSilence" /> Cho phép im lặng khi khách kết lời</label>
+          <label class="cb-check"><input name="allowClosingSilence" type="checkbox" v-model="config.replyBehavior.allowClosingSilence" /> Cho phép im lặng</label>
+          <small class="cb-muted">Tắt để bot tiếp tục trả lời hoặc hỏi lại khi gặp câu chưa rõ trong phạm vi trực.</small>
           <label class="cb-check"><input name="reactionsEnabled" type="checkbox" v-model="config.replyBehavior.reactionsEnabled" /> Cho phép thả tim hoặc thích vào tin khách</label>
           <label>Cách chia tin
             <select name="splitMode" v-model="config.replyBehavior.splitMode">

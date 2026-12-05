@@ -39,7 +39,7 @@
   font-size: 13px;
   font-weight: 650;
 }
-.profile-field :is(input, select) {
+.profile-field :is(input, select, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 42px;
@@ -56,6 +56,6 @@
 .profile-muted { color: var(--pilot-muted, var(--ink-3)); font-size: 13px; }
 .profile-error { color: rgb(var(--v-theme-error)); }
 @media (max-width: 600px) {
-  .profile-field :is(input, select) { font-size: 16px; }
+  .profile-field :is(input, select, textarea) { font-size: 16px; }
   .profile-button { min-height: 44px; }
 }

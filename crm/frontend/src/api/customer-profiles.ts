@@ -3,35 +3,19 @@ import { formatInOrgTz } from '@/composables/use-org-timezone';
 
 export const customerProfilesPath = '/contacts/customer-profiles';
 
-export const profileStatusLabels = {
-  SUBMITTED: 'Đã lên hồ sơ',
-  NEEDS_INFO: 'Cần bổ sung',
-  APPROVED: 'Đã duyệt',
-  REJECTED: 'Từ chối',
-} as const;
-
-export const activationStatusLabels = {
-  NO_DEADLINE: 'Chưa có hạn',
-  PENDING: 'Chờ kích hoạt',
-  OVERDUE: 'Quá hạn',
-  ACTIVATED: 'Đã kích hoạt',
-} as const;
-
-export const spendingStatusLabels = {
-  UNKNOWN: 'Chưa có dữ liệu',
-  NOT_SPENT: 'Chưa chi tiêu',
+export const cardStatusLabels = {
+  UNISSUED: 'Chưa phát hành',
+  ISSUED: 'Đã phát hành',
   SPENT: 'Đã chi tiêu',
+  CANCELLED: 'Đã hủy',
 } as const;
-
-export type ProfileStatus = keyof typeof profileStatusLabels;
-export type ActivationStatus = keyof typeof activationStatusLabels;
-export type SpendingStatus = keyof typeof spendingStatusLabels;
+export type CardStatusFilter = keyof typeof cardStatusLabels;
+export type CardStatus = Exclude<CardStatusFilter, 'UNISSUED'>;
+export type CardDateField = 'issuedOn' | 'spendDueOn' | 'cancelDueOn';
 
 export interface CardProduct {
   id: string;
   name: string;
-  activationDays: number;
-  annualFeeWaiverMonths: number;
   active: boolean;
 }
 
@@ -39,44 +23,25 @@ export interface ProfileContact {
   id: string;
   fullName: string | null;
   phone: string | null;
-  email?: string | null;
 }
 
-export interface ProfileFields {
-  company: string | null;
-  cccdLast6: string | null;
-  cardProductId: string | null;
-  creditLimit: number | null;
-  submittedOn: string | null;
-  approvedOn: string | null;
-  issuedOn: string | null;
-  activatedOn: string | null;
-  status: ProfileStatus;
-  spendingStatus?: SpendingStatus;
-}
-
-export interface CustomerProfile extends ProfileFields {
+export interface CustomerProfile extends CardFields {
   id: string;
   canEdit?: boolean;
-  spendingConfirmedAt?: string | null;
   contact: ProfileContact;
   cardProductName: string | null;
-  activationDays: number;
-  annualFeeWaiverMonths: number | null;
-  activationDueOn: string | null;
-  activationStatus: ActivationStatus;
-  daysUntilActivationDue: number | null;
-  annualFeeWaiverEndsOn: string | null;
+  spendDueOn: string | null;
+  cancelDueOn: string | null;
 }
 
 interface ProfileQuery {
   q?: string;
-  cccdLast6?: string;
   contactId?: string;
-  status?: ProfileStatus;
   cardProductId?: string;
-  activationStatus?: ActivationStatus;
-  spendingStatus?: SpendingStatus;
+  cardStatus?: CardStatusFilter;
+  dateField?: CardDateField;
+  from?: string;
+  to?: string;
   page?: number;
   limit?: number;
 }
@@ -84,19 +49,24 @@ interface ProfileQuery {
 export interface ProfileList {
   items: CustomerProfile[];
   total: number;
-  counts: Record<ProfileStatus, number>;
-  spendingCounts?: Record<SpendingStatus, number>;
+  cardCounts: Record<CardStatusFilter, number>;
   canEditContact?: boolean;
 }
 
-type CreateProfile = Partial<ProfileFields> & {
+export type CardFields = {
+  cardProductId: string | null;
+  issuedOn: string | null;
+  cardStatus: CardStatus | null;
+  note: string | null;
+};
+
+type CreateProfile = Partial<CardFields> & {
   fullName: string;
   phone: string;
-  email?: string;
   contactId?: string;
 };
 
-export async function listCustomerProfiles(params: Omit<ProfileQuery, 'q' | 'cccdLast6'>, signal?: AbortSignal) {
+export async function listCustomerProfiles(params: Omit<ProfileQuery, 'q'>, signal?: AbortSignal) {
   const { data } = await api.get<ProfileList>('/customer-profiles', { params, signal });
   return data;
 }
@@ -116,7 +86,7 @@ export async function createCustomerProfile(payload: CreateProfile) {
   return data;
 }
 
-export async function updateCustomerProfile(id: string, payload: Partial<ProfileFields>) {
+export async function updateCustomerProfile(id: string, payload: Partial<CardFields> & { contact?: { fullName?: string; phone?: string } }) {
   const { data } = await api.patch<CustomerProfile>('/customer-profiles/' + encodeURIComponent(id), payload);
   return data;
 }
@@ -127,7 +97,7 @@ export async function listCardProducts(inactive?: 'includeInactive' | 'includeUs
   return data.items;
 }
 
-export async function saveCardProduct(payload: Omit<CardProduct, 'id'>, id?: string) {
+export async function saveCardProduct(payload: Pick<CardProduct, 'name' | 'active'>, id?: string) {
   const { data } = id
     ? await api.patch<CardProduct>('/card-products/' + encodeURIComponent(id), payload)
     : await api.post<CardProduct>('/card-products', payload);
@@ -140,9 +110,8 @@ export function formatProfileDate(date: string | null) {
 }
 
 export function profileApiError(error: unknown, fallback: string) {
-  const response = (error as { response?: { status?: number; data?: { error?: string; existingProfileId?: string } } })?.response;
+  const response = (error as { response?: { data?: { error?: string } } })?.response;
   return {
     message: response?.data?.error || fallback,
-    existingProfileId: response?.status === 409 ? response.data?.existingProfileId : undefined,
   };
 }

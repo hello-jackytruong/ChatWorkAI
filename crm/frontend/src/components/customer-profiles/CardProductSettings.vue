@@ -15,14 +15,6 @@
           Tên dòng thẻ
           <input ref="nameInput" v-model.trim="draft.name" name="productName" maxlength="160" required />
         </label>
-        <label class="profile-field">
-          Số ngày kích hoạt
-          <input v-model.number="draft.activationDays" name="activationDays" type="number" min="0" max="3650" step="1" required />
-        </label>
-        <label class="profile-field">
-          Số tháng miễn phí thường niên
-          <input v-model.number="draft.annualFeeWaiverMonths" name="annualFeeWaiverMonths" type="number" min="0" max="1200" step="1" required />
-        </label>
       </div>
       <label class="product-active"><input v-model="draft.active" type="checkbox" /> Đang sử dụng</label>
       <p v-if="saveError" class="profile-error" role="alert">{{ saveError }}</p>
@@ -43,7 +35,6 @@
         <div>
           <strong>{{ product.name }}</strong>
           <p class="profile-muted">
-            Kích hoạt {{ product.activationDays }} ngày · Miễn thường niên {{ product.annualFeeWaiverMonths }} tháng ·
             {{ product.active ? 'Đang sử dụng' : 'Ngừng sử dụng' }}
           </p>
         </div>
@@ -67,7 +58,7 @@ const props = defineProps<{ canCreate: boolean; canEdit: boolean; chooseProduct:
 const emit = defineEmits<{ close: []; changed: []; choose: [product: CardProduct] }>();
 
 const products = ref<CardProduct[]>([]);
-const draft = ref<Omit<CardProduct, 'id'> | null>(null);
+const draft = ref<Pick<CardProduct, 'name' | 'active'> | null>(null);
 const editedId = ref<string>();
 const loading = ref(false);
 const saving = ref(false);
@@ -92,8 +83,6 @@ async function open(product?: CardProduct) {
   editedId.value = product?.id;
   draft.value = {
     name: product?.name ?? '',
-    activationDays: product?.activationDays ?? 30,
-    annualFeeWaiverMonths: product?.annualFeeWaiverMonths ?? 0,
     active: product?.active ?? true,
   };
   await nextTick();

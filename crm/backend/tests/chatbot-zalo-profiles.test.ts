@@ -33,7 +33,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on Postg
       .toEqual([{ full_name: 'Khách tra số', avatar_url: 'https://photo.zdn.vn/lookup', friends: 0 }]);
   });
 
-  it('processes opted-in DM and group messages, redacts identifiers and confirms shared-scope writes once', async () => {
+  it('creates and edits card profiles directly in eligible DM and groups', async () => {
     vi.stubEnv('CHATBOT_ENABLED', 'true');
     vi.stubEnv('CHATBOT_LIVE_SEND_ENABLED', 'true');
     const { handleIncomingMessage } = await import('../src/modules/chat/message-handler.js');
@@ -65,7 +65,7 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on Postg
     expect(published.statusCode, published.body).toBe(200);
     const botResponse = await fixture.call('POST', '/bots', {
       name: 'Hồ sơ', assistantId: draft.id, accountIds: [account], mode: 'auto',
-      config: { audience: 'all', groups: [{ chatId: 'group-zalo', accountId: account }], replyWhen: 'mention', waitSeconds: 0, typing: false },
+      config: { audience: 'nhom', replyBehavior: { allowClosingSilence: false }, groups: [{ chatId: 'group-zalo', accountId: account }], replyWhen: 'mention', waitSeconds: 0, typing: false },
       confirmRisk: true,
     });
     expect(botResponse.statusCode, botResponse.body).toBe(200);
@@ -74,15 +74,16 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on Postg
     const enable = await fixture.call('POST', '/bots/' + bot.id + '/enable', { expectedRevision: bot.revision, confirmRisk: true });
     expect(enable.statusCode, enable.body).toBe(200);
     let msgId = 90200;
-    const incoming = async (content: string, sender = '41001', group = false, mention = false, backfill = false, groupId = 'group-zalo', quote?: unknown) => {
+    const incoming = async (content: string, sender = '41001', group = false, mention = false, backfill = false,
+      groupId = 'group-zalo', generate?: Parameters<typeof processNext>[2]) => {
       const message = await withTenant(org, () => handleIncomingMessage({
         accountId: account, senderUid: sender, senderName: 'Fixture sender',
         threadId: group ? groupId : sender, threadType: group ? 'group' : 'user',
         content, contentType: 'text', msgId: String(++msgId), timestamp: Date.now(), isSelf: false,
-        mentions: mention ? [{ uid: '88001', pos: 0, len: 4, type: 0 }] : undefined, isBackfill: backfill, quote,
+        mentions: mention ? [{ uid: '88001', pos: 0, len: 4, type: 0 }] : undefined, isBackfill: backfill,
       }));
       expect(message?.message.id).toBeTruthy();
-      if (!backfill) expect(await withTenant(org, () => processNext(org, account))).toBe(true);
+      if (!backfill) expect(await withTenant(org, () => processNext(org, account, generate))).toBe(true);
       const [run] = (await pool.query('SELECT id,text,reason FROM chatbot_runs WHERE trigger_ids ? $1', [message!.message.id])).rows;
       return { message: message!.message, run };
     };
@@ -94,7 +95,6 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on Postg
         return { text: '', calls, model: 'gpt-4.1-mini', usage: {}, message: { role: 'assistant', content: null } };
       });
     };
-    const confirmation = (run: { text: string }) => 'Xác nhận ' + /Xác nhận ([A-F0-9]{8})/.exec(run.text)?.[1];
     let sentId = 93000;
     const send = vi.fn(async () => String(++sentId));
     const client = {};
@@ -115,135 +115,92 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('Zalo profile tools on Postg
       expect(old.message.content).toBe('CCCD ••••••001234');
       expect(old.run).toBeUndefined();
 
-      asTool('profile_create', { fullName: 'Đỗ Tường Vy', phone: '0902220551', cccdLast6: '001234' });
-      const proposed = await incoming('Tạo hồ sơ Đỗ Tường Vy, SĐT 0902220551, CCCD 123456001234');
-      expect(proposed.message.content).toContain('••••••001234');
-      expect(proposed.run.text).toContain('Xác nhận');
-      expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(0);
+      asTool('profile_create', { fullName: 'Đỗ Tường Vy', phone: '0902220551', issuedOn: '2026-08-31', note: 'Nhắc trước 3 ngày' });
+      const created = await incoming('Tạo hồ sơ Đỗ Tường Vy, SĐT 0902220551, ngày phát hành 31/08/2026. Nhắc trước 3 ngày.');
+      expect(created.run.text).toContain('Đã tạo hồ sơ');
+      expect(created.run.text).not.toContain('Xác nhận');
+      const [customer] = (await pool.query('SELECT id, card_status_override, note FROM customer_card_profiles')).rows;
+      expect(customer).toMatchObject({ card_status_override: null, note: 'Nhắc trước 3 ngày' });
+      expect((await pool.query('SELECT count(*)::int n FROM chatbot_operations WHERE run_id=$1 AND status=$2', [created.run.id, 'profile_applied'])).rows[0].n).toBe(1);
 
-      expect((await incoming(confirmation(proposed.run), '41002')).run.text).toContain('không còn hiệu lực');
-      const accepted = await incoming(confirmation(proposed.run));
-      expect(accepted.run.text).toContain('Đã lưu');
-      expect((await incoming(confirmation(proposed.run))).run.text).toContain('đã được lưu');
-      expect(model).toHaveBeenCalledTimes(1);
-      const [customer] = (await pool.query('SELECT id, cccd_last6, spending_status FROM customer_card_profiles')).rows;
-      expect(customer).toMatchObject({ cccd_last6: '001234', spending_status: 'UNKNOWN' });
-      expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(1);
-
-      asTool('profile_search', { q: 'Do Tuong Vy', cccdLast6: '001234' });
-      let answerInput: unknown;
-      model.mockImplementationOnce(async request => {
-        answerInput = { tools: request.tools, messages: request.messages.filter(message => message.role === 'tool') };
-        const text = JSON.stringify({ decision: 'reply', text: 'Đã tìm thấy hồ sơ Đỗ Tường Vy.' });
-        return { text, calls: [], model: 'gpt-4.1-mini', usage: {}, message: { role: 'assistant', content: text } };
-      });
-      const found = (await incoming('Tìm Do Tuong Vy, đuôi 001234')).run;
-      expect(answerInput).toMatchObject({ tools: [], messages: [{ role: 'tool', content: expect.stringContaining(customer.id) }] });
-      expect(found.text).toContain('Đỗ Tường Vy');
-
-      asTool('profile_update', { spendingStatus: 'NOT_SPENT' });
-      expect((await incoming('Chị Hà chưa chi tiêu')).run.text).toContain('tra cứu để xác định đúng một hồ sơ');
-
-      asTool('profile_update', { spendingStatus: 'NOT_SPENT' });
-      const spend = await incoming('Hồ sơ này chưa chi tiêu');
-      expect(spend.run.text).toContain('Chưa chi tiêu');
-      expect((await incoming(confirmation(spend.run))).run.text).toContain('Đã lưu');
-      expect((await pool.query('SELECT spending_status,spending_confirmed_at FROM customer_card_profiles')).rows[0])
-        .toMatchObject({ spending_status: 'NOT_SPENT', spending_confirmed_at: expect.any(Date) });
-
-      asTool('profile_count', { spendingStatus: 'NOT_SPENT' });
-      const group = await incoming('Bao nhiêu hồ sơ chưa chi tiêu?', '41001', true);
-      expect(group.run.text).toContain('Chưa chi tiêu: 1');
-      expect(group.run.text).not.toContain('Tường Vy');
-      expect((await pool.query('SELECT count(*)::int n FROM chatbot_deliveries WHERE run_id=$1', [group.run.id])).rows[0].n).toBe(1);
-
-      model.mockImplementationOnce(async request => {
-        expect(JSON.stringify(request.messages)).not.toContain('CRM-PRIVATE-DOCUMENT-42');
-        expect(request.tools.every(tool => tool.function.name.startsWith('profile_'))).toBe(true);
-        const text = JSON.stringify({ decision: 'reply', reason: 'unknown', messages: ['Dạ, em chưa biết chắc ạ.'], reaction: null });
-        return { text, calls: [], model: 'gpt-4.1-mini', usage: {}, message: { role: 'assistant', content: text } };
-      });
-      const unknown = (await incoming('Quy trình nội bộ là gì?', '41001', true)).run;
-      expect(unknown.text, unknown.reason).toContain('em chưa biết');
-      model.mockRejectedValueOnce(new Error('provider error'));
-      const fallback = (await incoming('Alo', '41001', true)).run;
-      expect(fallback.text).toContain('Em chưa xử lý được');
-      expect((await pool.query('SELECT id FROM chatbot_assistance WHERE run_id=$1', [fallback.id])).rows).toEqual([]);
-
-      asTool('profile_create', { fullName: 'Khách từ nhóm', phone: '0902220553', cccdLast6: '009876' });
-      const groupProposal = await incoming('Tạo hồ sơ Khách từ nhóm, SĐT 0902220553, CCCD đuôi 009876', '41001', true);
-      expect(groupProposal.run.text).toContain('Xác nhận');
-      expect(groupProposal.run.text).not.toMatch(/Khách từ nhóm|0902220553|009876/);
-      const proposalQuote = await expectGroupDelivery(groupProposal.run);
-      expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(1);
-      const quotedOkay = (sender = '41001', inGroup = true, quote: unknown = proposalQuote) =>
-        incoming('OK', sender, inGroup, false, false, 'group-zalo', quote);
-      expect((await quotedOkay('41002')).run.text).toContain('không còn hiệu lực');
+      asTool('profile_search', { q: 'Do Tuong Vy' });
       const acknowledge = async () => {
         const text = JSON.stringify({ decision: 'reply', reason: 'ack', messages: ['Dạ.'], reaction: null });
         return { text, calls: [], model: 'gpt-4.1-mini', usage: {}, message: { role: 'assistant', content: text } };
       };
       model.mockImplementationOnce(acknowledge);
-      expect((await quotedOkay('41001', false)).run.text).toBe('Dạ.');
-      model.mockImplementationOnce(acknowledge);
-      expect((await quotedOkay('41001', true, { ...proposalQuote, globalMsgId: '123', msg: groupProposal.run.text })).run.text)
-        .toBe('Dạ.');
-      model.mockImplementationOnce(acknowledge);
-      expect((await incoming('OK', '41001', true)).run.text).toBe('Dạ.');
-      expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(1);
-      const groupAccepted = await quotedOkay();
-      expect(groupAccepted.run.text).toContain('Đã lưu');
-      await expectGroupDelivery(groupAccepted.run);
-      expect((await quotedOkay()).run.text).toContain('đã được lưu');
-      await pool.query("UPDATE chatbot_operations SET created_at=now()-interval '11 minutes' WHERE run_id=$1", [groupProposal.run.id]);
-      expect((await quotedOkay()).run.text).toContain('không còn hiệu lực');
+      expect((await incoming('Tìm Do Tuong Vy')).run.text).toContain('Đỗ Tường Vy');
 
-      asTool('profile_search', { q: '0902220553' });
+      asTool('profile_update', { cardStatus: 'SPENT', noteAppend: 'Khách đã báo chi tiêu' });
+      expect((await incoming('Hồ sơ này đã chi tiêu, ghi chú khách đã báo chi tiêu')).run.text).toContain('Đã lưu');
+      expect((await pool.query('SELECT card_status_override,note FROM customer_card_profiles WHERE id=$1', [customer.id])).rows[0])
+        .toMatchObject({ card_status_override: 'SPENT', note: 'Nhắc trước 3 ngày\nKhách đã báo chi tiêu' });
+
+      asTool('profile_count', { cardStatus: 'SPENT', dateField: 'cancelDueOn', from: '2027-02-01', to: '2027-02-28' });
+      const group = await incoming('Tháng 2/2027 có bao nhiêu thẻ đã chi tiêu tới hạn hủy?', '41001', true);
+      expect(group.run.text).toContain('Đã chi tiêu: 1');
+      await expectGroupDelivery(group.run);
+
       model.mockImplementationOnce(async request => {
-        expect(JSON.stringify(request.messages.filter(message => message.role === 'tool'))).not.toMatch(/0902220553|009876|Khách từ nhóm/);
-        const text = JSON.stringify({ decision: 'reply', text: 'Đã tìm thấy hồ sơ.' });
+        expect(JSON.stringify(request.messages)).not.toContain('CRM-PRIVATE-DOCUMENT-42');
+        expect(request.tools.every(tool => tool.function.name.startsWith('profile_'))).toBe(true);
+        expect(JSON.stringify(request.messages)).toContain('Tiếp tục cuộc trò chuyện');
+        const text = JSON.stringify({ decision: 'needs_staff', reason: 'unknown', messages: [], reaction: null });
         return { text, calls: [], model: 'gpt-4.1-mini', usage: {}, message: { role: 'assistant', content: text } };
       });
-      expect((await incoming('Tìm hồ sơ SĐT 0902220553', '41001', true)).run.text).toContain('Đã xác định một hồ sơ');
-      asTool('profile_update', { spendingStatus: 'SPENT' });
-      const groupEdit = await incoming('Hồ sơ này đã chi tiêu', '41001', true);
-      expect(groupEdit.run.text).toContain('Xác nhận');
-      expect((await incoming(confirmation(groupEdit.run), '41001', true)).run.text).toContain('Đã lưu');
+      const unknown = (await incoming('Quy trình nội bộ là gì?', '41001', true)).run;
+      expect(unknown.text).toContain('Anh/chị nói rõ thêm');
+      expect((await pool.query('SELECT id FROM chatbot_assistance WHERE run_id=$1', [unknown.id])).rows).toEqual([]);
+
+      asTool('profile_create', { fullName: 'Đỗ Tường Vy', phone: '0902220551' });
+      const duplicate = await incoming('Tạo hồ sơ Đỗ Tường Vy, SĐT 0902220551', '41001', true);
+      expect(duplicate.run.text).toContain('Em chưa tạo thêm');
+      expect((await pool.query('SELECT id FROM customer_card_profiles')).rows).toHaveLength(1);
+      await expectGroupDelivery(duplicate.run);
+      asTool('profile_create', { fullName: 'Đỗ Tường Vy', phone: '0902220551', reuseExisting: true });
+      const fromGroup = await incoming('Tạo thêm một hồ sơ cho khách đó', '41001', true);
+      expect(fromGroup.run.text).toContain('Đã tạo hồ sơ');
+      expect(fromGroup.run.text).not.toContain('0902220551');
+      await expectGroupDelivery(fromGroup.run);
+      const cards = (await pool.query('SELECT id,contact_id,issued_on FROM customer_card_profiles')).rows;
+      expect(cards).toHaveLength(2);
+      expect(cards[0].contact_id).toBe(cards[1].contact_id);
+      expect(cards.find(card => card.id !== customer.id).issued_on).toBeNull();
+
+      asTool('profile_update', { target: { q: '0902220551' }, cardStatus: 'CANCELLED' });
+      expect((await incoming('Hủy thẻ của 0902220551', '41001', true)).run.text).toContain('Có nhiều thẻ khớp');
+      expect((await pool.query("SELECT id FROM customer_card_profiles WHERE card_status_override='CANCELLED'")).rows).toEqual([]);
+      asTool('profile_update', { target: { q: '0902220551', issuedOn: '2026-08-31' }, cardStatus: 'CANCELLED' });
+      const edited = await incoming('Thẻ Đỗ Tường Vy phát hành 31/08/2026 đã hủy', '41001', true);
+      expect(edited.run.text).toContain('Đã hủy');
+      await expectGroupDelivery(edited.run);
 
       const modelCalls = model.mock.calls.length;
       const outside = await incoming('@Bot Tạo hồ sơ', '41001', true, true, false, 'unselected-group');
-      expect(outside.run.reason).toBe('profile_group_not_selected');
+      expect(outside.run.reason).toBe('group_not_allowed');
       expect(model).toHaveBeenCalledTimes(modelCalls);
 
-      asTool('profile_contact_update', { email: 'vy@example.test' });
-      const contactEdit = await incoming('Cập nhật email hồ sơ này thành vy@example.test');
-      expect((await incoming(confirmation(contactEdit.run))).run.text).toContain('Đã lưu');
-      expect((await pool.query('SELECT c.email FROM contacts c JOIN customer_card_profiles p ON p.contact_id=c.id WHERE p.id=$1', [customer.id])).rows)
-        .toEqual([{ email: 'vy@example.test' }]);
-
-      asTool('profile_create', { fullName: 'Khách thử mới', phone: '0902220552' });
-      const targetChanged = await incoming('Tạo hồ sơ cho Khách thử mới, SĐT 0902220552');
-      await pool.query("INSERT INTO contacts(id,org_id,full_name,phone,phone_normalized,updated_at) VALUES('other-contact',$1,'Other','0902220552','84902220552',now())", [org]);
-      expect((await incoming(confirmation(targetChanged.run))).run.text).toContain('đã thay đổi');
+      model.mockImplementationOnce(acknowledge);
+      expect((await incoming('OK', '41001', true)).run.text).toBe('Dạ.');
       expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(2);
 
-      asTool('profile_update', { status: 'APPROVED', approvedOn: '2026-12-01' });
-      const stale = await incoming('Đã duyệt hồ sơ này ngày 1/12');
-      expect(stale.run.text).toContain('Xác nhận');
-      await pool.query("UPDATE customer_card_profiles SET company='Changed in CRM', updated_at=now() WHERE id=$1", [customer.id]);
-      expect((await incoming(confirmation(stale.run))).run.text).toContain('Hồ sơ đã thay đổi');
-
-      asTool('profile_update', { spendingStatus: 'SPENT' });
-      const revoke = await incoming('Hồ sơ này đã chi tiêu');
-      const edit = await fixture.call('PUT', '/assistants/' + draft.id, {
-        expectedRevision: published.json().revision, customerProfiles: false,
-      });
-      expect(edit.statusCode, edit.body).toBe(200);
-      const republished = await fixture.call('POST', '/assistants/' + draft.id + '/publish', { expectedRevision: edit.json().revision });
-      expect(republished.statusCode, republished.body).toBe(200);
-      expect((await incoming(confirmation(revoke.run))).run.text).toContain('không còn hiệu lực');
-      expect((await pool.query('SELECT spending_status FROM customer_card_profiles ORDER BY spending_status')).rows)
-        .toEqual([{ spending_status: 'NOT_SPENT' }, { spending_status: 'SPENT' }]);
+      const { runAssistant } = await import('../src/modules/chatbot/engine/run.js');
+      asTool('profile_create', { fullName: 'Khách gửi thêm tin', phone: '0902220552' });
+      const createdDuringBurst = await incoming('Tạo hồ sơ Khách gửi thêm tin, SĐT 0902220552',
+        '41001', false, false, false, 'group-zalo', async input => {
+          const result = await runAssistant(input);
+          await handleIncomingMessage({
+            accountId: account, senderUid: '41001', threadId: '41001', threadType: 'user',
+            content: 'Cảm ơn', contentType: 'text', msgId: String(++msgId), timestamp: Date.now(), isSelf: false,
+          });
+          return result;
+        });
+      model.mockImplementationOnce(acknowledge);
+      await withTenant(org, () => processNext(org, account));
+      const inputs = (await pool.query(`SELECT trigger_ids FROM chatbot_runs WHERE id<>$1
+        AND trigger_ids ? $2`, [createdDuringBurst.run.id, createdDuringBurst.message.id])).rows;
+      expect(inputs).toEqual([]);
+      expect((await pool.query('SELECT count(*)::int n FROM customer_card_profiles')).rows[0].n).toBe(3);
     } finally {
       session.mockRestore();
     }

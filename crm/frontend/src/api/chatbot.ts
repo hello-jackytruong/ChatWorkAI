@@ -150,6 +150,8 @@ export interface Policy {
   mediaAutoPurposes?: string[];
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
+  routingPriority?: number;
+  defaultForNick?: boolean;
   documentIds?: string[] | null;
   toolIds?: string[] | null;
   replyWhen: 'mention' | 'auto' | 'always';

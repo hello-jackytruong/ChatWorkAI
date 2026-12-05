@@ -334,6 +334,7 @@ export async function registerEngineRoutes(app: FastifyInstance) {
     const result = await runAssistant({
       orgId: v.orgId,
       kind: 'owner',
+      profileSessionEnabled: !r.mcpProvenance,
       principalId: v.userId,
       sessionId: s.id,
       assistantId: s.assistantId,

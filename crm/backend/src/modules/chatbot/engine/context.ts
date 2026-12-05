@@ -327,7 +327,7 @@ export async function sessionContext(i: RunInput, id: string) {
       await tenantTransaction(
         (tx) => tx.$queryRaw<RunRow[]>`SELECT ${columns} FROM chatbot_runs r WHERE org_id=${i.orgId}
       AND session_id=${i.sessionId} AND principal_id=${i.principalId} AND id<>${id} AND decision='reply'
-      ORDER BY created_at DESC,id DESC LIMIT 5`,
+      ORDER BY created_at DESC,id DESC LIMIT ${i.profileSessionEnabled ? 16 : 5}`,
       )
     ).reverse();
   } else return empty;
@@ -357,7 +357,11 @@ export async function sessionContext(i: RunInput, id: string) {
     );
     empty.versions.push(...versions);
     empty.ids.push(r.id);
-    empty.history.push({ user: r.input?.slice(0, 1500) ?? null, assistant: r.text?.slice(0, 1500) ?? null });
+    const previousText = r.text;
+    const clipped = i.profileSessionEnabled && previousText && previousText.length > 1500
+      ? previousText.slice(0, 1150) + '\n…\n' + previousText.slice(-350)
+      : previousText?.slice(0, 1500) ?? null;
+    empty.history.push({ user: r.input?.slice(0, 1500) ?? null, assistant: clipped });
   }
   empty.lessons = [...new Map(empty.lessons.map((l) => [l.id, l])).values()];
   empty.sources = [...new Map(empty.sources.map((s) => [s.chunkId, s])).values()];

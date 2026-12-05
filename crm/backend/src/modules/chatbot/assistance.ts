@@ -193,6 +193,8 @@ export async function observeFriend(org: string, account: string, event: FriendE
     return;
   }
   if (event.type !== 2 || !data?.fromUid || data.fromUid !== event.threadId) return;
+  const winner = await transaction(org, tx => binding(tx, org, account, { chatId: peer, group: false }));
+  if (!winner?.enabled || !winner.config.acceptFriends) return;
   const [source] = await transaction(
     org,
     (tx) => tx.$queryRaw<
@@ -201,7 +203,7 @@ export async function observeFriend(org: string, account: string, event: FriendE
     FROM friends f JOIN zalo_accounts a ON a.id=f.zalo_account_id AND a.org_id=f.org_id
     JOIN chatbot_bindings x ON x.account_id=a.id AND x.org_id=a.org_id JOIN chatbot_bots b ON b.org_id=x.org_id AND b.id=x.bot_id
     WHERE f.org_id=${org} AND f.zalo_account_id=${account} AND f.zalo_uid_in_nick=${peer} AND f.friendship_status='pending_received'
-      AND a.archived_at IS NULL AND a.privacy_mode='sub' AND b.enabled AND b.config->>'acceptFriends'='true' AND b.enabled_at<=${observedAt}`,
+      AND b.id=${winner.id} AND a.archived_at IS NULL AND a.privacy_mode='sub' AND b.enabled AND b.config->>'acceptFriends'='true' AND b.enabled_at<=${observedAt}`,
   );
   if (!source || source.ownUid !== data.toUid || peer === source.ownUid) return;
   const conv = await resolveOrCreateUserConversation({
@@ -211,7 +213,7 @@ export async function observeFriend(org: string, account: string, event: FriendE
     externalThreadId: peer,
   });
   await transaction(org, async (tx) => {
-    const bot = await binding(tx, org, account);
+    const bot = await binding(tx, org, account, { chatId: peer, group: false });
     if (!bot?.enabled || !bot.assistantRevisionId || bot.id !== source.botId || !bot.enabledAt || bot.enabledAt > observedAt) return;
     const ctx = await contextFor(tx, org, account, conv);
     if (!ctx || ctx.deleted || ctx.archived || ctx.group || ctx.external !== peer || ctx.privacy !== 'sub')

@@ -171,6 +171,26 @@ type ResponseItem = {
 
 // Keep provider continuation items only in memory for the lifetime of this tool dialogue.
 const continuations = new WeakMap<TurnMessage, ResponseItem[]>();
+export function carryOpenaiContinuation(
+  original: TurnMessage, updated: TurnMessage, redact: (text: string) => string,
+): TurnMessage {
+  const previous = continuations.get(original);
+  if (previous) {
+    const calls = new Map(updated.tool_calls?.map(call => [call.id, call.function.arguments]));
+    continuations.set(updated, previous.map(item => {
+      if (item.type === 'function_call' && item.call_id) {
+        return { ...item, arguments: calls.get(item.call_id) ?? '{}' };
+      }
+      if (item.type === 'message' && item.content) {
+        return { ...item, content: item.content.map(part => typeof part.text === 'string'
+          ? { ...part, text: redact(part.text) } : part) };
+      }
+      return item;
+    }));
+  }
+  return updated;
+}
+
 async function responsesTurn(input: TurnInput): Promise<TurnResult> {
   const history: unknown[] = [];
   for (const message of input.messages) {

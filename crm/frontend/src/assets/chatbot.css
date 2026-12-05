@@ -873,6 +873,8 @@
   max-width: min(88%, 680px);
   padding: 9px 12px;
   line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border: 1px solid var(--pilot-border);
   border-radius: 4px 12px 12px;
   background: var(--pilot-surface);
@@ -1955,8 +1957,22 @@
 .cs-bot-text {
   font-size: 14px;
   line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--ink, #141a24);
   padding: 2px 0;
+}
+.cs-bot-messages {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.cs-bot-messages:has(.cs-bot-text + .cs-bot-text) .cs-bot-text {
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--pilot-border);
+  border-radius: 4px 12px 12px;
+  background: var(--pilot-surface);
 }
 .cs-bot-foot {
   display: flex;

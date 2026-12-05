@@ -368,7 +368,11 @@ function onComposerKeydown(e: KeyboardEvent) {
                     <strong>{{ currentAssistant?.name || 'Trợ lý' }}</strong>
                     <span>{{ dateLabel(m.createdAt) }}</span>
                   </div>
-                  <div v-if="m.text" class="cs-bot-text cb-body">{{ m.text }}</div>
+                  <div v-if="m.text" class="cs-bot-messages">
+                    <div v-for="(message, part) in m.replyPlan?.messages.length ? m.replyPlan.messages : [m.text]"
+                      :key="part" class="cs-bot-text cb-body"><template
+                        v-for="(line, index) in message.split(/\r?\n/)" :key="index"><br v-if="index > 0">{{ line }}</template></div>
+                  </div>
                   <p v-else class="history-no-text">{{ stateNames[m.decision] || m.reason }}</p>
                   <div class="cs-bot-foot">
                     <button

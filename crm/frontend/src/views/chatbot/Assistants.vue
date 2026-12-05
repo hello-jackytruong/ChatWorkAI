@@ -112,8 +112,8 @@ function insertPromptTemplate() {
   if (!template) return;
   const existing = form.value.prompt.trimEnd();
   const updated = [existing, template.instructions.trim()].filter(Boolean).join('\n\n');
-  if (updated.length > 20000) {
-    templateError.value = 'Chỉ dẫn sau khi thêm mẫu vượt giới hạn 20.000 ký tự.';
+  if (updated.length > 32000) {
+    templateError.value = 'Chỉ dẫn sau khi thêm mẫu vượt giới hạn 32.000 ký tự.';
     return;
   }
   promptSelection = undefined;
@@ -715,8 +715,8 @@ function archive() {
               <span><strong>Thao tác hồ sơ khách hàng</strong></span>
             </label>
             <small v-if="form.customerProfiles" class="cb-muted">
-              Bot dùng quyền CRM chung. Nếu chọn Mọi người, bất kỳ ai nhắn riêng đều có thể xem hồ sơ và xác nhận thay đổi.
-              Nhóm được chọn có thể báo cáo, tạo và sửa hồ sơ mà không cần nhắc tên bot. Người yêu cầu xác nhận thay đổi trong cùng hội thoại.
+              Bot dùng quyền CRM của tài khoản chạy bot. Người và nhóm được Bot trực cho phép có thể tra cứu, thống kê, tạo và sửa hồ sơ.
+              Ở chế độ Tự gửi, yêu cầu rõ được lưu ngay trong cùng hội thoại.
             </small>
             <label v-for="tool in model.tools" :key="tool" class="bot-option-row">
               <input v-model="form.toolAllowlist" type="checkbox" :value="tool" :disabled="!canSelectTool(tool)" />

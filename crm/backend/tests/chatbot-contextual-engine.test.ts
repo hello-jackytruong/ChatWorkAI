@@ -22,9 +22,11 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     const body = JSON.parse(raw);
     await whileAnswering?.();
     wire.push({ path: req.url!, messages: body.messages ?? body.input, tools: body.tools ?? [] });
-    const content = JSON.stringify(typeof answer === 'function' ? answer(body.messages ?? body.input) : answer);
+    const value = typeof answer === 'function' ? answer(body.messages ?? body.input) : answer;
+    const content = JSON.stringify(value);
     const response = req.url?.endsWith('/responses')
-      ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }
+      ? Array.isArray(value) ? { status: 'completed', output: value }
+        : { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }
       : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] };
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(response));
   });
@@ -103,6 +105,164 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('contextual customer turns o
     if (server.listening) await new Promise<void>((done) => server.close(() => done()));
     await db?.close();
     vi.unstubAllEnvs();
+  });
+
+  it('continues a masked profile search with the Luna function call and reasoning state', async () => {
+    await db.pool.query(`INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+      SELECT 'profile-responses',org_id,assistant_id,100,payload || '{"customerProfiles":true}'::jsonb,created_by
+      FROM chatbot_assistant_revisions WHERE id='responses'`);
+    answer = (items: { type?: string }[]) => items.some(item => item.type === 'function_call_output')
+      ? { decision: 'reply', reason: 'reply', messages: ['Đã tra cứu.'], reaction: null }
+      : [
+        { type: 'reasoning', id: 'rs_profiles', encrypted_content: 'opaque', summary: [] },
+        { type: 'function_call', id: 'fc_profiles', call_id: 'call_profiles', name: 'profile_search',
+          arguments: JSON.stringify({ q: 'CCCD 123456001234' }) },
+      ];
+    const before = wire.length;
+    await run({ ...input, kind: 'simulation', botId: 'profiles-demo', revisionId: 'profile-responses',
+      threadId: undefined, triggerIds: undefined, text: 'Tra cứu hồ sơ', batchId: 'profile-continuation' });
+    expect(wire[before + 1]?.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'reasoning', id: 'rs_profiles', encrypted_content: 'opaque' }),
+      expect.objectContaining({ type: 'function_call', call_id: 'call_profiles', arguments: '{"q":"CCCD ••••••001234"}' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'call_profiles' }),
+    ]));
+    expect(JSON.stringify(wire[before + 1].messages)).not.toContain('123456001234');
+  });
+
+  it('creates, edits by phone suffix, and reports by local calendar day in an authenticated assistant session', async () => {
+    await db.pool.query(`INSERT INTO chatbot_assistant_revisions(id,org_id,assistant_id,revision,payload,created_by)
+      SELECT 'owner-profile-responses',org_id,assistant_id,101,payload || '{"customerProfiles":true}'::jsonb,created_by
+      FROM chatbot_assistant_revisions WHERE id='responses'`);
+    await db.pool.query(`UPDATE chatbot_assistants SET published_revision_id='owner-profile-responses' WHERE id='assistant';
+      INSERT INTO chatbot_sessions(id,org_id,principal_id,assistant_id,title)
+      VALUES ('profile-session','org','manager','assistant','Hồ sơ thẻ')`);
+    const ownerInput: RunInput = {
+      ...input, kind: 'owner', profileSessionEnabled: true, sessionId: 'profile-session',
+      botId: undefined, accountId: undefined, threadId: undefined,
+      triggerIds: undefined, policyContext: undefined, revisionId: 'owner-profile-responses',
+    };
+    const call = (name: string, args: object) => {
+      answer = [{ type: 'function_call', id: 'fc_' + name, call_id: 'call_' + name, name, arguments: JSON.stringify(args) }];
+    };
+    const before = wire.length;
+    call('profile_create', { fullName: 'Khách thử', phone: '0900009999', issuedOn: '2026-12-05' });
+    const created = await run({ ...ownerInput, text: 'Tạo hồ sơ cho Khách thử', batchId: 'owner-profile-create' });
+    expect(created.text).toContain('Đã tạo hồ sơ');
+    expect(created.text).toContain('Hạn chi tiêu 2027-01-02');
+    expect(wire[before].tools.map(tool => (tool as { name: string }).name)).toEqual([
+      'profile_count', 'profile_daily', 'profile_search', 'profile_products', 'profile_create', 'profile_update',
+    ]);
+    call('profile_update', { target: { q: '9999' }, contact: { fullName: 'Vàng thử' } });
+    const edited = await run({ ...ownerInput, text: 'sửa hs 9999 thành tên Vàng thử', batchId: 'owner-profile-edit' });
+    expect(edited.text).toContain('Đã lưu thay đổi. Vàng thử');
+    call('profile_update', { cardStatus: 'SPENT' });
+    const status = await run({ ...ownerInput, text: 'Hồ sơ đó đã chi tiêu', batchId: 'owner-profile-status' });
+    expect(status.text).toContain('Đã chi tiêu');
+    await db.pool.query("UPDATE customer_card_profiles SET created_at='2026-12-04T17:01:00Z' WHERE org_id='org'");
+    call('profile_daily', {});
+    const daily = await run({ ...ownerInput, text: 'thống kê theo ngày', batchId: 'owner-profile-daily' });
+    expect(daily.text).toBe('Thống kê theo ngày tạo\n- 2026-12-05 · 1 hồ sơ');
+    answer = (messages: { type?: string; content?: string }[]) => {
+      if (messages.some(message => message.type === 'function_call_output')) {
+        return { decision: 'reply', messages: [
+          'Em báo theo mẫu riêng: {{crm:1.total}} hồ sơ.\n{{crm:1.statuses}}',
+          'Ngày tạo:\n{{crm:2.days}}',
+        ] };
+      }
+      return [
+        { type: 'function_call', id: 'fc-count', call_id: 'call-count', name: 'profile_count', arguments: '{"breakdown":true}' },
+        { type: 'function_call', id: 'fc-daily', call_id: 'call-daily', name: 'profile_daily', arguments: '{}' },
+      ];
+    };
+    const combined = await run({ ...ownerInput, text: 'đếm, trạng thái và theo ngày', batchId: 'owner-profile-combined' });
+    expect(combined.reason).toBe('crm_profile_result');
+    expect(combined.replyPlan.messages[0]).toContain('Em báo theo mẫu riêng: 1 hồ sơ.');
+    expect(combined.replyPlan.messages[0]).toContain('Đã chi tiêu: 1');
+    expect(combined.replyPlan.messages[1]).toContain('2026-12-05 · 1 hồ sơ');
+    call('profile_count', { dateField: 'createdOn', from: '2026-12-04', to: '2026-12-04' });
+    const yesterday = await run({ ...ownerInput, text: 'hôm qua có bn', batchId: 'owner-profile-yesterday' });
+    expect(yesterday.text).toContain('Có 0 hồ sơ');
+
+    answer = { decision: 'needs_staff', text: '' };
+    const followUp = await run({ ...ownerInput, text: '???', batchId: 'owner-profile-clarify' });
+    expect(followUp.decision).toBe('reply');
+    expect(followUp.text).toContain('nói rõ thêm');
+
+    answer = { decision: 'reply', reason: 'reply', messages: ['Không thể thao tác.'], reaction: null };
+    const denied = wire.length;
+    await run({ ...ownerInput, profileSessionEnabled: false, text: 'Tạo hồ sơ', batchId: 'owner-profile-token' });
+    expect(wire[denied].tools.map(tool => (tool as { name: string }).name)).not.toContain('profile_create');
+    expect(wire[denied].tools.map(tool => (tool as { name: string }).name)).not.toContain('profile_search');
+    expect((await db.pool.query("SELECT count(*)::int AS total FROM customer_card_profiles WHERE org_id='org'")).rows[0].total).toBe(1);
+
+    call('profile_search', { q: '9999', view: 'cancelStatus', detail: true });
+    const cancelStatus = await run({ ...ownerInput, text: 'xem 9999 đã hủy chưa', batchId: 'owner-profile-cancel-status' });
+    expect(cancelStatus.text).toBe('Vàng thử chưa hủy. Hạn hủy là 05/06/2027.');
+    call('profile_search', { focused: true, view: 'cancelDue' });
+    const due = await run({ ...ownerInput, text: 'khi nào huỷ vậy', batchId: 'owner-profile-cancel-due' });
+    expect(due.text).toBe('Vàng thử tới hạn hủy ngày 05/06/2027.');
+
+    call('profile_create', { fullName: 'Khách kế tiếp', phone: '0900000123', issuedOn: '2026-12-01' });
+    await run({ ...ownerInput, text: 'Tạo hồ sơ Khách kế tiếp', batchId: 'owner-profile-create-next' });
+    call('profile_search', { limit: 1 });
+    const first = await run({ ...ownerInput, text: 'gửi trước 1 bộ', batchId: 'owner-profile-page-first' });
+    expect(first.text).toContain('Hiển thị 1–1.\n- Khách kế tiếp');
+    expect(first.text).toContain('gửi tiếp');
+    call('profile_search', { nextPage: true });
+    const second = await run({ ...ownerInput, text: 'gửi tiếp', batchId: 'owner-profile-page-next' });
+    expect(second.text).toContain('Hiển thị 2–2.\n- Vàng thử');
+    expect(second.text).not.toContain('gửi tiếp');
+    const end = await run({ ...ownerInput, text: 'gửi tiếp', batchId: 'owner-profile-page-end' });
+    expect(end.text).toContain('đã gửi hết');
+    call('profile_search', { all: true });
+    const all = await run({ ...ownerInput, text: 'gửi toàn bộ hồ sơ', batchId: 'owner-profile-page-all' });
+    expect(all.text.split('\n').filter(Boolean).map(line => line.split(' · ')[0])).toEqual(['Có 2 hồ sơ.', '- Khách kế tiếp', '- Vàng thử']);
+    expect(all.text).toContain('\n\n- Vàng thử');
+    expect(all.replyPlan.messages).toHaveLength(1);
+    await db.pool.query(`INSERT INTO customer_card_profiles(id,org_id,contact_id,updated_at)
+      SELECT 'split-' || n, 'org', p.contact_id, now() FROM generate_series(1,9) n
+      CROSS JOIN (SELECT p.contact_id FROM customer_card_profiles p JOIN contacts c ON c.id=p.contact_id
+        WHERE p.org_id='org' AND c.full_name='Vàng thử' LIMIT 1) p`);
+    const longList = await run({ ...ownerInput, text: 'gửi toàn bộ hồ sơ', batchId: 'owner-profile-three-parts' });
+    expect(longList.replyPlan.messages).toHaveLength(3);
+    expect(longList.replyPlan.messages.join('\n\n').replace(/\n+/g, '\n')).toBe(longList.text.replace(/\n+/g, '\n'));
+    expect(longList.replyPlan.messages.every(message => message.includes('\n\n- '))).toBe(true);
+    answer = { decision: 'reply', messages: ['Ý một.', 'Ý hai.', 'Ý ba.', 'Ý bốn.'] };
+    const generated = await run({ ...ownerInput, text: 'giải thích cho mình', batchId: 'owner-generated-three-parts' });
+    expect(generated.replyPlan.messages).toEqual(['Ý một.', 'Ý hai.', 'Ý ba.\n\nÝ bốn.']);
+    await db.pool.query(`UPDATE chatbot_assistant_revisions SET payload=jsonb_set(payload,'{prompt}',
+      to_jsonb('<!-- chatbot-addressing:vi-formal -->'::text)) WHERE id='owner-profile-responses'`);
+    call('profile_count', {});
+    const polite = await run({ ...ownerInput, text: 'có bn hs', batchId: 'owner-polite-count' });
+    expect(polite.text).toBe('Dạ, em tìm thấy 11 hồ sơ ạ.');
+    call('profile_create', { fullName: 'Tên khác', phone: '0900000123', reuseExisting: true });
+    const duplicate = await run({ ...ownerInput, text: 'tạo hồ sơ cho Tên khác đuôi 0123', batchId: 'owner-profile-duplicate' });
+    expect(duplicate.text).toContain('SĐT đã thuộc về Khách kế tiếp');
+    expect((await db.pool.query('SELECT count(*)::int AS total FROM customer_card_profiles')).rows[0].total).toBe(11);
+    call('profile_create', { fullName: 'Tên khác', phone: '0900000123', reuseExisting: true });
+    await run({ ...ownerInput, text: 'vẫn tạo cho Tên khác', batchId: 'owner-profile-wrong-name' });
+    expect((await db.pool.query('SELECT count(*)::int AS total FROM customer_card_profiles')).rows[0].total).toBe(11);
+    call('profile_create', { fullName: 'Khách kế tiếp', phone: '0900000123', reuseExisting: true });
+    await run({ ...ownerInput, text: 'tạo thêm cho đúng khách đó', batchId: 'owner-profile-allowed-reuse' });
+    expect((await db.pool.query('SELECT count(*)::int AS total FROM customer_card_profiles')).rows[0].total).toBe(12);
+    call('profile_update', { target: { q: '0123' }, contact: { fullName: 'Tên mới' } });
+    const ambiguous = await run({ ...ownerInput, text: 'sửa tên thành Tên mới', batchId: 'owner-profile-ambiguous' });
+    expect(ambiguous.text).toContain('Có nhiều thẻ khớp');
+    call('profile_update', { allMatches: true, expectedMatches: 2, contact: { fullName: 'Tên mới' } });
+    const batchEdit = await run({ ...ownerInput, text: 'sửa cả hai', batchId: 'owner-profile-batch-edit' });
+    expect(batchEdit.text).toContain('đã lưu thay đổi');
+    expect((await db.pool.query(`SELECT count(*)::int AS total
+      FROM customer_card_profiles p JOIN contacts c ON c.id=p.contact_id
+      WHERE c.full_name='Tên mới'`)).rows[0].total).toBe(2);
+    await db.pool.query(`UPDATE customer_card_profiles SET note=repeat('x',3999) WHERE id=(
+      SELECT max(p.id) FROM customer_card_profiles p JOIN contacts c ON c.id=p.contact_id WHERE c.full_name='Tên mới')`);
+    call('profile_update', { allMatches: true, expectedMatches: 2, noteAppend: 'XY' });
+    const rolledBack = await run({ ...ownerInput, text: 'thêm ghi chú XY cho cả hai', batchId: 'owner-profile-batch-rollback' });
+    expect(rolledBack.text).toContain('4.000 ký tự');
+    expect((await db.pool.query(`SELECT length(p.note) AS length
+      FROM customer_card_profiles p JOIN contacts c ON c.id=p.contact_id WHERE c.full_name='Tên mới' ORDER BY p.id`)).rows)
+      .toEqual([{ length: null }, { length: 3999 }]);
+    await db.pool.query("UPDATE chatbot_assistants SET published_revision_id='chat' WHERE id='assistant'");
   });
 
   it('counts group adjudication and reply against a shared per-run model budget', async () => {

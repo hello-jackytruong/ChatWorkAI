@@ -18,23 +18,25 @@ const profile = {
   canEdit: true,
   company: null, cccdLast6: '001234', cardProductId: product.id, cardProductName: product.name,
   creditLimit: null, submittedOn: null, approvedOn: '2026-11-01', issuedOn: null, activatedOn: null,
+  cardStatus: 'ISSUED', spendDueOn: '2026-12-29', cancelDueOn: '2027-06-01', note: null,
   status: 'APPROVED', activationDays: 30, annualFeeWaiverMonths: 6,
   activationDueOn: '2026-12-01', activationStatus: 'OVERDUE', daysUntilActivationDue: -2,
   annualFeeWaiverEndsOn: '2027-05-01',
 };
 const counts = { SUBMITTED: 23, NEEDS_INFO: 2, APPROVED: 1, REJECTED: 0 };
+const cardCounts = { UNISSUED: 22, ISSUED: 3, SPENT: 1, CANCELLED: 0 };
 
 function mockApi(path: string) {
   if (path === '/card-products') return { data: { items: [product] } };
   if (path === '/customer-profiles/' + profile.id) return { data: profile };
-  return { data: { items: [profile], total: 26, counts, spendingCounts: { UNKNOWN: 22, NOT_SPENT: 3, SPENT: 1 } } };
+  return { data: { items: [profile], total: 26, counts, cardCounts, spendingCounts: { UNKNOWN: 22, NOT_SPENT: 3, SPENT: 1 } } };
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
   get.mockImplementation(async (path: string) => mockApi(path));
   post.mockImplementation(async (path: string) => path === '/customer-profiles/search' ? mockApi(path) : { data: profile });
-  patch.mockResolvedValue({ data: { ...profile, company: 'Công ty Lan' } });
+  patch.mockResolvedValue({ data: { ...profile, note: 'Nhắc khách' } });
   canAccess.mockReturnValue(true);
 });
 
@@ -60,25 +62,24 @@ function button(wrapper: VueWrapper, label: string) {
 
 it('shows API counts and combines filters from page one', async () => {
   const page = await mountPage();
-  expect(page.get('[aria-label="Thống kê hồ sơ"]').text()).toContain('Đã lên hồ sơ23');
+  expect(page.get('[aria-label="Thống kê hồ sơ"]').text()).toContain('Đã phát hành3');
   expect(page.text()).toContain(profile.contact.fullName);
-  expect(page.text()).toContain('Quá hạn');
-  expect(page.text()).toContain('Chưa chi tiêu: 3');
-  expect(page.text()).toContain('Chưa có dữ liệu: 22');
+  expect(page.text()).toContain('Hạn chi tiêu');
+  expect(page.text()).toContain('29/12/2026');
   await button(page, 'Trang sau').trigger('click');
   await flushPromises();
   expect(post).toHaveBeenLastCalledWith('/customer-profiles/search', expect.objectContaining({ page: 2 }), expect.anything());
   await page.get('[name="q"]').setValue('0901234567');
-  await page.get('[name="cccdLast6"]').setValue('001234');
-  await page.get('[name="status"]').setValue('APPROVED');
+  await page.get('[name="cardStatus"]').setValue('SPENT');
   await page.get('[name="cardProductId"]').setValue(product.id);
-  await page.get('[name="activationStatus"]').setValue('OVERDUE');
-  await page.get('[name="spendingStatus"]').setValue('NOT_SPENT');
+  await page.get('[name="dateField"]').setValue('cancelDueOn');
+  await page.get('[name="from"]').setValue('2027-06-01');
+  await page.get('[name="to"]').setValue('2027-06-30');
   await page.get('form').trigger('submit');
   await flushPromises();
   expect(post).toHaveBeenLastCalledWith('/customer-profiles/search', expect.objectContaining({
-      q: '0901234567', cccdLast6: '001234', status: 'APPROVED',
-      cardProductId: product.id, activationStatus: 'OVERDUE', spendingStatus: 'NOT_SPENT', page: 1,
+      q: '0901234567', cardStatus: 'SPENT', cardProductId: product.id,
+      dateField: 'cancelDueOn', from: '2027-06-01', to: '2027-06-30', page: 1,
   }), expect.anything());
 });
 
@@ -116,56 +117,45 @@ it('creates with just a name and phone, then opens the saved dossier', async () 
   await flushPromises();
   expect(post).toHaveBeenCalledWith('/customer-profiles', { fullName: profile.contact.fullName, phone: '0901234567' });
   expect(page.get('a[href="/contacts?focus=contact-1&tab=card-profile"]').text()).toBe('Mở chi tiết khách hàng');
-  expect(page.text()).toContain('01/12/2026');
-  expect(page.text()).toContain('01/05/2027');
+  expect(page.text()).toContain('29/12/2026');
+  expect(page.text()).toContain('01/06/2027');
 });
 
-it('keeps an unsaved draft after a conflict, links the readable dossier and rejects a full CCCD', async () => {
+it('keeps an unsaved note and issue date when a write fails', async () => {
   const page = await mountPage();
   await button(page, 'Tạo hồ sơ').trigger('click');
   await page.get('[name="fullName"]').setValue(profile.contact.fullName);
   await page.get('[name="phone"]').setValue('0901234567');
-  await page.get('[name="cccdLast6"]').setValue('012345678901');
-  await page.get('form').trigger('submit');
-  expect(post).not.toHaveBeenCalledWith('/customer-profiles', expect.anything());
-  expect(page.get('[role="alert"]').text()).toContain('6 chữ số');
-  await page.get('[name="cccdLast6"]').setValue('001234');
-  await page.get('[name="cardProductId"]').setValue(product.id);
-  expect(page.text()).toContain('45 ngày');
-  expect(page.text()).toContain('12 tháng');
-  post.mockRejectedValueOnce({ response: { status: 409, data: { error: 'Số điện thoại đã có hồ sơ', existingProfileId: profile.id } } });
+  await page.get('[name="issuedOn"]').setValue('2026-08-31');
+  await page.get('[name="note"]').setValue('Nhắc trước 3 ngày');
+  post.mockRejectedValueOnce({ response: { status: 409, data: { error: 'Cần sửa số điện thoại' } } });
   await page.get('form').trigger('submit');
   await flushPromises();
-  expect(post).toHaveBeenCalledWith('/customer-profiles', expect.objectContaining({ cccdLast6: '001234' }));
-  expect(page.get('[role="alert"]').text()).toContain('Số điện thoại đã có hồ sơ');
-  expect(page.get('a[href="/contacts/customer-profiles?profile=profile-1"]').text()).toBe('Mở hồ sơ đã có');
-  expect((page.get('[name="cccdLast6"]').element as HTMLInputElement).value).toBe('001234');
+  expect(page.get('[role="alert"]').text()).toContain('Cần sửa số điện thoại');
+  expect((page.get('[name="note"]').element as HTMLTextAreaElement).value).toBe('Nhắc trước 3 ngày');
+  expect((page.get('[name="issuedOn"]').element as HTMLInputElement).value).toBe('2026-08-31');
 });
 
-it('keeps the original policy when editing a dossier and sends only dossier fields', async () => {
+it('edits the customer identity and selected card only', async () => {
   const page = await mountPage('?profile=profile-1');
-  expect(page.text()).toContain('30 ngày');
-  expect(page.text()).toContain('6 tháng');
   await button(page, 'Sửa hồ sơ').trigger('click');
-  expect(page.text()).toContain('30 ngày');
-  expect(page.text()).toContain('6 tháng');
-  expect(page.get('[name="phone"]').attributes('readonly')).toBeDefined();
-  await page.get('[name="company"]').setValue('Công ty Lan');
+  await page.get('[name="phone"]').setValue('0901133555');
+  await page.get('[name="note"]').setValue('Nhắc khách');
   await page.get('form').trigger('submit');
   await flushPromises();
-  expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { company: 'Công ty Lan' });
-  expect(page.text()).toContain('Công ty Lan');
+  expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { contact: { phone: '0901133555' }, note: 'Nhắc khách' });
+  expect(page.text()).toContain('Nhắc khách');
 });
 
-it('saves a manual spending observation as a focused update', async () => {
-  patch.mockResolvedValueOnce({ data: { ...profile, spendingStatus: 'SPENT' } });
+it('saves a manual card status as a focused update', async () => {
+  patch.mockResolvedValueOnce({ data: { ...profile, cardStatus: 'CANCELLED' } });
   const page = await mountPage('?profile=profile-1');
   await button(page, 'Sửa hồ sơ').trigger('click');
-  await page.get('[name="spendingStatus"]').setValue('SPENT');
+  await page.get('[name="cardStatus"]').setValue('CANCELLED');
   await page.get('form').trigger('submit');
   await flushPromises();
-  expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { spendingStatus: 'SPENT' });
-  expect(page.text()).toContain('Đã chi tiêu');
+  expect(patch).toHaveBeenCalledWith('/customer-profiles/profile-1', { cardStatus: 'CANCELLED' });
+  expect(page.text()).toContain('Đã hủy');
 });
 
 it('respects Contact and settings grants', async () => {
@@ -200,7 +190,7 @@ it('prefills identity when creating a dossier from an editable Contact', async (
   const section = mount(ContactCardProfile, { props: { contact: profile.contact } });
   await flushPromises();
   expect(get).toHaveBeenCalledWith('/customer-profiles', expect.objectContaining({
-    params: { contactId: profile.contact.id, limit: 1 },
+    params: { contactId: profile.contact.id, limit: 20, page: 1 },
   }));
   await button(section, 'Tạo hồ sơ').trigger('click');
   expect((section.get('[name="fullName"]').element as HTMLInputElement).value).toBe(profile.contact.fullName);
@@ -210,7 +200,7 @@ it('prefills identity when creating a dossier from an editable Contact', async (
   expect(post).toHaveBeenCalledWith('/customer-profiles', {
     contactId: profile.contact.id, fullName: profile.contact.fullName, phone: profile.contact.phone,
   });
-  expect(section.text()).toContain('01/12/2026');
+  expect(section.text()).toContain('Tạo hồ sơ');
 });
 
 it('opens product configuration from a draft and returns with the selected product', async () => {
@@ -239,7 +229,30 @@ it('protects card configuration actions with the matching settings grant', async
   await page.get('form').trigger('submit');
   await flushPromises();
   expect(patch).toHaveBeenLastCalledWith('/card-products/product-1', {
-    name: product.name, activationDays: 45, annualFeeWaiverMonths: 12, active: false,
+    name: product.name, active: false,
   });
   expect(page.text()).toContain('Ngừng sử dụng');
+});
+
+it('previews issue-based deadlines and leaves the issue date optional', async () => {
+  const page = await mountPage();
+  await button(page, 'Tạo hồ sơ').trigger('click');
+  expect(page.get('[name="issuedOn"]').attributes('required')).toBeUndefined();
+  await page.get('[name="issuedOn"]').setValue('2026-08-31');
+  expect(page.text()).toContain('28/09/2026');
+  expect(page.text()).toContain('28/02/2027');
+  await page.get('[name="issuedOn"]').setValue('');
+  expect(page.text()).not.toContain('28/09/2026');
+});
+
+it('shows every card for the customer and allows another card', async () => {
+  get.mockResolvedValueOnce({ data: { items: [profile, { ...profile, id: 'profile-2', cardProductName: 'Mastercard' }],
+    total: 2, counts, cardCounts, canEditContact: true } });
+  const section = mount(ContactCardProfile, { props: { contact: profile.contact } });
+  await flushPromises();
+  expect(section.text()).toContain('Visa');
+  expect(section.text()).toContain('Mastercard');
+  expect(section.findAll('button').filter(item => item.text() === 'Sửa hồ sơ')).toHaveLength(2);
+  await button(section, 'Tạo hồ sơ').trigger('click');
+  expect(section.get('[name="issuedOn"]').attributes('required')).toBeUndefined();
 });

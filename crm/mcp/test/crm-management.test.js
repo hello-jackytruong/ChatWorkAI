@@ -62,21 +62,22 @@ test('bounds dates and bulk work before sending a request', async t => {
 
 test('reads customer profiles through their guarded routes and minimizes list data', async t => {
   const profile = {
-    id: 'profile-1', contact: { id: 'contact-1', fullName: null, phone: '0900000001', email: 'fixture@example.test' },
-    company: 'Synthetic Company', cccdLast6: '001234', creditLimit: 10_000_000, cardProductId: 'card-1', cardProductName: 'Synthetic Card',
-    status: 'APPROVED', activationStatus: 'PENDING', activationDueOn: '2026-12-18', submittedOn: '2026-11-18',
+    id: 'profile-1', contact: { id: 'contact-1', fullName: null, phone: '0900000001' },
+    note: 'Synthetic note', cardProductId: 'card-1', cardProductName: 'Synthetic Card',
+    cardStatus: 'ISSUED', issuedOn: '2026-11-18', spendDueOn: '2026-12-16', cancelDueOn: '2027-05-18',
   };
-  const counts = { SUBMITTED: 0, NEEDS_INFO: 0, APPROVED: 1, REJECTED: 0 };
-  const products = { items: [{ id: 'card-1', name: 'Synthetic Card', activationDays: 30, annualFeeWaiverMonths: 12 }] };
+  const cardCounts = { UNISSUED: 0, ISSUED: 1, SPENT: 0, CANCELLED: 0 };
+  const products = { items: [{ id: 'card-1', name: 'Synthetic Card' }] };
   const { call, calls, toolScopes } = await setup(t, ['crm:read'], path => {
     if (path === '/card-products') return products;
-    if (path === '/customer-profiles/search') return { items: [profile], total: 1, counts, privateMetadata: 'synthetic' };
+    if (path === '/customer-profiles/search') return { items: [profile], total: 1, cardCounts, privateMetadata: 'synthetic' };
     return profile;
   });
-  const filters = { q: 'Synthetic', cccdLast6: '001234', contactId: 'contact-1', cardProductId: 'card-1', status: 'APPROVED', activationStatus: 'PENDING', page: 2, limit: 10 };
+  const filters = { q: 'Synthetic', contactId: 'contact-1', cardProductId: 'card-1', cardStatus: 'ISSUED',
+    dateField: 'spendDueOn', from: '2026-12-01', to: '2026-12-31', page: 2, limit: 10 };
   assert.deepEqual((await call('list_customer_profiles', filters)).structuredContent, {
-    items: [{ id: 'profile-1', contact: { id: 'contact-1', fullName: null }, cardProductName: 'Synthetic Card',
-      status: 'APPROVED', activationStatus: 'PENDING', activationDueOn: '2026-12-18' }], total: 1, counts,
+    items: [{ id: 'profile-1', contact: profile.contact, cardProductName: 'Synthetic Card',
+      cardStatus: 'ISSUED', issuedOn: '2026-11-18', spendDueOn: '2026-12-16', cancelDueOn: '2027-05-18' }], total: 1, cardCounts,
   });
   assert.deepEqual((await call('get_customer_profile', { profileId: 'profile-1' })).structuredContent, profile);
   assert.deepEqual((await call('list_card_products')).structuredContent, products);
@@ -86,42 +87,28 @@ test('reads customer profiles through their guarded routes and minimizes list da
   for (const name of ['list_customer_profiles', 'get_customer_profile', 'list_card_products']) assert.equal(toolScopes.get(name), 'crm:read');
 });
 
-test('requires explicit confirmation and valid customer profile fields before CRM writes', async t => {
+test('writes valid card profile fields directly using the scoped CRM routes', async t => {
   const { call, calls, toolScopes } = await setup(t, ['crm:read', 'crm:write']);
   const create = { fullName: 'Synthetic Customer', phone: '0900000001' };
-  const update = { profileId: 'profile-1', status: 'APPROVED', approvedOn: '2026-11-18', creditLimit: 10_000_000, company: null };
+  const update = { profileId: 'profile-1', cardStatus: 'SPENT', issuedOn: '2026-11-18', note: null };
   const rejected = [
-    ['create_customer_profile', create],
-    ['create_customer_profile', { ...create, confirm: false }],
-    ['create_customer_profile', { ...create, confirm: true, cccdLast6: '999999001234' }],
-    ['create_customer_profile', { ...create, confirm: true, creditLimit: 100.5 }],
-    ['create_customer_profile', { ...create, confirm: true, submittedOn: '2026-02-29' }],
-    ['update_customer_profile', update],
-    ['update_customer_profile', { ...update, confirm: false }],
-    ['update_customer_profile', { profileId: 'profile-1', confirm: true }],
-    ['update_customer_profile', { ...update, confirm: true, activatedOn: '2026-11-28T00:00:00Z' }],
-    ['list_customer_profiles', { cccdLast6: '999999001234' }],
+    ['create_customer_profile', { phone: '0900000001' }],
+    ['create_customer_profile', { ...create, issuedOn: '2026-02-29' }],
+    ['update_customer_profile', { profileId: 'profile-1' }],
+    ['update_customer_profile', { ...update, cardStatus: 'APPROVED' }],
+    ['list_customer_profiles', { from: '2026-11-28T00:00:00Z' }],
   ];
-  for (const [name, input] of rejected) {
-    const error = await call(name, input);
-    assert.equal(error.isError, true, name);
-    assert.ok(!JSON.stringify(error).includes('999999001234'));
-  }
+  for (const [name, input] of rejected) assert.equal((await call(name, input)).isError, true, name);
   assert.deepEqual(calls, []);
-  assert.deepEqual((await call('create_customer_profile', { ...create, confirm: true })).structuredContent, { ok: true });
-  assert.deepEqual((await call('update_customer_profile', { ...update, confirm: true })).structuredContent, { ok: true });
+  assert.deepEqual((await call('create_customer_profile', create)).structuredContent, { ok: true });
+  assert.deepEqual((await call('update_customer_profile', update)).structuredContent, { ok: true });
   const { profileId, ...fields } = update;
   assert.deepEqual(calls, [
-    ['/customer-profiles', { method: 'POST', body: { ...create, confirm: true } }],
-    ['/customer-profiles/' + profileId, { method: 'PATCH', body: { ...fields, confirm: true } }],
+    ['/customer-profiles', { method: 'POST', body: create }],
+    ['/customer-profiles/' + profileId, { method: 'PATCH', body: fields }],
   ]);
   assert.equal(toolScopes.get('create_customer_profile'), 'crm:write');
   assert.equal(toolScopes.get('update_customer_profile'), 'crm:write');
-  const readOnly = await setup(t, ['crm:read']);
-  const denied = await readOnly.call('create_customer_profile', { ...create, confirm: true });
-  assert.equal(denied.isError, true);
-  assert.match(denied.content[0].text, /requires the crm:write scope/);
-  assert.deepEqual(readOnly.calls, []);
 });
 
 test('validates inline media and workbook bytes and supports an authenticated web handoff', async t => {
@@ -170,7 +157,7 @@ test('handles failures from a read-only POST as failed lookups', async () => {
   const path = '/customer-profiles/search';
   const attempt = createToolAttempt('list_customer_profiles');
   await assert.rejects(
-    mcpToolAttempt.run(attempt, () => crm(path, { method: 'POST', body: { cccdLast6: '001234' }, readOnly: true })),
+    mcpToolAttempt.run(attempt, () => crm(path, { method: 'POST', body: { q: 'Synthetic' }, readOnly: true })),
     /CRM is unreachable or the request timed out/,
   );
   assert.deepEqual(attempt.rest, [{ mutating: false, outcome: 'failed', reason: 'rest_unavailable' }]);
