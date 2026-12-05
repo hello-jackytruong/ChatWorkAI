@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { tenantTransaction } from '../../../shared/database/prisma-client.js';
 import type { PolicyContext } from '../policy.js';
-import type { ProfileConfirmation } from '../profile-identifiers.js';
 import type { Pin } from './inputs.js';
 import type { Permission } from './tools.js';
 
@@ -32,8 +31,9 @@ export interface RunInput {
   mode?: 'human' | 'draft' | 'auto';
   recheck?: () => Promise<boolean>;
   onCompose?: () => void;
-  profileChannel?: { senderId: string; group: boolean; selectedGroup: boolean; confirmation?: ProfileConfirmation | null };
+  profileChannel?: { senderId: string; group: boolean };
   sessionId?: string;
+  profileSessionEnabled?: boolean;
   workspaceMcp?: {
     tv: number;
     sid: string;

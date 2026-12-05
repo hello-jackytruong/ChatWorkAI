@@ -607,7 +607,7 @@ function logout() {
 }
 .smax-main :deep(.v-main__wrap) { min-height: calc(100vh - var(--smax-topnav-h)); }
 /* The workspace owns scrolling. Fit it between the actual shell header and mobile navigation. */
-.smax-app:has(.cb-workspace) :deep(.v-application__wrap) {
+.smax-app:has(.cb-workspace, .dossiers-page) :deep(.v-application__wrap) {
   height: 100dvh;
   min-height: 0;
 }
@@ -620,6 +620,13 @@ function logout() {
   height: 100%;
   min-height: 0;
 }
+
+.smax-main:has(.dossiers-page) {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.smax-main:has(.dossiers-page) :deep(.v-main__wrap) { min-height: 0; }
 
 
 /* Vuetify menus rendered from v-menu follow active Light/Dark surface tokens. */

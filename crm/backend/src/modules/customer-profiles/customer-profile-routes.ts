@@ -17,13 +17,7 @@ const actor = (request: FastifyRequest) => ({ ...request.user!, privacyWhere: pa
 const profilePath = '/api/v1/customer-profiles';
 const productPath = '/api/v1/card-products';
 const contactAccess = requireGrant('contact', 'access');
-const productSelect = { id: true, name: true, activationDays: true, annualFeeWaiverMonths: true, active: true } as const;
-
-function requireMcpConfirmation(request: FastifyRequest, confirm: boolean | undefined) {
-  if (request.mcpProvenance && confirm !== true) {
-    throw new CustomerProfileError(400, 'CARD_PROFILE_CONFIRMATION_REQUIRED', 'Cần xác nhận trước khi lưu hồ sơ mở thẻ qua MCP');
-  }
-}
+const productSelect = { id: true, name: true, active: true } as const;
 
 function requireProductName(name: string | undefined): asserts name is string {
   if (!name) throw new CustomerProfileError(400, 'INVALID_CARD_PRODUCT_NAME', 'Cần nhập tên dòng thẻ');
@@ -36,8 +30,11 @@ export async function customerProfileRoutes(app: FastifyInstance): Promise<void>
     if (error instanceof CustomerProfileError) {
       return reply.code(error.statusCode).send({
         error: error.message, code: error.code,
-        ...(error.existingProfileId && { existingProfileId: error.existingProfileId }),
       });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
+        request.routeOptions.url?.startsWith(profilePath)) {
+      return reply.code(409).send({ error: 'Số điện thoại đã gắn với khách hàng khác.', code: 'CARD_PROFILE_CONTACT_CONFLICT' });
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
         request.routeOptions.url?.startsWith(productPath)) {
@@ -63,15 +60,13 @@ export async function customerProfileRoutes(app: FastifyInstance): Promise<void>
     preHandler: [contactAccess, requireAnyGrant(['contact', 'create'], ['contact', 'edit'])],
   }, async (request, reply) => {
     const input = createProfileInput(request.body);
-    requireMcpConfirmation(request, input.confirm);
     return reply.code(201).send(await createCustomerProfile(actor(request), input));
   });
   app.patch<{ Params: { id: string } }>(profilePath + '/:id', {
     preHandler: [contactAccess, requireGrant('contact', 'edit')],
   }, async request => {
     const input = updateProfileInput(request.body);
-    requireMcpConfirmation(request, input.confirm);
-    return updateCustomerProfile(actor(request), request.params.id, input.data);
+    return updateCustomerProfile(actor(request), request.params.id, input.data, { contact: input.contact });
   });
 
   app.get(productPath, async request => {

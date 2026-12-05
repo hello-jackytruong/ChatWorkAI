@@ -83,10 +83,24 @@ export async function listBots(db: Db, org: string, accountIds: string[], requir
       AND excluded.account_id NOT IN (${Prisma.join(accountIds)})) ORDER BY b.updated_at DESC,b.id`;
   return rows.map((bot) => ({ ...bot, config: parseConfig(bot.config) }));
 }
-export async function binding(db: Db, org: string, account: string) {
-  const [row] = await db.$queryRaw<
-    { id: string }[]
-  >`SELECT bot_id AS id FROM chatbot_bindings WHERE org_id=${org} AND account_id=${account}`;
+type RoutingPeer = { chatId: string; group: boolean };
+
+function winningBinding(org: string | Prisma.Sql, account: string | Prisma.Sql, chatId: string | Prisma.Sql | null, group: boolean | Prisma.Sql) {
+  const specific = Prisma.sql`b.config @> jsonb_build_object(
+    CASE WHEN ${group} THEN 'groups' ELSE 'people' END,
+    jsonb_build_array(jsonb_build_object('accountId', ${account}::text, 'chatId', ${chatId}::text))
+  )`;
+  const broad = Prisma.sql`CASE WHEN ${group} THEN b.config->>'audience' = 'all'
+    ELSE coalesce(b.config->>'audience', 'nhom') <> 'chon' END`;
+  return Prisma.sql`SELECT b.id FROM chatbot_bindings x JOIN chatbot_bots b ON b.org_id=x.org_id AND b.id=x.bot_id
+    WHERE x.org_id=${org} AND x.account_id=${account} AND NOT b.archived
+      AND (${chatId}::text IS NULL OR coalesce((b.config->>'defaultForNick')::boolean,true) OR ${specific})
+    ORDER BY b.enabled DESC, (${specific}) DESC, (CASE WHEN ${specific} THEN true ELSE ${broad} END) DESC NULLS LAST,
+      coalesce((b.config->>'routingPriority')::int,0) DESC, b.id LIMIT 1`;
+}
+
+export async function binding(db: Db, org: string, account: string, peer?: RoutingPeer) {
+  const [row] = await db.$queryRaw<{ id: string }[]>(winningBinding(org, account, peer?.chatId ?? null, peer?.group ?? false));
   return row ? loadBot(db, org, row.id) : undefined;
 }
 export async function threadFor(
@@ -111,8 +125,10 @@ export async function readThread(db: Db, org: string, conversation: string, lock
   const [row] = await db.$queryRaw<
     Thread[]
   >`SELECT t.id,t.org_id AS "orgId",t.account_id AS "accountId",t.conversation_id AS "conversationId",
-    t.external_id AS "externalId",t.epoch,t.mode_override AS override,t.hold_until AS "holdUntil",t.hold_kind AS "holdKind",t.claim,b.bot_id AS "botId"
-    FROM chatbot_threads t JOIN chatbot_bindings b ON b.org_id=t.org_id AND b.account_id=t.account_id
+    t.external_id AS "externalId",t.epoch,t.mode_override AS override,t.hold_until AS "holdUntil",t.hold_kind AS "holdKind",t.claim,b.id AS "botId"
+    FROM chatbot_threads t JOIN conversations c ON c.id=t.conversation_id AND c.org_id=t.org_id
+    CROSS JOIN LATERAL (${winningBinding(Prisma.sql`t.org_id`, Prisma.sql`t.account_id`,
+      Prisma.sql`t.external_id`, Prisma.sql`(c."threadType"='group')`)}) b
     WHERE t.org_id=${org} AND t.conversation_id=${conversation} AND t.redirect_id IS NULL ${lock ? Prisma.sql`FOR UPDATE OF t` : Prisma.empty}`;
   return row;
 }

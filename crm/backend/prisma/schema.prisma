@@ -754,7 +754,7 @@ model Contact {
   // Phase Tag Taxonomy v2 2026-05-31 (M57) — junction TagContact (Big-Bang Refactor).
   // Chạy song song Contact.tags JSON cho dual-write Wave 3-4.
   tagAssignments ContactTag[]
-  cardProfile    CustomerCardProfile?
+  cardProfiles   CustomerCardProfile[]
 
   @@unique([orgId, id])
   @@unique([orgId, zaloGlobalId])
@@ -4439,10 +4439,11 @@ model ChatbotAssistant {
 
 model ChatbotBinding {
   orgId String @map("org_id")
-  accountId String @id @map("account_id")
+  accountId String @map("account_id")
   botId String @map("bot_id")
   chatbotAccounts ChatbotAccount @relation(fields: [orgId, accountId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
   chatbotBots ChatbotBot @relation(fields: [orgId, botId], references: [orgId, id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([orgId, accountId, botId])
   @@index([botId], map: "chatbot_bindings_bot")
   @@map("chatbot_bindings")
 }
@@ -5056,16 +5057,26 @@ enum CustomerCardSpendingStatus {
   SPENT
 }
 
+enum CustomerCardLifecycle {
+  ISSUED
+  SPENT
+  CANCELLED
+}
+
 model CustomerCardProfile {
   id                    String             @id @default(uuid())
   orgId                 String             @map("org_id")
-  contactId             String             @unique @map("contact_id")
+  contactId             String             @map("contact_id")
   company               String?
   cccdLast6             String?            @map("cccd_last6")
   cardProductId         String?            @map("card_product_id")
   creditLimit           BigInt?            @map("credit_limit")
   submittedOn           DateTime?          @db.Date @map("submitted_on")
   approvedOn            DateTime?          @db.Date @map("approved_on")
+  note                  String?
+  cardStatusOverride    CustomerCardLifecycle? @map("card_status_override")
+  spendDueOn            DateTime? @default(dbgenerated()) @db.Date @map("spend_due_on")
+  cancelDueOn           DateTime? @default(dbgenerated()) @db.Date @map("cancel_due_on")
   issuedOn              DateTime?          @db.Date @map("issued_on")
   activatedOn           DateTime?          @db.Date @map("activated_on")
   status                CustomerCardStatus @default(SUBMITTED)
@@ -5081,7 +5092,11 @@ model CustomerCardProfile {
   contact     Contact      @relation(fields: [orgId, contactId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
   cardProduct CardProduct? @relation(fields: [orgId, cardProductId], references: [orgId, id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@unique([orgId, contactId])
+  @@index([orgId, contactId])
+  @@index([orgId, cardStatusOverride])
+  @@index([orgId, issuedOn])
+  @@index([orgId, spendDueOn])
+  @@index([orgId, cancelDueOn])
   @@index([orgId, cccdLast6])
   @@index([orgId, cardProductId])
   @@index([orgId, activationDueOn])

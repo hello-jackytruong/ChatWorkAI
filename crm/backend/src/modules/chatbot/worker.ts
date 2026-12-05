@@ -10,7 +10,6 @@ import { zaloPool } from '../zalo/zalo-pool.js';
 import { evaluatePolicy } from './policy.js';
 import { runIdleMinutes } from './engine/store.js';
 import { maxRunInputs } from './engine/inputs.js';
-import { parseProfileConfirmation } from './profile-identifiers.js';
 import { runAssistant } from './engine/run.js';
 import { startReplayWorker, stopReplayWorker } from './engine/replay-operations.js';
 import { scopedSql, loadBot, readThread, runtimeOn, sendsOn, transaction, type Db } from './store.js';
@@ -91,10 +90,7 @@ async function claimBatch(org: string, account: string) {
     >`SELECT i.message_id AS id,i.seq,m.content AS text,i.metadata FROM chatbot_ingress i JOIN messages m ON m.id=i.message_id
       WHERE i.thread_id=${row.id} AND i.org_id=${org} AND NOT i.covered ORDER BY i.seq LIMIT ${maxRunInputs}`;
     const nextSender = ctx.group ? pending.findIndex(event => event.metadata.senderId !== pending[0].metadata.senderId) : -1;
-    const batch = nextSender < 0 ? pending : pending.slice(0, nextSender);
-    const confirmationIndex = bot.customerProfiles
-      ? batch.findIndex(event => !!event.text && parseProfileConfirmation(event.text, event.metadata.quoteRemoteId) !== null) : -1;
-    const events = confirmationIndex < 0 ? batch : batch.slice(0, Math.max(1, confirmationIndex));
+    const events = nextSender < 0 ? pending : pending.slice(0, nextSender);
     if (!events.length) {
       await tx.$executeRaw`UPDATE chatbot_threads SET ready_at=NULL,batch_started_at=NULL,claim=NULL,lease_until=NULL WHERE org_id=${org} AND id=${thread.id}`;
       return;
@@ -217,9 +213,6 @@ export async function processNext(org: string, account: string, generate = runAs
     profileChannel: {
       senderId: events[0].metadata.senderId,
       group: ctx.group,
-      selectedGroup: bot.config.groups.some(group => group.accountId === account && group.chatId === ctx.external),
-      confirmation: events.length === 1 && events[0].text
-        ? parseProfileConfirmation(events[0].text, events[0].metadata.quoteRemoteId) : null,
     },
   }).finally(() => typing?.stop());
   await transaction(org, async (tx) => {
@@ -231,7 +224,7 @@ export async function processNext(org: string, account: string, generate = runAs
       return;
     }
     const active = await loadBot(tx, org, thread.botId);
-    const stillAllowed = active?.enabled && active.revision === bot.revision &&
+    const stillAllowed = current.botId === bot.id && active?.enabled && active.revision === bot.revision &&
       active.assistantRevisionId === bot.assistantRevisionId &&
       await workerCanAct(tx, org, active.principalId, account, current.override ?? active.mode);
     const plan = result.replyPlan ?? { version: 1 as const, messages: result.text?.trim() ? [result.text] : [], reaction: null };
@@ -252,7 +245,8 @@ export async function processNext(org: string, account: string, generate = runAs
       stillAllowed &&
       result.decision === 'needs_staff' &&
       available &&
-      mode !== 'human'
+      mode !== 'human' &&
+      bot.config.replyBehavior?.allowClosingSilence !== false
     ) {
       await recordStaffGap(tx, {
         orgId: org,
@@ -303,7 +297,7 @@ export function startBotWorker() {
     const rows = await runSystemQuery(
       () => scopedSql.$queryRaw<
         { id: string; orgId: string }[]
-      >`SELECT a.id,a.org_id AS "orgId" FROM zalo_accounts a
+      >`SELECT DISTINCT a.id,a.org_id AS "orgId" FROM zalo_accounts a
       JOIN chatbot_bindings binding ON binding.org_id=a.org_id AND binding.account_id=a.id
       JOIN chatbot_bots bot ON bot.org_id=a.org_id AND bot.id=binding.bot_id AND bot.enabled AND NOT bot.archived
       WHERE a.id IN (${Prisma.join(accounts)}) AND a.archived_at IS NULL`,

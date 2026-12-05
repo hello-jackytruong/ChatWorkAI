@@ -80,7 +80,11 @@ it('renders legacy private chat messages without approval links', async () => {
   get.mockImplementation(async (url: string) => ({ data: { items: url.endsWith('/available-assistants')
     ? [{ id: 'a', name: 'Trợ lý', publishedRevisionId: 'rev' }]
     : url.endsWith('/messages')
-      ? [{ id: 'run', text: 'https://untrusted.example/approval', decision: 'reply', mcpApprovals: [{ approvalId: 'approval-1' }] }]
+      ? [
+        { id: 'run', text: 'https://untrusted.example/approval\n- Trạng thái: Đã phát hành\n- Dòng thẻ: JCB Z', decision: 'reply', mcpApprovals: [{ approvalId: 'approval-1' }] },
+        { id: 'split', text: 'Phần một\nPhần hai\nPhần ba', decision: 'reply',
+          replyPlan: { version: 1, messages: ['Phần một', 'Phần hai', 'Phần ba'], reaction: null } },
+      ]
       : [{ id: 's', title: 'Chat riêng', createdAt: '2026-12-02T00:00:00.000Z' }],
   } }));
   await router.push('/assistants/sessions/s?assistantId=a');
@@ -88,6 +92,9 @@ it('renders legacy private chat messages without approval links', async () => {
   await flushPromises();
   expect(wrapper.get('a[href^="/assistants/history"]').text()).toBe('Xem chi tiết lượt AI');
   expect(wrapper.text()).toContain('https://untrusted.example/approval');
+  expect(wrapper.get('.cs-bot-text').findAll('br')).toHaveLength(2);
+  expect(wrapper.findAll('.cs-bot-messages').at(-1)?.findAll('.cs-bot-text').map(part => part.text()))
+    .toEqual(['Phần một', 'Phần hai', 'Phần ba']);
   expect(wrapper.find('a[href^="/settings/dev/mcp"]').exists()).toBe(false);
   expect(wrapper.find('a[href^="https://untrusted.example"]').exists()).toBe(false);
   wrapper.unmount();

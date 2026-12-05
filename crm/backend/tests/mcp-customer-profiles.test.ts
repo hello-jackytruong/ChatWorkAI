@@ -11,7 +11,7 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')('enforces effective scope and CRM 
   const headers = (token: string) => ({ authorization: 'Bearer ' + token });
   const create = async (token: string, fullName: string, phone: string) => {
     const result = await app.inject({ method: 'POST', url: profiles, headers: headers(token), payload: {
-      fullName, phone, cccdLast6: '001234',
+      fullName, phone, issuedOn: '2026-12-01',
     } });
     expect(result.statusCode, result.body).toBe(201);
     return result.json<{ id: string; contact: { id: string } }>();
@@ -38,16 +38,16 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')('enforces effective scope and CRM 
     const reader = await connect(read.secret);
     const list = (await reader.listTools()).tools.map((tool: { name: string }) => tool.name);
     expect(list.sort()).toEqual(['get_customer_profile', 'list_card_products', 'list_customer_profiles']);
-    const found = await reader.callTool({ name: 'list_customer_profiles', arguments: { cccdLast6: '001234' } });
-    expect(found.structuredContent).toMatchObject({ total: 1, counts: { SUBMITTED: 1 }, items: [{ id: visible.id }] });
+    const found = await reader.callTool({ name: 'list_customer_profiles', arguments: { cardStatus: 'ISSUED' } });
+    expect(found.structuredContent).toMatchObject({ total: 1, cardCounts: { ISSUED: 1 }, items: [{ id: visible.id }] });
     expect(JSON.stringify(found.structuredContent)).not.toContain('"001234"');
     expect((await reader.callTool({ name: 'get_customer_profile', arguments: { profileId: visible.id } })).structuredContent)
-      .toMatchObject({ id: visible.id, cccdLast6: '001234' });
+      .toMatchObject({ id: visible.id, cardStatus: 'ISSUED' });
     for (const profileId of [unassigned.id, outside.id, privateNickProfile.id]) {
       await denied(reader.callTool({ name: 'get_customer_profile', arguments: { profileId } }));
     }
     await denied(reader.callTool({ name: 'update_customer_profile', arguments: {
-      profileId: visible.id, company: 'Không được ghi', confirm: true,
+      profileId: visible.id, note: 'Không được ghi',
     } }));
     expect((await app.inject({ url: profiles, headers: headers(read.secret) })).statusCode).toBe(401);
 
@@ -55,17 +55,14 @@ it.runIf(process.env.CHATBOT_DB_TEST === '1')('enforces effective scope and CRM 
     await denied(limited.callTool({ name: 'list_customer_profiles', arguments: {} }));
 
     const writer = await connect((await issue(memberToken, [writeGroup], ['crm:write'])).secret);
-    await denied(writer.callTool({ name: 'update_customer_profile', arguments: {
-      profileId: visible.id, company: 'Thiếu xác nhận',
-    } }));
     for (const profileId of [unassigned.id, outside.id, privateNickProfile.id]) {
-      await denied(writer.callTool({ name: 'update_customer_profile', arguments: { profileId, company: 'Ngoài phạm vi', confirm: true } }));
+      await denied(writer.callTool({ name: 'update_customer_profile', arguments: { profileId, note: 'Ngoài phạm vi' } }));
     }
-    const update = { name: 'update_customer_profile', arguments: { profileId: visible.id, company: 'Công ty thử nghiệm', confirm: true } };
+    const update = { name: 'update_customer_profile', arguments: { profileId: visible.id, note: 'Ghi chú thử nghiệm' } };
     for (let attempt = 0; attempt < 2; attempt++) {
       const updated = await writer.callTool(update);
       expect(updated.isError, JSON.stringify(updated.content)).not.toBe(true);
-      expect(updated.structuredContent).toMatchObject({ id: visible.id, company: 'Công ty thử nghiệm' });
+      expect(updated.structuredContent).toMatchObject({ id: visible.id, note: 'Ghi chú thử nghiệm' });
     }
     const audit = await db.pool.query('SELECT details FROM activity_logs WHERE org_id=$1 AND entity_id=$2 AND action=$3',
       [orgId, visible.contact.id, 'customer_card_profile_updated']);

@@ -92,8 +92,11 @@ test('discovers exactly five customer profile tools with the existing CRM runtim
   for (const name of writes) {
     const tool = defaults.get(name);
     assert.equal(tool.annotations.readOnlyHint, false, name);
-    assert.ok(tool.inputSchema.required.includes('confirm'), name);
-    assert.equal(tool.inputSchema.properties.confirm.const, true, name);
+    assert.ok(!('confirm' in tool.inputSchema.properties), name);
+    for (const oldField of ['approvedOn', 'activatedOn', 'cccdLast6', 'spendingStatus', 'company']) {
+      assert.ok(!(oldField in tool.inputSchema.properties), name + ' advertises ' + oldField);
+    }
+    assert.ok('issuedOn' in tool.inputSchema.properties, name);
   }
   assert.deepEqual([...(await list(new Set(['get_customer_profile']))).keys()], ['get_customer_profile']);
   assert.equal((await list(new Set(['search_contacts']))).size, 0);

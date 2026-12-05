@@ -123,7 +123,8 @@ export async function registerBotRoutes(app: FastifyInstance) {
       return { accounts: [], runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
     const accounts =
       await scopedSql.$queryRaw`SELECT a.id,a.display_name AS name,a.status,b.bot_id AS "boundBotId" FROM zalo_accounts a
-       LEFT JOIN chatbot_bindings b ON b.org_id=a.org_id AND b.account_id=a.id
+       LEFT JOIN LATERAL (SELECT x.bot_id FROM chatbot_bindings x
+         WHERE x.org_id=a.org_id AND x.account_id=a.id ORDER BY x.bot_id LIMIT 1) b ON true
        WHERE a.org_id=${u.orgId} AND a.archived_at IS NULL AND a.id IN (${Prisma.join(accessibleIds)}) ORDER BY a.display_name,a.id`;
     return { accounts, runtimeEnabled: runtimeOn(), liveSendEnabled: sendsOn() };
   });
@@ -190,7 +191,7 @@ export async function registerBotRoutes(app: FastifyInstance) {
             ? { ...prior.aliases, ...object(update.aliases) }
             : prior.aliases,
         };
-      } else if (creating) settings.replyBehavior = defaultReplyBehavior();
+      } else if (creating) settings.replyBehavior = { ...defaultReplyBehavior(), allowClosingSilence: false };
       if (!sameAssistant || changes.exceptions !== undefined) {
         const prior = sameAssistant ? old?.config.exceptions ?? [] : [];
         if (Array.isArray(settings.exceptions)) settings.exceptions = settings.exceptions.map(value => {
@@ -271,10 +272,12 @@ export async function registerBotRoutes(app: FastifyInstance) {
       };
       // Lock accounts in a consistent order so edits and concurrent creations serialize.
       await tx.$queryRaw`SELECT id FROM zalo_accounts WHERE org_id=${u.orgId} AND id IN (${Prisma.join(accountIds)}) ORDER BY id FOR UPDATE`;
-      const conflicts = await tx.$queryRaw<
-        { account_id: string }[]
-      >`SELECT account_id FROM chatbot_bindings WHERE account_id IN (${Prisma.join(accountIds)}) AND bot_id<>${id}`;
-      if (conflicts.length) throw new BotError('Tài khoản đã có bot phụ trách.', 409);
+      if (patScope) {
+        const [conflict] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT bot_id AS id FROM chatbot_bindings WHERE org_id=${u.orgId}
+            AND account_id IN (${Prisma.join(accountIds)}) AND bot_id<>${id} LIMIT 1`;
+        if (conflict) throw new BotError('Cấu hình nhiều bot trên một nick trong CRM.', 403);
+      }
       for (const acct of accountIds)
         await tx.$executeRaw`INSERT INTO chatbot_accounts(id,org_id,kind,external_id,zalo_account_id)
         SELECT id,org_id,'zalo_personal',coalesce(zalo_uid,id),id FROM zalo_accounts WHERE id=${acct} AND org_id=${u.orgId} AND archived_at IS NULL ON CONFLICT(id) DO NOTHING`;
@@ -400,7 +403,7 @@ function registerThreadRoutes(app: FastifyInstance) {
       org = user.orgId,
       conv = await conversation(req, paramId(req), op === 'read' ? 'read' : 'chat');
     return transaction(org, async (tx) => {
-      const bot = await binding(tx, org, conv.zaloAccountId);
+      const bot = await binding(tx, org, conv.zaloAccountId, { chatId: conv.externalThreadId, group: conv.threadType === 'group' });
       async function readableMedia(assistantId: string, item: ReplyMedia) {
         const source = await resolvePublishedMedia({ orgId: org, accountId: conv.zaloAccountId,
           threadId: conv.id, assistantId, group: conv.threadType === 'group' },
@@ -570,7 +573,7 @@ function registerThreadRoutes(app: FastifyInstance) {
         AND r.account_id=d.account_id AND r.thread_id=d.conversation_id AND r.bot_id=d.bot_id
       WHERE d.org_id=${org} AND d.account_id=${conv.zaloAccountId} AND d.conversation_id=${conv.id} ORDER BY d.created_at DESC LIMIT 40`;
     const drafts = [];
-    const bot = candidates.length ? await binding(scopedSql, org, conv.zaloAccountId) : undefined;
+    const bot = candidates.length ? await binding(scopedSql, org, conv.zaloAccountId, { chatId: conv.externalThreadId, group: conv.threadType === 'group' }) : undefined;
     for (const draft of candidates) {
       if (await draftEvidenceAvailable(org, draft)) {
         const { originalText, decision, messageIds, chatThreadId, ...visible } = draft;

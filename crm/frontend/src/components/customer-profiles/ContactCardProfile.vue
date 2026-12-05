@@ -3,21 +3,25 @@
     <p v-if="loading" role="status">Đang tải hồ sơ mở thẻ…</p>
     <div v-else-if="error" class="profile-error" role="alert">
       {{ error }}
-      <button type="button" class="profile-button" @click="load">Thử lại</button>
+      <button type="button" class="profile-button" @click="load()">Thử lại</button>
     </div>
-    <CustomerProfileForm v-else-if="editing" :contact="contact" :profile="profile || undefined"
+    <CustomerProfileForm v-else-if="editing" :contact="contact" :profile="selected"
       :products="products" :products-error="productsError"
       @cancel="editing = false" @saved="onSaved" @retry-products="loadProducts" />
-    <CustomerProfileSummary v-else-if="profile" :profile="profile">
-      <template #actions>
-        <button v-if="canEdit" type="button" class="profile-button" @click="edit">Sửa hồ sơ</button>
-      </template>
-    </CustomerProfileSummary>
     <template v-else>
-      <p>Khách hàng này chưa có hồ sơ mở thẻ.</p>
+      <p v-if="!profiles.length">Khách hàng này chưa có hồ sơ mở thẻ.</p>
       <button v-if="canEdit && contact.phone" type="button" class="profile-button profile-button-primary"
-        @click="edit">Tạo hồ sơ</button>
+        @click="edit()">Tạo hồ sơ</button>
       <p v-else-if="canEdit" class="profile-muted">Thêm số điện thoại chính trong thông tin khách hàng để tạo hồ sơ.</p>
+      <CustomerProfileSummary v-for="profile in profiles" :key="profile.id" :profile="profile">
+        <template #actions>
+          <button v-if="canEdit" type="button" class="profile-button" @click="edit(profile)">Sửa hồ sơ</button>
+        </template>
+      </CustomerProfileSummary>
+      <nav v-if="total > pageSize" class="profile-actions" aria-label="Phân trang hồ sơ">
+        <button type="button" class="profile-button" :disabled="page === 1" @click="load(page - 1)">Trang trước</button>
+        <button type="button" class="profile-button" :disabled="page * pageSize >= total" @click="load(page + 1)">Trang sau</button>
+      </nav>
     </template>
   </section>
 </template>
@@ -35,7 +39,11 @@ const emit = defineEmits<{ saved: [] }>();
 const auth = useAuthStore();
 const canEditContact = ref(false);
 const canEdit = computed(() => canEditContact.value && auth.canAccess('contact', 'edit'));
-const profile = ref<CustomerProfile | null>(null);
+const selected = ref<CustomerProfile>();
+const profiles = ref<CustomerProfile[]>([]);
+const page = ref(1);
+const total = ref(0);
+const pageSize = 20;
 const products = ref<CardProduct[] | null>(null);
 const productsError = ref('');
 const editing = ref(false);
@@ -43,16 +51,18 @@ const loading = ref(false);
 const error = ref('');
 let loadRequest: AbortController | undefined;
 
-async function load() {
+async function load(nextPage = page.value) {
   loadRequest?.abort();
   const request = new AbortController();
   loadRequest = request;
   loading.value = true;
   error.value = '';
   try {
-    const response = await listCustomerProfiles({ contactId: props.contact.id, limit: 1 }, request.signal);
+    const response = await listCustomerProfiles({ contactId: props.contact.id, limit: pageSize, page: nextPage }, request.signal);
     if (!request.signal.aborted) {
-      profile.value = response.items[0] ?? null;
+      profiles.value = response.items;
+      page.value = nextPage;
+      total.value = response.total;
       canEditContact.value = response.canEditContact === true;
     }
   } catch (cause) {
@@ -62,7 +72,8 @@ async function load() {
   }
 }
 
-function edit() {
+function edit(profile?: CustomerProfile) {
+  selected.value = profile;
   editing.value = true;
   void loadProducts();
 }
@@ -76,13 +87,13 @@ async function loadProducts() {
   }
 }
 
-function onSaved(saved: CustomerProfile) {
-  profile.value = saved;
+function onSaved() {
+  void load(selected.value ? page.value : 1);
   editing.value = false;
   emit('saved');
 }
 
-onMounted(load);
+onMounted(() => load());
 onBeforeUnmount(() => loadRequest?.abort());
 </script>
 

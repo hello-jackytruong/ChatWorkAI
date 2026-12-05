@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redactCardIdentifiers, parseProfileConfirmation, normalizeProfileSuffix, redactProfileToolArguments } from '../src/modules/chatbot/profile-identifiers.js';
+import { redactCardIdentifiers, redactProfileToolArguments } from '../src/modules/chatbot/profile-identifiers.js';
 
 describe('Zalo profile identifiers', () => {
   it('keeps the exact six-character suffix, separators and mention offsets', () => {
@@ -15,8 +15,6 @@ describe('Zalo profile identifiers', () => {
     expect(redactCardIdentifiers('CCCD 849012345678')).toBe('CCCD ••••••345678');
     expect(redactCardIdentifiers('849012345678')).toBe('??????345678');
     expect(redactCardIdentifiers('CCCD １２３   ４５６ ００１ ２３４')).toBe('CCCD •••   ••• 001 234');
-    expect(normalizeProfileSuffix('••• ••• 001 234')).toBe('001234');
-    expect(normalizeProfileSuffix('??????001234')).toBe('??????001234');
   });
 
   it('sanitizes nested text and leaves message IDs alone', () => {
@@ -29,18 +27,9 @@ describe('Zalo profile identifiers', () => {
     expect(redactCardIdentifiers(text)).toBe('bb453181-9629-47f4-ab8d-2e6b645abb57 được duyệt ngày 2026-12-04, số ••••••001234');
   });
 
-  it('uses the suffix for the CCCD field and preserves numeric tool parameters', () => {
+  it('redacts identifiers in card notes and preserves a phone in the contact patch', () => {
     expect(redactProfileToolArguments({
-      cccdLast6: '123456001234', maxCredit: 123456123456, note: 'CCCD 123456001234',
-    })).toEqual({ cccdLast6: '001234', maxCredit: 123456123456, note: 'CCCD ••••••001234' });
-  });
-
-  it('accepts only explicit confirmation or cancellation commands', () => {
-    expect(parseProfileConfirmation('Xác nhận A1B2C3D4')).toEqual({ approve: true, code: 'a1b2c3d4' });
-    expect(parseProfileConfirmation('hủy a1b2c3d4')).toEqual({ approve: false, code: 'a1b2c3d4' });
-    expect(parseProfileConfirmation('Tôi chưa xác nhận A1B2C3D4')).toBeNull();
-    expect(parseProfileConfirmation(' OK ', '93001')).toEqual({ approve: true, quoteRemoteId: '93001' });
-    expect(parseProfileConfirmation('OK')).toBeNull();
-    expect(parseProfileConfirmation('OK để em xem lại', '93001')).toBeNull();
+      contact: { phone: '849012345678' }, note: 'CCCD 123456001234',
+    })).toEqual({ contact: { phone: '849012345678' }, note: 'CCCD ••••••001234' });
   });
 });

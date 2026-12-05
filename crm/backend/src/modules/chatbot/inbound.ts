@@ -27,10 +27,8 @@ export async function observeChannelEvent(
     if (await observeMediaEcho(tx, org, conversation, messageId, event)) return;
   }
   if (!runtimeOn()) return;
-  const bot = await binding(tx, org, event.accountId);
-  if (!bot?.enabled || event.sentAt < (bot.enabledAt?.getTime() ?? 0) || Date.now() - event.sentAt > 180000)
-    return;
-  if (event.kind === 'zalo_personal' && !event.self && !event.group) {
+  if (event.kind === 'zalo_personal' && !event.self && !event.group &&
+      Date.now() - event.sentAt <= 180000 && /^#CRM-/i.test(event.content.trim())) {
     const { receiveStaffAnswer } = await import('./assistance.js');
     if (
       await receiveStaffAnswer(
@@ -45,6 +43,9 @@ export async function observeChannelEvent(
     )
       return;
   }
+  const bot = await binding(tx, org, event.accountId, { chatId: event.threadId, group: event.group });
+  if (!bot?.enabled || event.sentAt < (bot.enabledAt?.getTime() ?? 0) || Date.now() - event.sentAt > 180000)
+    return;
   const threadId = await threadFor(tx, org, event.accountId, conversation, event.threadId);
   const thread = await readThread(tx, org, conversation, true);
   if (!thread) return;

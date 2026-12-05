@@ -10,6 +10,8 @@ export type BotConfig = {
   mediaAutoPurposes?: string[];
   audience: 'all' | 'nhom' | 'chon';
   automateGroups?: boolean;
+  routingPriority?: number;
+  defaultForNick?: boolean;
   documentIds?: string[] | null;
   toolIds?: string[] | null;
   replyWhen: 'mention' | 'auto' | 'always';
@@ -133,6 +135,8 @@ export function parseConfig(value: unknown): BotConfig {
       value => oneOf(value, ['overview', 'product', 'schedule', 'price', 'program', 'review', 'file'] as const, 'overview')))] } : {}),
     audience: oneOf(raw.audience, ['all', 'nhom', 'chon'] as const, 'nhom'),
     automateGroups: bool(raw.automateGroups, false),
+    ...(raw.routingPriority !== undefined && { routingPriority: integer(raw.routingPriority, 999) ?? 0 }),
+    ...(raw.defaultForNick !== undefined && { defaultForNick: bool(raw.defaultForNick, true) }),
     documentIds: raw.documentIds == null ? null : [...new Set(list(raw.documentIds, 300, v => word(v)))],
     toolIds: raw.toolIds == null ? null : [...new Set(list(raw.toolIds, 32, v => word(v, 181)))],
     replyWhen: oneOf(raw.replyWhen, ['mention', 'auto', 'always'] as const, 'mention'),

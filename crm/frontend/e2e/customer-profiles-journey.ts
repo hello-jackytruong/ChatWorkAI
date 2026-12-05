@@ -6,23 +6,22 @@ import { startCustomerProfilesFixture } from '../../backend/tests/customer-profi
 const profilesPath = '/contacts/customer-profiles';
 const fullName = 'Khách thử hồ sơ mobile';
 const phone = '0900000231';
-const lastSix = '001234';
-const dist = fileURLToPath(new URL('../dist', import.meta.url));
+const dist = process.env.CRM_TEST_WEB_ROOT ?? fileURLToPath(new URL('../dist', import.meta.url));
 const fixture = await startCustomerProfilesFixture(dist);
 const { app, db, origin, ownerToken } = fixture;
 let browser: Browser | undefined;
 try {
   const headers = { authorization: 'Bearer ' + ownerToken };
-  async function product(name: string, activationDays: number, annualFeeWaiverMonths: number) {
+  async function product(name: string) {
     const result = await app.inject({
       method: 'POST', url: '/api/v1/card-products', headers,
-      payload: { name, activationDays, annualFeeWaiverMonths, active: true },
+      payload: { name, active: true },
     });
     assert.equal(result.statusCode, 201, result.body);
     return result.json<{ id: string }>();
   }
-  const first = await product('Thẻ thử 30 ngày', 30, 1);
-  const second = await product('Thẻ thử 45 ngày', 45, 3);
+  const first = await product('Thẻ Visa thử');
+  const second = await product('Thẻ Mastercard thử');
   const issued = await fixture.issue(ownerToken,
     ['customer-card-profiles-read', 'customer-card-profiles-write'], ['crm:read', 'crm:write']);
   const client = await fixture.connect(issued.secret);
@@ -98,58 +97,72 @@ try {
     payload: { body: 'Ghi chú CRM từ bài kiểm thử' },
   });
   assert.equal(note.statusCode, 201, note.body);
-  const approvedOn = '2024-01-31';
   const updated = await call('update_customer_profile', {
-    profileId: profile.id, cccdLast6: lastSix, cardProductId: first.id, status: 'APPROVED',
-    approvedOn, confirm: true,
+    profileId: profile.id, cardProductId: first.id, issuedOn: '2026-08-31', note: 'Nhắc trước 3 ngày',
   });
-  assert.equal(updated.activationDueOn, '2024-03-01');
-  assert.equal(updated.annualFeeWaiverEndsOn, '2024-02-29');
-  assert.equal(updated.activationStatus, 'OVERDUE');
+  assert.equal(updated.spendDueOn, '2026-09-28');
+  assert.equal(updated.cancelDueOn, '2027-02-28');
+  assert.equal(updated.cardStatus, 'ISSUED');
 
-  const found = await call('list_customer_profiles', { cccdLast6: lastSix, activationStatus: 'OVERDUE' });
+  const found = await call('list_customer_profiles', {
+    q: phone, dateField: 'cancelDueOn', from: '2027-02-01', to: '2027-02-28',
+  });
   assert.deepEqual(found.items.map((item: { id: string }) => item.id), [profile.id]);
-  const other = await call('create_customer_profile', {
-    fullName: 'Khách thử cấu hình khác', phone: '0900000232', cardProductId: second.id, status: 'APPROVED', approvedOn, confirm: true,
-  });
-  assert.equal(other.activationDueOn, '2024-03-16');
-  assert.equal(other.annualFeeWaiverEndsOn, '2024-04-30');
+  const other = await call('create_customer_profile', { fullName, phone, cardProductId: second.id });
+  assert.equal(other.contact.id, profile.contact.id);
+  assert.equal(other.cancelDueOn, null);
 
-  const changedProduct = await app.inject({
-    method: 'PATCH', url: '/api/v1/card-products/' + first.id, headers,
-    payload: { activationDays: 90, annualFeeWaiverMonths: 0 },
-  });
-  assert.equal(changedProduct.statusCode, 200, changedProduct.body);
-  const activated = await call('update_customer_profile', {
-    profileId: profile.id, cardProductId: first.id, issuedOn: '2024-02-03', activatedOn: '2024-03-05', confirm: true,
-  });
-  assert.equal(activated.activationDays, 30);
-  assert.equal(activated.activationStatus, 'ACTIVATED');
-  assert.equal(activated.annualFeeWaiverEndsOn, '2024-02-29');
+  const spent = await call('update_customer_profile', { profileId: profile.id, cardStatus: 'SPENT' });
+  assert.equal(spent.cardStatus, 'SPENT');
 
   const desktop = await openPage({ width: 1440, height: 900 });
   await desktop.goto(origin + profilesPath);
-  await desktop.getByLabel('6 số cuối CCCD', { exact: true }).fill(lastSix);
+  await desktop.getByLabel('Tìm hồ sơ', { exact: true }).fill(phone);
+  await desktop.locator('select[name=cardStatus]').selectOption('SPENT');
   await desktop.getByRole('button', { name: 'Tìm kiếm', exact: true }).click();
   await desktop.getByRole('link', { name: fullName, exact: true }).click();
-  await desktop.getByText('Đã kích hoạt', { exact: true }).first().waitFor();
-  assert.ok(await desktop.getByText(lastSix, { exact: true }).count());
+  await desktop.getByText('Đã chi tiêu', { exact: true }).first().waitFor();
+  await desktop.getByText('Nhắc trước 3 ngày', { exact: true }).waitFor();
   await desktop.getByRole('link', { name: 'Mở chi tiết khách hàng', exact: true }).click();
   await desktop.getByRole('button', { name: 'Mở thẻ', exact: true }).waitFor();
-  await desktop.getByText('Đã kích hoạt', { exact: true }).first().waitFor();
+  await desktop.getByText('Đã chi tiêu', { exact: true }).first().waitFor();
+  await desktop.getByText('Thẻ Mastercard thử', { exact: true }).waitFor();
   await desktop.getByRole('button', { name: /Ghi chú(?:\s+\d+)?$/ }).click();
   await desktop.getByText('Ghi chú CRM từ bài kiểm thử', { exact: true }).waitFor();
 
+  for (let n = 1; n <= 12; n++) await product('Thẻ cuộn ' + String(n).padStart(2, '0'));
+  const wheel = await openPage({ width: 1280, height: 560 });
+  await wheel.goto(origin + profilesPath);
+  await wheel.getByRole('button', { name: 'Cấu hình dòng thẻ', exact: true }).click();
+  await wheel.getByText('Thẻ cuộn 12', { exact: true }).waitFor();
+  const beforeWheel = await wheel.getByText('Thẻ cuộn 12', { exact: true }).boundingBox();
+  assert.ok(beforeWheel && beforeWheel.y > 560, 'fixture must extend beyond the viewport');
+  await wheel.mouse.move(400, 300);
+  await wheel.mouse.wheel(0, 850);
+  await wheel.waitForFunction(() => {
+    const main = document.querySelector('.smax-main');
+    return !!main && main.scrollTop > 0;
+  }, undefined, { timeout: 3000 }).catch(async cause => {
+    const layout = await wheel.evaluate(() => Array.from(document.querySelectorAll('.smax-app,.v-application__wrap,.smax-main,.dossiers-page')).map(el => {
+      const bounds = el.getBoundingClientRect();
+      return { cls: el.className, scrollTop: el.scrollTop, height: el.clientHeight, content: el.scrollHeight,
+        top: bounds.top, bottom: bounds.bottom, overflowY: getComputedStyle(el).overflowY };
+    }));
+    throw new Error('Hồ sơ không cuộn bằng chuột: ' + JSON.stringify(layout), { cause });
+  });
+  const afterWheel = await wheel.getByText('Thẻ cuộn 12', { exact: true }).boundingBox();
+  assert.ok(afterWheel && afterWheel.y < beforeWheel.y, 'wheel must move the product list');
+
   const audit = await db.pool.query('SELECT action FROM activity_logs WHERE entity_id = $1', [profile.contact.id]);
   const actions = audit.rows.map((entry: { action: string }) => entry.action);
-  assert.equal(actions.filter(action => action === 'customer_card_profile_created').length, 1);
+  assert.equal(actions.filter(action => action === 'customer_card_profile_created').length, 2);
   assert.equal(actions.filter(action => action === 'customer_card_profile_updated').length, 2);
   const history = await app.inject({
     url: '/api/v1/customers/' + profile.contact.id + '/activity-log?categories=customer_info', headers,
   });
   assert.equal(history.statusCode, 200, history.body);
-  assert.equal(history.json().items.filter((item: { action: string }) => item.action.startsWith('customer_card_profile_')).length, 3);
-  assert.ok(!history.body.includes(JSON.stringify(lastSix)));
+  assert.equal(history.json().items.filter((item: { action: string }) => item.action.startsWith('customer_card_profile_')).length, 4);
+  assert.ok(!history.body.includes('Nhắc trước 3 ngày'));
   console.log('Customer profiles journey passed across a 390px mobile viewport, desktop, REST, MCP and PostgreSQL audit.');
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }

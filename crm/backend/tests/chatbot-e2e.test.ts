@@ -4,7 +4,7 @@ import { catalogApp } from './chatbot-assistant-fixture.js';
 
 describe.runIf(process.env.CHATBOT_DB_TEST === '1')('bot account ownership and inbox ingestion', () => {
   const f = catalogApp({ bots: true });
-  it('serializes two wizard submissions and records live input only after activation', async () => {
+  it('binds two bots to one nick and records live input once after activation', async () => {
     const profile = (
       await f.call('POST', '/assistants', { name: 'Tư vấn', provider: 'openai', model: 'gpt-4.1-mini' })
     ).json();
@@ -20,7 +20,8 @@ describe.runIf(process.env.CHATBOT_DB_TEST === '1')('bot account ownership and i
       config: { waitSeconds: 0 },
     };
     const results = await Promise.all([f.call('POST', '/bots', request), f.call('POST', '/bots', request)]);
-    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(results.map((r) => r.statusCode)).toEqual([200, 200]);
+    expect(new Set(results.map(r => r.json().bot.id)).size).toBe(2);
     const bot = results.find((r) => r.statusCode === 200)!.json().bot;
     expect(bot.enabled).toBe(false);
     const { handleIncomingMessage } = await import('../src/modules/chat/message-handler.js');

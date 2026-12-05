@@ -24,27 +24,11 @@ export function redactCardIdentifiers<T>(value: T): T {
   return value;
 }
 
-export type ProfileConfirmation = { approve: boolean; code: string } | { approve: true; quoteRemoteId: string };
-
-export function parseProfileConfirmation(text: string, quoteRemoteId?: string): ProfileConfirmation | null {
-  if (quoteRemoteId && /^ok$/iu.test(text.trim())) return { approve: true, quoteRemoteId };
-  const match = /^(xác nhận|xac nhan|hủy|huy)\s+([a-f\d]{8})$/iu.exec(text.trim());
-  return match ? { approve: !/^h/iu.test(match[1]), code: match[2].toLowerCase() } : null;
-}
-
-export function normalizeProfileSuffix(value: unknown) {
-  if (typeof value !== 'string') return value;
-  const digits = value.replace(/[•\p{Zs}.-]/gu, '');
-  if (/^\d{12}$/.test(digits)) return digits.slice(-6);
-  return /^\d{6}$/.test(digits) ? digits : value;
-}
-
 export function redactProfileToolArguments(args: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, redactToolValue(key, value)]));
 }
 
 function redactToolValue(key: string, value: unknown): unknown {
-  if (key === 'cccdLast6') return redactCardIdentifiers(normalizeProfileSuffix(value));
   if (key === 'phone' || key === 'profileId' || key === 'cardProductId') return value;
   if (Array.isArray(value)) return value.map(item => redactToolValue('', item));
   if (value && typeof value === 'object') return redactProfileToolArguments(value as Record<string, unknown>);

@@ -1,15 +1,15 @@
 <template>
-  <form class="profile-stack" novalidate @submit.prevent="submit" @invalid.capture="revealInvalidField">
+  <form class="profile-stack" @submit.prevent="submit">
     <div class="profile-grid" :class="{ 'profile-prefilled': contact?.fullName && contact.phone }">
       <label class="profile-field">
         Họ và tên
         <input ref="nameInput" v-model.trim="draft.fullName" name="fullName" autocomplete="name" maxlength="240"
-          :readonly="Boolean(profile || contact?.fullName)" required />
+          :readonly="Boolean(!profile && contact?.fullName)" required />
       </label>
       <label class="profile-field">
         Số điện thoại
         <input v-model.trim="draft.phone" name="phone" type="tel" autocomplete="tel" maxlength="40"
-          :readonly="Boolean(profile || contact)" required />
+          :readonly="Boolean(!profile && contact)" required />
       </label>
     </div>
     <label class="profile-field">
@@ -28,63 +28,28 @@
     <p v-else-if="products && !products.length && !profile" class="profile-muted">
       Chưa có dòng thẻ đang sử dụng. Có thể chọn dòng thẻ sau khi lưu.
     </p>
-    <p v-if="draft.cardProductId || profile" class="profile-muted">
-      Kích hoạt trong {{ policy.activationDays }} ngày.
-      {{ policy.annualFeeWaiverMonths == null ? '' :
-        policy.annualFeeWaiverMonths === 0 ? 'Không miễn thường niên.' :
-        `Miễn phí thường niên ${policy.annualFeeWaiverMonths} tháng.` }}
-    </p>
-    <details :open="Boolean(profile)">
-      <summary>Thông tin bổ sung</summary>
-      <div class="profile-stack supplemental-fields">
-        <div class="profile-grid">
-          <label class="profile-field">
-            Email
-            <input v-model.trim="draft.email" name="email" type="email" autocomplete="email" maxlength="254"
-              :readonly="Boolean(profile || contact)" />
-          </label>
-          <label class="profile-field">
-            Công ty
-            <input v-model.trim="draft.company" name="company" maxlength="240" />
-          </label>
-          <label class="profile-field">
-            6 số cuối CCCD
-            <input v-model="draft.cccdLast6" name="cccdLast6" inputmode="numeric" pattern="[0-9]{6}" autocomplete="off"
-              title="Nhập đúng 6 chữ số cuối CCCD" />
-          </label>
-          <label class="profile-field">
-            Hạn mức (VND)
-            <input v-model.number="draft.creditLimit" name="creditLimit" type="number" min="0" max="9007199254740991" step="1" />
-          </label>
-          <label class="profile-field">
-            Trạng thái hồ sơ
-            <select v-model="draft.status" name="status">
-              <option v-for="(label, value) in profileStatusLabels" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
-          <label class="profile-field">
-            Ghi nhận chi tiêu
-            <select v-model="draft.spendingStatus" name="spendingStatus">
-              <option v-for="(label, value) in spendingStatusLabels" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
-          <label v-for="(label, key) in dateLabels" :key="key" class="profile-field">
-            {{ label }}
-            <input v-model="draft[key]" :name="key" type="date" :required="key === 'approvedOn' && draft.status === 'APPROVED'" />
-          </label>
-        </div>
-        <p v-if="profile" class="profile-muted">
-          Hạn kích hoạt đã lưu {{ formatProfileDate(profile.activationDueOn) }} ·
-          Hết miễn thường niên đã lưu {{ formatProfileDate(profile.annualFeeWaiverEndsOn) }}
-        </p>
-      </div>
-    </details>
+    <div class="profile-grid">
+      <label class="profile-field">
+        Ngày phát hành
+        <input v-model="draft.issuedOn" name="issuedOn" type="date" min="0001-01-01" max="9999-06-30" />
+      </label>
+      <label class="profile-field">
+        Trạng thái thẻ
+        <select v-model="draft.cardStatus" name="cardStatus">
+          <option value="">{{ draft.issuedOn ? cardStatusLabels.ISSUED : cardStatusLabels.UNISSUED }}</option>
+          <option value="SPENT">{{ cardStatusLabels.SPENT }}</option>
+          <option value="CANCELLED">{{ cardStatusLabels.CANCELLED }}</option>
+        </select>
+      </label>
+      <p class="profile-muted">Hạn chi tiêu · {{ formatProfileDate(deadlines.spend) || '—' }}</p>
+      <p class="profile-muted">Hạn hủy · {{ formatProfileDate(deadlines.cancel) || '—' }}</p>
+    </div>
+    <label class="profile-field">
+      Ghi chú
+      <textarea v-model.trim="draft.note" name="note" maxlength="4000" rows="3" />
+    </label>
     <div v-if="error" class="profile-error" role="alert">
       {{ error.message }}
-      <RouterLink v-if="error.existingProfileId" class="profile-link"
-        :to="{ path: customerProfilesPath, query: { profile: error.existingProfileId } }">
-        Mở hồ sơ đã có
-      </RouterLink>
     </div>
     <div class="profile-actions">
       <button type="submit" class="profile-button profile-button-primary" :disabled="saving">
@@ -98,9 +63,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import {
-  createCustomerProfile, customerProfilesPath, formatProfileDate, profileApiError, profileStatusLabels,
-  spendingStatusLabels, updateCustomerProfile,
-  type CardProduct, type CustomerProfile, type ProfileContact, type ProfileFields, type ProfileStatus,
+  cardStatusLabels, createCustomerProfile, formatProfileDate, profileApiError,
+  updateCustomerProfile, type CardFields, type CardProduct, type CustomerProfile, type ProfileContact,
 } from '@/api/customer-profiles';
 import './customer-profiles.css';
 
@@ -114,29 +78,15 @@ const props = defineProps<{
 
 const emit = defineEmits<{ saved: [profile: CustomerProfile]; cancel: []; 'retry-products': [] }>();
 
-const dateLabels = {
-  submittedOn: 'Ngày lên hồ sơ',
-  approvedOn: 'Ngày duyệt',
-  issuedOn: 'Ngày ra thẻ',
-  activatedOn: 'Ngày kích hoạt',
-} as const;
-
 const existing = props.profile;
 const contact = existing?.contact ?? props.contact;
 const draft = reactive({
   fullName: contact?.fullName ?? '',
   phone: contact?.phone ?? '',
-  email: contact?.email ?? '',
-  company: existing?.company ?? '',
-  cccdLast6: existing?.cccdLast6 ?? '',
   cardProductId: existing?.cardProductId ?? '',
-  creditLimit: existing?.creditLimit ?? '' as number | '',
-  status: existing?.status ?? 'SUBMITTED' as ProfileStatus,
-  spendingStatus: existing?.spendingStatus ?? 'UNKNOWN',
-  submittedOn: existing?.submittedOn ?? '',
-  approvedOn: existing?.approvedOn ?? '',
   issuedOn: existing?.issuedOn ?? '',
-  activatedOn: existing?.activatedOn ?? '',
+  cardStatus: existing?.cardStatus === 'SPENT' || existing?.cardStatus === 'CANCELLED' ? existing.cardStatus : '' as const,
+  note: existing?.note ?? '',
 });
 
 const nameInput = ref<HTMLInputElement>();
@@ -145,12 +95,16 @@ const saving = ref(false);
 const error = ref<ReturnType<typeof profileApiError> | null>(null);
 const savedProductMissing = computed(() => existing?.cardProductId &&
   !props.products?.some(product => product.id === existing.cardProductId));
-const policy = computed(() => {
-  if (existing && draft.cardProductId === (existing.cardProductId ?? '')) return existing;
-  return props.products?.find(product => product.id === draft.cardProductId) ?? {
-    activationDays: 30,
-    annualFeeWaiverMonths: null,
-  };
+const deadlines = computed(() => {
+  if (!draft.issuedOn) return { spend: null, cancel: null };
+  const issued = new Date(draft.issuedOn + 'T00:00:00Z');
+  const spend = new Date(issued);
+  spend.setUTCDate(spend.getUTCDate() + 28);
+  const cancel = new Date(issued);
+  // Day zero of the following month gives the last day of the target month.
+  cancel.setUTCMonth(cancel.getUTCMonth() + 7, 0);
+  cancel.setUTCDate(Math.min(issued.getUTCDate(), cancel.getUTCDate()));
+  return { spend: spend.toISOString().slice(0, 10), cancel: cancel.toISOString().slice(0, 10) };
 });
 
 watch(() => props.chosenProduct, async (product) => {
@@ -172,59 +126,36 @@ onMounted(() => {
   else productInput.value?.focus({ preventScroll: true });
 });
 
-function revealInvalidField(event: Event) {
-  const target = event.target;
-  const details = target instanceof HTMLElement ? target.closest('details') : null;
-  if (details) details.open = true;
-}
-
 async function submit() {
-  if (saving.value) return;
+  if (saving.value || !nameInput.value?.form?.reportValidity()) return;
   error.value = null;
-  if (draft.cccdLast6 && !/^[0-9]{6}$/.test(draft.cccdLast6)) {
-    error.value = { message: 'Nhập đúng 6 chữ số cuối CCCD.', existingProfileId: undefined };
-    return;
-  }
-  if (!nameInput.value?.form?.reportValidity()) return;
-
-  const fields: ProfileFields = {
-    company: draft.company || null,
-    cccdLast6: draft.cccdLast6 || null,
+  const fields: CardFields = {
     cardProductId: draft.cardProductId || null,
-    creditLimit: draft.creditLimit === '' ? null : draft.creditLimit,
-    status: draft.status,
-    submittedOn: draft.submittedOn || null,
-    approvedOn: draft.approvedOn || null,
     issuedOn: draft.issuedOn || null,
-    activatedOn: draft.activatedOn || null,
+    cardStatus: draft.cardStatus || null,
+    note: draft.note || null,
   };
-  if (draft.spendingStatus !== (existing?.spendingStatus ?? 'UNKNOWN')) {
-    fields.spendingStatus = draft.spendingStatus;
-  }
-
-  if (!existing && (!draft.fullName || !draft.phone)) {
-    error.value = { message: 'Vui lòng nhập họ tên và số điện thoại.', existingProfileId: undefined };
-    return;
-  }
 
   saving.value = true;
   try {
-    if (existing) {
-      const changes = Object.fromEntries(
-        (Object.keys(fields) as Array<keyof ProfileFields>).filter(key => fields[key] !== existing[key]).map(key => [key, fields[key]]),
-      );
-      emit('saved', Object.keys(changes).length ? await updateCustomerProfile(existing.id, changes) : existing);
-    } else {
-      const optional = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
-        value !== null && !(key === 'status' && value === 'SUBMITTED'),
-      ));
+    if (!existing) {
+      const optional = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null));
       emit('saved', await createCustomerProfile({
-        ...optional,
-        fullName: draft.fullName, phone: draft.phone,
-        ...(!contact && draft.email && { email: draft.email }),
+        ...optional, fullName: draft.fullName, phone: draft.phone,
         ...(contact && { contactId: contact.id }),
       }));
+      return;
     }
+
+    const original = { ...existing, cardStatus: existing.cardStatus === 'ISSUED' ? null : existing.cardStatus };
+    const changes = Object.fromEntries((Object.keys(fields) as (keyof CardFields)[])
+      .filter(key => fields[key] !== (original[key] ?? null)).map(key => [key, fields[key]]));
+    const contactChanges = {
+      ...(draft.fullName !== existing.contact.fullName && { fullName: draft.fullName }),
+      ...(draft.phone !== existing.contact.phone && { phone: draft.phone }),
+    };
+    const payload = { ...changes, ...(Object.keys(contactChanges).length > 0 && { contact: contactChanges }) };
+    emit('saved', Object.keys(payload).length ? await updateCustomerProfile(existing.id, payload) : existing);
   } catch (cause) {
     error.value = profileApiError(cause, 'Không lưu được hồ sơ. Vui lòng thử lại.');
   } finally {
@@ -234,11 +165,8 @@ async function submit() {
 </script>
 
 <style scoped>
-summary { cursor: pointer; font-weight: 650; padding: 8px 0; }
 .profile-muted { margin: 0; }
-.supplemental-fields { margin-top: 6px; }
 @media (max-width: 600px) {
   .profile-prefilled { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  summary { min-height: 44px; padding-block: 12px; }
 }
 </style>

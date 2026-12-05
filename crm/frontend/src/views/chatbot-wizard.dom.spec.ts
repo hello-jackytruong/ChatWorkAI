@@ -61,26 +61,28 @@ beforeEach(() => {
   patch.mockResolvedValue({ data: { bot } });
 });
 
-it('locks bound nicks and creates a bot with channel policy and a zero wait', async () => {
+it('can share a bound nick and creates a bot with channel policy and a zero wait', async () => {
   const w = editor();
-  expect((w.get('input[value=x]').element as HTMLInputElement).disabled).toBe(true);
-  await w.get('input[value=y]').setValue(true);
+  expect((w.get('input[value=x]').element as HTMLInputElement).disabled).toBe(false);
+  await w.get('input[value=x]').setValue(true);
   await w.get('[data-test=next]').trigger('click');
   await w.get('[name=name]').setValue('Ca tối');
   await w.get('[name=assistantId]').setValue('a');
   await w.get('[name=waitSeconds]').setValue('0');
+  await w.get('[name=routingPriority]').setValue('20');
+  await w.get('[name=defaultForNick]').setValue(false);
   await w.get('form').trigger('submit');
   await flushPromises();
   expect(post).toHaveBeenCalledWith(
     '/chatbot/bots',
     expect.objectContaining({
-      accountIds: ['y'],
+      accountIds: ['x'],
       name: 'Ca tối',
       config: expect.objectContaining({
         audience: 'nhom',
         replyWhen: 'mention',
         holdMinutes: null,
-        waitSeconds: 0,
+        waitSeconds: 0, routingPriority: 20, defaultForNick: false,
       }),
     }),
   );
@@ -97,7 +99,7 @@ it('shows peer pickers and saves labels without assistant permissions or resourc
     params: { accounts: 'y' },
   });
   expect(w.text()).toContain('Nhóm được chọn');
-  expect(w.text()).not.toContain('Người được chọn');
+  expect(w.text()).toContain('Người được chọn');
   await w.get('input[name=audience][value=chon]').setValue(true);
   expect(w.text()).toContain('Người được chọn');
   await w.get('input[name=replyWhen][value=always]').setValue(true);
